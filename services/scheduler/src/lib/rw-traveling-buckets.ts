@@ -1,5 +1,8 @@
 import {
+	type RwFriendlyTravelingBuckets,
+	type RwFriendlyTravelLine,
 	type RwTravelingBuckets,
+	type RwTravelingDestination,
 	type RwTravelKind,
 	type RwTravelLine,
 	TORN_TRAVEL_DESTINATIONS,
@@ -167,23 +170,41 @@ export function parseOverseasHospitalDestination(
 	return null;
 }
 
-interface ClassifiedOpponent {
+interface ClassifiedTravel {
 	destination: TravelDestination;
 	kind: RwTravelKind;
 }
 
 /**
- * Places one opponent on the board, or returns null when Torn's wording cannot
- * be resolved to a country.
+ * The slice of a roster member the destination parsers read.
+ *
+ * Structural so both the opponent roster and our own roster can use the same
+ * parsers: Torn reports location the same way for every player, regardless of
+ * which side of the war they are on.
+ */
+export interface TravelRosterMember {
+	id: number;
+	name: string;
+	status?: {
+		state?: string | null;
+		description?: string | null;
+		until?: number | null;
+	} | null;
+	lastAction?: { timestamp?: number | null } | null;
+}
+
+/**
+ * Places one roster member on the board, or returns null when Torn's wording
+ * cannot be resolved to a country.
  *
  * Only these three states put a player outside Torn, and each resolves its
  * destination differently, so the state decides which parser runs.
  */
-function classifyOpponent(
-	opponent: RankedWarOpponent,
-): ClassifiedOpponent | null {
-	const state = opponent.status?.state;
-	const description = opponent.status?.description;
+export function classifyTravelMember(
+	member: TravelRosterMember,
+): ClassifiedTravel | null {
+	const state = member.status?.state;
+	const description = member.status?.description;
 
 	if (state === STATE_TRAVELING) {
 		const destination = parseTravelDestination(description);
@@ -203,7 +224,10 @@ function classifyOpponent(
 	return null;
 }
 
-function toLine(opponent: RankedWarOpponent, kind: RwTravelKind): RwTravelLine {
+function toOpponentLine(
+	opponent: RankedWarOpponent,
+	kind: RwTravelKind,
+): RwTravelLine {
 	return {
 		id: opponent.id,
 		name: opponent.name,
@@ -218,31 +242,33 @@ function toLine(opponent: RankedWarOpponent, kind: RwTravelKind): RwTravelLine {
 }
 
 /**
- * Buckets opponents outside Torn by destination.
+ * Buckets away players by destination for either side of the war.
  *
- * Every kind of away opponent lands in the same bucket for a country — inbound
+ * Every kind of away player lands in the same bucket for a country — inbound
  * and already-there are two headings on one board, not two boards — with the
  * per-player `kind` left for the renderer to distinguish them.
  *
  * Ordering is player count descending then destination name, so the busiest
- * destination leads both the embed fields and the select menu. Players within
- * a destination are ordered by battle stat descending — the largest targets are
- * the ones worth knowing about first.
+ * destination leads both the embed fields and the select menu. Ordering within
+ * a destination is the caller's business: targets sort by battle stat, our own
+ * members sort by name.
  *
  * Never mutates the input array.
  */
-export function classifyTravelingOpponents(
-	opponents: RankedWarOpponent[],
-): RwTravelingBuckets {
-	const grouped = new Map<TravelDestination, RwTravelLine[]>();
+function groupTravelers<TMember extends TravelRosterMember, TLine>(
+	members: readonly TMember[],
+	toLine: (member: TMember, kind: RwTravelKind) => TLine,
+	sortLines: (a: TLine, b: TLine) => number,
+): RwTravelingDestination<TLine>[] {
+	const grouped = new Map<TravelDestination, TLine[]>();
 
-	for (const opponent of opponents) {
-		const classified = classifyOpponent(opponent);
+	for (const member of members) {
+		const classified = classifyTravelMember(member);
 		// An away player whose location cannot be resolved still exists, but
 		// there is no bucket to file them under, so they are omitted entirely.
 		if (!classified) continue;
 
-		const line = toLine(opponent, classified.kind);
+		const line = toLine(member, classified.kind);
 		const bucket = grouped.get(classified.destination);
 		if (bucket) {
 			bucket.push(line);
@@ -254,13 +280,53 @@ export function classifyTravelingOpponents(
 	return [...grouped.entries()]
 		.map(([destination, players]) => ({
 			destination,
-			players: [...players].sort((a, b) => b.estimatedBs - a.estimatedBs),
+			players: [...players].sort(sortLines),
 		}))
 		.sort(
 			(a, b) =>
 				b.players.length - a.players.length ||
 				a.destination.localeCompare(b.destination),
 		);
+}
+
+/** Buckets opponents outside Torn, largest targets first within a destination. */
+export function classifyTravelingOpponents(
+	opponents: readonly RankedWarOpponent[],
+): RwTravelingBuckets {
+	return groupTravelers(
+		opponents,
+		toOpponentLine,
+		(a, b) => b.estimatedBs - a.estimatedBs,
+	);
+}
+
+/**
+ * Buckets our own members outside Torn, mirroring the opponent classifier.
+ *
+ * The whole own roster is considered, not just members who allow revives: this
+ * board answers "who is flying", not "who can be revived". Battle stats are
+ * deliberately absent — they are never resolved for our own roster — so rows
+ * sort by name for a stable order.
+ */
+export function classifyFriendlyTraveling(
+	members: readonly TravelRosterMember[],
+): RwFriendlyTravelingBuckets {
+	return groupTravelers(
+		members,
+		(member, kind): RwFriendlyTravelLine => ({
+			id: member.id,
+			name: member.name,
+			lastSeenAt: member.lastAction?.timestamp ?? 0,
+			hospitalUntil:
+				kind === "hospitalAbroad" ? (member.status?.until ?? null) : null,
+			kind,
+		}),
+		(a, b) =>
+			a.name.localeCompare(b.name, undefined, {
+				sensitivity: "base",
+				numeric: true,
+			}),
+	);
 }
 
 /**
@@ -282,6 +348,30 @@ export function buildTravelingSignature(
 				`${destination}:${players
 					.map(
 						(p) => `${p.id}@${p.estimatedBs}@${p.kind}@${p.hospitalUntil ?? 0}`,
+					)
+					.sort()
+					.join(",")}`,
+		)
+		.join("|");
+}
+
+/**
+ * Stable fingerprint of the friendly travel board.
+ *
+ * Same fields as the opponent signature except battle stats (not resolved for
+ * our own roster) plus last-seen, which the friendly detail rows render. Kept
+ * separate so the secondary display's combined signature can tell which side
+ * of the war actually changed.
+ */
+export function buildFriendlyTravelingSignature(
+	destinations: RwFriendlyTravelingBuckets,
+): string {
+	return destinations
+		.map(
+			({ destination, players }) =>
+				`${destination}:${players
+					.map(
+						(p) => `${p.id}@${p.lastSeenAt}@${p.kind}@${p.hospitalUntil ?? 0}`,
 					)
 					.sort()
 					.join(",")}`,

@@ -57,7 +57,7 @@ const CHANNEL_FIELDS: ReadonlyArray<{
 	{
 		field: "secondaryDisplaysChannelId",
 		label: "Secondary Displays",
-		hint: "Where the opposing roster currently is outside Torn — flying to a country or already there — with a per-destination breakdown.",
+		hint: "Two boards: where the opposing roster is outside Torn, and where our own members are — both with a per-destination breakdown.",
 		accent: "text-info",
 	},
 	{

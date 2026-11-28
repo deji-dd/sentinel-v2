@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 
-import type { RwTravelingBuckets } from "@sentinel/schemas";
+import type {
+	RwFriendlyTravelingBuckets,
+	RwTravelingBuckets,
+} from "@sentinel/schemas";
 
 import {
 	clearRwTravelingBroadcastState,
@@ -25,6 +28,21 @@ function buckets(...entries: BucketSpec[]): RwTravelingBuckets {
 			id,
 			name: `P${id}`,
 			estimatedBs: 1_000,
+			lastSeenAt: 1_800_000_000,
+			hospitalUntil: null,
+			kind: "traveling" as const,
+		})),
+	}));
+}
+
+/** Compact fixture form for our own away members. */
+function friendlyBuckets(...entries: BucketSpec[]): RwFriendlyTravelingBuckets {
+	return entries.map(([destination, ids]) => ({
+		destination:
+			destination as RwFriendlyTravelingBuckets[number]["destination"],
+		players: ids.map((id) => ({
+			id,
+			name: `P${id}`,
 			lastSeenAt: 1_800_000_000,
 			hospitalUntil: null,
 			kind: "traveling" as const,
@@ -102,6 +120,27 @@ describe("ranked-war travel display broadcast suppression", () => {
 				FACTION_ID,
 				buckets(["Japan", [1]]),
 				T0 + TRAVEL_BROADCAST_MIN_INTERVAL_MS,
+			),
+		).toBe(true);
+	});
+
+	it("broadcasts a friendly-only change while the opponent board is unchanged", () => {
+		const opponents = buckets(["Japan", [1]]);
+		shouldBroadcastRwTraveling(
+			FACTION_ID,
+			opponents,
+			T0,
+			friendlyBuckets(["Mexico", [2]]),
+		);
+
+		// Both embeds live in the secondary channel, so a teammate leaving must
+		// repaint even though the opponent roster is byte-identical.
+		expect(
+			shouldBroadcastRwTraveling(
+				FACTION_ID,
+				opponents,
+				T0 + TRAVEL_BROADCAST_MIN_INTERVAL_MS,
+				friendlyBuckets(["Mexico", [2]], ["Japan", [3]]),
 			),
 		).toBe(true);
 	});
