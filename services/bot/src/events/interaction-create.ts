@@ -103,7 +103,10 @@ import {
 } from "../lib/merc-contract-creation";
 import { handleRwFriendlyButton } from "../lib/rw-friendly-displays";
 import { handleRwDisplaysButton } from "../lib/rw-primary-displays";
-import { handleRwTravelingSelect } from "../lib/rw-traveling-displays";
+import {
+	handleRwFriendlyTravelingSelect,
+	handleRwTravelingSelect,
+} from "../lib/rw-traveling-displays";
 
 const logger = new Logger("Bot", "InteractionCreate");
 
@@ -226,6 +229,10 @@ export const interactionCreateEvent = {
 					await handleMercReceiptSelect(interaction);
 				} else if (interaction.customId.startsWith("rw_traveling_select:")) {
 					await handleRwTravelingSelect(interaction);
+				} else if (
+					interaction.customId.startsWith("rw_friendly_traveling_select:")
+				) {
+					await handleRwFriendlyTravelingSelect(interaction);
 				} else if (interaction.customId === STOCK_ALERT_STOCK_SELECT_ID) {
 					await handleStockAlertStockSelect(interaction);
 				} else if (interaction.customId === STOCK_ALERT_REMOVE_SELECT_ID) {

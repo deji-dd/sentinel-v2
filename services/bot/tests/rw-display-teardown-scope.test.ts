@@ -9,6 +9,7 @@ import {
 import {
 	RW_DISPLAY_CATEGORIES,
 	RW_FRIENDLY_CATEGORY,
+	RW_FRIENDLY_TRAVELING_CATEGORY,
 	RW_TRAVELING_CATEGORY,
 } from "@sentinel/schemas";
 import type { Client } from "discord.js";
@@ -18,12 +19,12 @@ import { teardownRwPrimaryDisplays } from "../src/lib/rw-primary-displays";
 /**
  * Regression cover for the shared display-message table.
  *
- * `subversive_rw_display_messages` stores the four primary embeds, the secondary
- * travel embed *and* the friendly revive board for the same faction, keyed by
- * (factionId, category). A teardown that deleted by faction alone would
- * therefore destroy the other channels' embeds every time a war ended —
- * invisible in the primary channel, and only apparent as a travel or revive
- * display that vanishes on the next war.
+ * `subversive_rw_display_messages` stores the four primary embeds, both secondary
+ * travel embeds (opponent and our own) *and* the friendly revive board for the
+ * same faction, keyed by (factionId, category). A teardown that deleted by
+ * faction alone would therefore destroy the other channels' embeds every time a
+ * war ended — invisible in the primary channel, and only apparent as a travel
+ * or revive display that vanishes on the next war.
  */
 
 const FACTION_ID = 999_001;
@@ -59,6 +60,12 @@ async function seed(): Promise<void> {
 		category: RW_FRIENDLY_CATEGORY,
 		messageId: "friendly-embed",
 	});
+
+	await db.insert(subversiveRwDisplayMessages).values({
+		factionId: FACTION_ID,
+		category: RW_FRIENDLY_TRAVELING_CATEGORY,
+		messageId: "friendly-travel-embed",
+	});
 }
 
 async function survivingCategories(): Promise<string[]> {
@@ -92,12 +99,16 @@ describe("primary display teardown scoping", () => {
 		}
 	});
 
-	it("leaves the secondary travel and friendly rows untouched", async () => {
+	it("leaves both secondary travel rows and the friendly row untouched", async () => {
 		await seed();
 		await teardownRwPrimaryDisplays(fakeClient, FACTION_ID, null);
 
 		expect(await survivingCategories()).toEqual(
-			[RW_FRIENDLY_CATEGORY, RW_TRAVELING_CATEGORY].sort(),
+			[
+				RW_FRIENDLY_CATEGORY,
+				RW_TRAVELING_CATEGORY,
+				RW_FRIENDLY_TRAVELING_CATEGORY,
+			].sort(),
 		);
 	});
 

@@ -2,6 +2,7 @@ import { db, inArray, subversiveTargetFinderTargets } from "@sentinel/database";
 import {
 	emptyRwDisplayBuckets,
 	emptyRwFriendlyMembers,
+	emptyRwFriendlyTravelingBuckets,
 	emptyRwTravelingBuckets,
 	type IpcMessage,
 	type RwDisplaysUpdate,
@@ -41,7 +42,10 @@ import {
 	shouldBroadcastRwDisplays,
 	shouldReclassifyRwDisplays,
 } from "../../lib/rw-primary-displays";
-import { classifyTravelingOpponents } from "../../lib/rw-traveling-buckets";
+import {
+	classifyFriendlyTraveling,
+	classifyTravelingOpponents,
+} from "../../lib/rw-traveling-buckets";
 import {
 	clearRwTravelingBroadcastState,
 	hasRwTravelingBroadcastState,
@@ -716,6 +720,9 @@ async function refreshFriendlyRoster(
 				lastAction: { timestamp: m.last_action?.timestamp ?? 0 },
 				status: {
 					state: m.status?.state ?? "Okay",
+					// The friendly travel board reuses the opponent travel parsers,
+					// which recover the destination from this sentence.
+					description: m.status?.description ?? null,
 					until: m.status?.until ?? null,
 				},
 			}),
@@ -771,7 +778,14 @@ export async function runRankedWarTrackingCycle(): Promise<number> {
 		...SUBVERSIVE_FAMILY_FACTION_IDS,
 	]);
 
-	/** Own rosters for engaged factions with a friendly channel configured. */
+	// The friendly travel embed lives in the secondary channel, so the own roster
+	// is needed when *either* channel is configured. Resolving both up front keeps
+	// the single-query behaviour and avoids a partial cache from a per-faction read.
+	const secondaryChannelIdByFaction = await resolveSecondaryDisplayChannels([
+		...SUBVERSIVE_FAMILY_FACTION_IDS,
+	]);
+
+	/** Own rosters for engaged factions with a board that needs them. */
 	const friendlyMembersByFaction = new Map<number, FriendlyRosterMember[]>();
 
 	for (const factionId of SUBVERSIVE_FAMILY_FACTION_IDS) {
@@ -809,11 +823,16 @@ export async function runRankedWarTrackingCycle(): Promise<number> {
 		const opponents = fetchedOpponents ?? entry.opponents;
 		entry.opponents = opponents;
 
-		// 2b. Refresh the faction's own roster for the friendly revive board.
-		// Only read when the board is actually routed: an unconfigured faction
-		// must not pay for a second roster request every cycle.
+		// 2b. Refresh the faction's own roster for the friendly revive board and
+		// the friendly travel embed in the secondary channel. Only read when one
+		// of those boards is actually routed: an unconfigured faction must not
+		// pay for a second roster request every cycle.
 		const engaged = warInfo.state === "active" || warInfo.state === "scheduled";
-		if (engaged && friendlyChannelIdByFaction.get(factionId)) {
+		if (
+			engaged &&
+			(friendlyChannelIdByFaction.get(factionId) ||
+				secondaryChannelIdByFaction.get(factionId))
+		) {
 			friendlyMembersByFaction.set(
 				factionId,
 				await refreshFriendlyRoster(client, factionId),
@@ -858,7 +877,13 @@ export async function runRankedWarTrackingCycle(): Promise<number> {
 		}
 
 		await broadcastRwPrimaryDisplays(ipcServer, wars, nowSec);
-		await broadcastRwTravelingDisplays(ipcServer, wars);
+		await broadcastRwTravelingDisplays(
+			ipcServer,
+			wars,
+			friendlyMembersByFaction,
+			nowSec,
+			secondaryChannelIdByFaction,
+		);
 		await broadcastRwFriendlyDisplays(
 			ipcServer,
 			wars,
@@ -987,12 +1012,21 @@ async function broadcastRwPrimaryDisplays(
  * state: away players populate none of the four primary buckets, so folding
  * this into that payload would let a departure be suppressed as "unchanged".
  *
+ * The secondary channel hosts a second embed for our own away members, so the
+ * payload also carries the friendly roster's destinations and our faction name.
+ * Both boards share one signature: a departure on either side repaints both,
+ * which is what makes the channel a side-by-side comparison rather than two
+ * independent boards that can drift apart.
+ *
  * Mirrors the primary lifecycle exactly, including the `no_war` teardown that
  * only goes to a faction that previously rendered.
  */
 async function broadcastRwTravelingDisplays(
 	ipcServer: IpcServer<IpcMessage>,
 	wars: Record<string, { war: CurrentWarInfo; opponents: RankedWarOpponent[] }>,
+	friendlyMembersByFaction: Map<number, FriendlyRosterMember[]>,
+	nowSec: number,
+	channelIdByFaction: Map<number, string | null>,
 ): Promise<void> {
 	const engagedFactionIds: number[] = [];
 	const idleFactionIds: number[] = [];
@@ -1015,12 +1049,14 @@ async function broadcastRwTravelingDisplays(
 			action: "subversive_rw_traveling_update",
 			data: {
 				factionId,
+				factionName: "",
 				opponentFactionId: 0,
 				opponentFactionName: "",
 				warId: null,
 				warState: "no_war",
 				channelId: lastTravelingChannelByFaction.get(factionId) ?? null,
 				destinations: emptyRwTravelingBuckets(),
+				friendlyDestinations: emptyRwFriendlyTravelingBuckets(),
 				updatedAt: nowMs,
 			},
 		});
@@ -1031,9 +1067,6 @@ async function broadcastRwTravelingDisplays(
 
 	if (engagedFactionIds.length === 0) return;
 
-	const channelIdByFaction =
-		await resolveSecondaryDisplayChannels(engagedFactionIds);
-
 	for (const factionId of engagedFactionIds) {
 		const snapshot = wars[String(factionId)];
 		if (!snapshot) continue;
@@ -1042,20 +1075,35 @@ async function broadcastRwTravelingDisplays(
 		if (!opponent) continue;
 
 		const destinations = classifyTravelingOpponents(snapshot.opponents);
+		const friendlyDestinations = classifyFriendlyTraveling(
+			friendlyMembersByFaction.get(factionId) ?? [],
+		);
 
-		if (!shouldBroadcastRwTraveling(factionId, destinations, nowMs)) continue;
+		if (
+			!shouldBroadcastRwTraveling(
+				factionId,
+				destinations,
+				nowMs,
+				friendlyDestinations,
+			)
+		) {
+			continue;
+		}
 
 		const channelId = channelIdByFaction.get(factionId) ?? null;
 		lastTravelingChannelByFaction.set(factionId, channelId);
 
 		const payload: RwTravelingUpdate = {
 			factionId,
+			factionName:
+				snapshot.war.subversive?.name ?? getSubversiveFactionName(factionId),
 			opponentFactionId: opponent.id,
 			opponentFactionName: opponent.name,
 			warId: snapshot.war.warId,
 			warState: snapshot.war.state === "active" ? "active" : "scheduled",
 			channelId,
 			destinations,
+			friendlyDestinations,
 			updatedAt: nowMs,
 		};
 

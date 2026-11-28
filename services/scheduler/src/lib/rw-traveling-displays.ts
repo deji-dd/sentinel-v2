@@ -1,6 +1,12 @@
-import type { RwTravelingBuckets } from "@sentinel/schemas";
+import type {
+	RwFriendlyTravelingBuckets,
+	RwTravelingBuckets,
+} from "@sentinel/schemas";
 
-import { buildTravelingSignature } from "./rw-traveling-buckets";
+import {
+	buildFriendlyTravelingSignature,
+	buildTravelingSignature,
+} from "./rw-traveling-buckets";
 
 /**
  * Broadcast throttling for the secondary travel display.
@@ -10,6 +16,11 @@ import { buildTravelingSignature } from "./rw-traveling-buckets";
  * independently: travelers populate none of the four primary buckets, so a
  * flight departing would leave the primary signature byte-identical and be
  * suppressed as "unchanged" if the two shared a map.
+ *
+ * The secondary channel renders two embeds from one payload — opponents and our
+ * own faction — so this signature covers both rosters. A change on either side
+ * repaints both; a friendly-only departure is no more invisible than an enemy
+ * one.
  */
 
 /** Shortest gap between two broadcasts for one faction. */
@@ -33,15 +44,19 @@ export function resetRwTravelingBroadcastState(): void {
 /**
  * Decides whether a travel payload is worth pushing, then records it.
  *
- * Returns true when destinations changed and the minimum interval has elapsed,
- * or when the heartbeat has expired.
+ * Returns true when either board changed and the minimum interval has elapsed,
+ * or when the heartbeat has expired. The friendly buckets are optional so the
+ * pure enemy-travel call sites keep working unchanged.
  */
 export function shouldBroadcastRwTraveling(
 	factionId: number,
 	destinations: RwTravelingBuckets,
 	nowMs: number,
+	friendlyDestinations: RwFriendlyTravelingBuckets = [],
 ): boolean {
-	const signature = buildTravelingSignature(destinations);
+	const signature = `${buildTravelingSignature(
+		destinations,
+	)}|${buildFriendlyTravelingSignature(friendlyDestinations)}`;
 	const prev = lastSentByFaction.get(factionId);
 
 	if (!prev) {

@@ -102,6 +102,16 @@ export type IpcSubversiveRwDisplaysUpdateMessage = {
 export const RW_TRAVELING_CATEGORY = "traveling";
 
 /**
+ * The category key the friendly travel embed's message id is stored under.
+ *
+ * The secondary channel holds two travel embeds — the opponent board above and
+ * our own faction's board below — so each needs its own row in
+ * `subversive_rw_display_messages`. Like the other non-primary categories it is
+ * deliberately outside `RW_DISPLAY_CATEGORIES`.
+ */
+export const RW_FRIENDLY_TRAVELING_CATEGORY = "friendlyTraveling";
+
+/**
  * Every destination Torn can report a flight destination as.
  *
  * Mirrors Torn's own `CountryEnum` exactly, in the API's spelling. Note the
@@ -172,10 +182,10 @@ export interface RwTravelLine extends RwOpponentLine {
 	kind: RwTravelKind;
 }
 
-/** Every opponent outside Torn and currently at (or inbound to) one destination. */
-export interface RwTravelingDestination {
+/** One destination's travellers, whatever roster they came from. */
+export interface RwTravelingDestination<TLine = RwTravelLine> {
 	destination: TravelDestination;
-	players: RwTravelLine[];
+	players: TLine[];
 }
 
 /**
@@ -186,10 +196,38 @@ export interface RwTravelingDestination {
  * IPC round-trip, and so only populated destinations appear — the Discord
  * select menu should list destinations that are actually active.
  */
-export type RwTravelingBuckets = RwTravelingDestination[];
+export type RwTravelingBuckets = RwTravelingDestination<RwTravelLine>[];
 
 /** An empty travel bucket set, used when a war is not engaged. */
 export function emptyRwTravelingBuckets(): RwTravelingBuckets {
+	return [];
+}
+
+/**
+ * A travel-board row for one of the family faction's **own** members.
+ *
+ * Mirrors `RwTravelLine` without battle stats: FFScouter estimates are only
+ * resolved for opponents, so a friendly row carries the last-seen signal the
+ * revive board already uses instead. The destination headings already say
+ * whether the member is inbound, landed or downed abroad.
+ */
+export interface RwFriendlyTravelLine {
+	/** Torn player id. */
+	id: number;
+	name: string;
+	/** Unix **seconds** of the member's last recorded action, or 0. */
+	lastSeenAt: number;
+	/** Unix **seconds** the member leaves hospital abroad, or null. */
+	hospitalUntil: number | null;
+	kind: RwTravelKind;
+}
+
+/** Destinations holding at least one of our own members, ordered the same way. */
+export type RwFriendlyTravelingBuckets =
+	RwTravelingDestination<RwFriendlyTravelLine>[];
+
+/** An empty friendly travel bucket set, used when a war is not engaged. */
+export function emptyRwFriendlyTravelingBuckets(): RwFriendlyTravelingBuckets {
 	return [];
 }
 
@@ -221,10 +259,18 @@ export const TRAVEL_DESTINATION_LABELS: Record<TravelDestination, string> = {
  *
  * `warState` and `channelId` behave exactly as in `RwDisplaysUpdate`, including
  * `no_war` as the teardown signal.
+ *
+ * The payload carries both sides of the war because both travel embeds live in
+ * the same secondary channel. One signature therefore covers both rosters: a
+ * change to either board repaints both, and a `no_war` teardown removes both.
+ * Rendering them into the same channel lets the operator compare "who is
+ * flying" on each side at a glance.
  */
 export interface RwTravelingUpdate {
 	/** Family faction (2013 / 27312) whose channel this display belongs to. */
 	factionId: number;
+	/** The family faction's own name; empty when `no_war`. */
+	factionName: string;
 	/** The opposing faction this roster came from; 0 when `no_war`. */
 	opponentFactionId: number;
 	/** The opposing faction name; empty when `no_war`. */
@@ -234,7 +280,10 @@ export interface RwTravelingUpdate {
 	warState: "no_war" | "scheduled" | "active";
 	/** Discord snowflake of the secondary channel, or null when unset. */
 	channelId: string | null;
+	/** Opponents outside Torn, grouped by destination. */
 	destinations: RwTravelingBuckets;
+	/** Our own members outside Torn, grouped by destination. */
+	friendlyDestinations: RwFriendlyTravelingBuckets;
 	/** Epoch ms the scheduler produced this payload. */
 	updatedAt: number;
 }

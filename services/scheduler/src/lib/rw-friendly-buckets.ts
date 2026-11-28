@@ -50,7 +50,16 @@ export interface FriendlyRosterMember {
 	 */
 	reviveSetting: string;
 	lastAction?: { timestamp?: number | null } | null;
-	status?: { state?: string | null; until?: number | null } | null;
+	/**
+	 * Torn's human-readable status sentence. The revivable board only needs the
+	 * state and timer, but the friendly travel board reuses the shared travel
+	 * parsers to recover the destination from it.
+	 */
+	status?: {
+		state?: string | null;
+		description?: string | null;
+		until?: number | null;
+	} | null;
 }
 
 /**
