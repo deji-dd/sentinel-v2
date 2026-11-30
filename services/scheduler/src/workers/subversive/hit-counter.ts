@@ -27,6 +27,13 @@ interface FactionHitState {
 const hitStateByFaction = new Map<number, FactionHitState>();
 const lastBroadcastAtMs = new Map<number, number>();
 const lastBroadcastSignature = new Map<number, string>();
+/**
+ * The attack feed's `to` cursor is inclusive, so attacks on the watermark
+ * second are re-read on the next cycle. Keep live increments idempotent by
+ * attack id rather than trusting the feed to hand us each attack exactly once.
+ */
+const countedAttackIdsByFaction = new Map<number, Set<number>>();
+const MAX_TRACKED_ATTACK_IDS = 10_000;
 
 function ensureState(factionId: number): FactionHitState {
 	let state = hitStateByFaction.get(factionId);
@@ -89,12 +96,23 @@ function recordAttacks(attacks: FactionAttackEvent[]): void {
 		const context = getEngagedWarContext(factionId);
 		// No engaged war: reset so a finished war leaves nothing behind.
 		const state = ensureState(factionId);
+		if (state.warId !== (context?.warId ?? null)) {
+			countedAttackIdsByFaction.set(factionId, new Set());
+		}
 		resetIfNewWar(state, context?.warId ?? null);
 		if (!context) continue;
 
+		let counted = countedAttackIdsByFaction.get(factionId);
+		if (!counted) {
+			counted = new Set();
+			countedAttackIdsByFaction.set(factionId, counted);
+		}
 		for (const attack of attacks) {
 			if (attack.factionId !== factionId) continue;
+			if (counted.has(attack.attackId)) continue;
 			if (!qualifiesAsRankedWarHit(attack, context)) continue;
+			if (counted.size >= MAX_TRACKED_ATTACK_IDS) counted.clear();
+			counted.add(attack.attackId);
 			const attackerId = attack.attackerId as number;
 			state.counts.set(attackerId, (state.counts.get(attackerId) ?? 0) + 1);
 		}
@@ -234,6 +252,7 @@ export function resetHitCounter(): void {
 	hitStateByFaction.clear();
 	lastBroadcastAtMs.clear();
 	lastBroadcastSignature.clear();
+	countedAttackIdsByFaction.clear();
 }
 
 /** Test seam: stops the broadcast timer. */

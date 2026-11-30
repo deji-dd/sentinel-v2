@@ -885,26 +885,75 @@ export function getPanelHtml(): string {
 				background: #141417;
 				border-bottom: 1px solid var(--border);
 			}
+			/* Secondary action: available up top, but not competing with the tabs. */
 			.satf-btn-get-target {
 				width: 100%;
-				background: #10b981;
-				color: #000;
-				font-weight: 700;
-				font-size: 12px;
-				padding: 7px 16px;
-				border: none;
-				border-radius: 6px;
+				background: transparent;
+				color: var(--muted);
+				font-weight: 500;
+				font-size: 11px;
+				padding: 5px 12px;
+				border: 1px solid var(--border);
+				border-radius: 5px;
 				cursor: pointer;
-				transition: background 0.15s;
+				transition: background 0.15s, color 0.15s;
 				text-align: center;
 			}
 			.satf-btn-get-target:hover:not(:disabled) {
-				background: #059669;
+				background: rgba(255, 255, 255, 0.04);
+				color: #fff;
 			}
 			.satf-btn-get-target:disabled {
 				background: #27272a;
 				color: #71717a;
 				cursor: not-allowed;
+			}
+			.satf-dibs-request-bar {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 8px;
+				margin-bottom: 8px;
+				padding: 6px 8px;
+				background: rgba(255, 255, 255, 0.02);
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				font-size: 11px;
+				color: var(--muted);
+			}
+			.satf-btn-dibs-request {
+				background: #1e293b;
+				color: #e2e8f0;
+				border: 1px solid #334155;
+				border-radius: 5px;
+				padding: 4px 9px;
+				font-size: 11px;
+				cursor: pointer;
+			}
+			.satf-btn-dibs-request:hover:not(:disabled) {
+				background: #273449;
+			}
+			.satf-btn-dibs-request.is-queued {
+				background: transparent;
+				border-color: var(--border);
+				color: var(--muted);
+			}
+			.satf-btn-dibs-request:disabled {
+				opacity: 0.5;
+				cursor: not-allowed;
+			}
+			.satf-target-dibs-badge {
+				font-size: 10px;
+				font-weight: 700;
+				padding: 2px 5px;
+				border-radius: 4px;
+				background: rgba(245, 158, 11, 0.14);
+				color: #fbbf24;
+				white-space: nowrap;
+			}
+			.satf-target-dibs-badge.you {
+				background: rgba(16, 185, 129, 0.14);
+				color: #34d399;
 			}
 		</style>
 
@@ -1042,6 +1091,10 @@ export function getPanelHtml(): string {
 
 					<!-- HOSP QUEUE SUB-PANE -->
 					<div id="satf-war-pane-hosp" style="display: none;">
+						<div class="satf-dibs-request-bar">
+							<button id="satf-btn-dibs-request" class="satf-btn-dibs-request" type="button">Request Dibs</button>
+							<span id="satf-dibs-request-status">Not in the dibs list</span>
+						</div>
 						<div id="satf-hosp-container" class="satf-queue-list">
 							<div style="text-align: center; padding: 20px 0; color: var(--muted); font-size: 12px;">
 								Loading hospital queue...
@@ -1100,6 +1153,21 @@ export function getPanelHtml(): string {
 						<div class="satf-field" style="flex: 1; margin-bottom: 0;">
 							<label style="font-size: 10px; color: var(--muted); margin-bottom: 4px; display: block;">Max FF</label>
 							<input type="number" id="satf-input-max-ff" min="1.0" max="3.0" step="0.1" value="${state.maxFFThreshold.toFixed(1)}" style="width: 100%; padding: 6px 8px; background: #18181b; border: 1px solid var(--border); border-radius: 4px; color: #fff; font-size: 12px; text-align: center;">
+						</div>
+					</div>
+				</div>
+
+				<div style="margin-bottom: 12px; padding: 10px; background: #09090b; border: 1px solid var(--border); border-radius: 8px;">
+					<div style="font-size: 11px; font-weight: 700; color: #fff; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.5px;">Dibs Request Fair Fight Range</div>
+					<div style="font-size: 10px; color: var(--muted); margin-bottom: 8px;">Used when you join the standing dibs list. The next eligible target inside this range is auto-assigned to you. Discord requests always use 2.0–4.0.</div>
+					<div style="display: flex; gap: 12px;">
+						<div class="satf-field" style="flex: 1; margin-bottom: 0;">
+							<label style="font-size: 10px; color: var(--muted); margin-bottom: 4px; display: block;">Min FF</label>
+							<input type="number" id="satf-input-dibs-min-ff" min="1.0" max="10.0" step="0.1" value="${state.dibsRequestMinFF.toFixed(1)}" style="width: 100%; padding: 6px 8px; background: #18181b; border: 1px solid var(--border); border-radius: 4px; color: #fff; font-size: 12px; text-align: center;">
+						</div>
+						<div class="satf-field" style="flex: 1; margin-bottom: 0;">
+							<label style="font-size: 10px; color: var(--muted); margin-bottom: 4px; display: block;">Max FF</label>
+							<input type="number" id="satf-input-dibs-max-ff" min="1.0" max="10.0" step="0.1" value="${state.dibsRequestMaxFF.toFixed(1)}" style="width: 100%; padding: 6px 8px; background: #18181b; border: 1px solid var(--border); border-radius: 4px; color: #fff; font-size: 12px; text-align: center;">
 						</div>
 					</div>
 				</div>

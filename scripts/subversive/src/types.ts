@@ -108,6 +108,20 @@ export interface DibsItem {
 	createdAt: number;
 }
 
+/** One entry in the shared FIFO dibs auto-assign list. */
+export interface DibsRequest {
+	factionId: number;
+	tornId: number;
+	tornName: string;
+	platform: "script" | "discord";
+	discordId?: string;
+	discordTag?: string;
+	minFF: number;
+	maxFF: number;
+	/** Epoch ms. */
+	requestedAt: number;
+}
+
 export interface WarFactionInfo {
 	id: number;
 	name: string;
@@ -163,6 +177,10 @@ export interface AppState {
 	countdownTimer: ReturnType<typeof setInterval> | null;
 	dibs: Map<number, DibsItem>;
 	dibsLeadTimeSeconds: number;
+	/** Server-authoritative FIFO request list, including Discord requests. */
+	dibsRequests: DibsRequest[];
+	dibsRequestMinFF: number;
+	dibsRequestMaxFF: number;
 	loading: boolean;
 	statusText: string;
 	statusType: string;

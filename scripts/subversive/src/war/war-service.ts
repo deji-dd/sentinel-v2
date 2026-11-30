@@ -6,8 +6,14 @@ import {
 	registerHudActivityListener,
 } from "../hud/attack-hud";
 import { isWarEngaged, state } from "../state";
-import type { CurrentWarInfo, DibsItem, WarTarget } from "../types";
+import type {
+	CurrentWarInfo,
+	DibsItem,
+	DibsRequest,
+	WarTarget,
+} from "../types";
 import { formatStats } from "../utils/formatters";
+import { fetchDibsRequests, syncDibsRequestsFromServer } from "./dibs-requests";
 import { syncDibsFromServer } from "./dibs-sync";
 import { fetchHospitalQueue, renderHospitalQueue } from "./hospital";
 import {
@@ -381,6 +387,7 @@ export async function executeSyncTick(isFastTick = false): Promise<void> {
 		// Only run full REST war polling as a fallback if long-polling is not active or on idle ticks.
 		if (!isFastTick || !isLongPolling) {
 			await fetchWarStatus();
+			await fetchDibsRequests();
 			if (state.panelOpen) {
 				if (state.activeTab === "war") {
 					if (state.warSubTab === "hosp") {
@@ -433,6 +440,7 @@ export async function runLongPollLoop(): Promise<void> {
 				targets?: WarTarget[];
 				hospitalQueue?: WarTarget[];
 				dibs?: DibsItem[];
+				dibsRequests?: DibsRequest[];
 				dibsLeadTimeSeconds?: number;
 			}>(`/v2/target-finder/war/events?${params.toString()}`);
 
@@ -467,6 +475,12 @@ export async function runLongPollLoop(): Promise<void> {
 				}
 				if (Array.isArray(res.dibs)) {
 					syncDibsFromServer(state.dibs, res.dibs);
+					// Targets leave the hospital queue the moment their timer hits
+					// zero, so the target list has to pick up the claim too.
+					renderAvailableTargets();
+				}
+				if (Array.isArray(res.dibsRequests)) {
+					syncDibsRequestsFromServer(res.dibsRequests);
 				}
 			}
 		} catch {

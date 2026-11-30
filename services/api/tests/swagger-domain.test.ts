@@ -120,20 +120,10 @@ describe("Swagger Domain-Scoped Documentation", () => {
 		expect(json.info.title).toBe("Sentinel V2 — Bot Configuration API");
 	});
 
-	it("blocks sentinel.ayodejib.dev requests from accessing swagger docs", async () => {
-		const res = await app.handle(
-			new Request("https://sentinel.ayodejib.dev/swagger/json", {
-				headers: { host: "sentinel.ayodejib.dev" },
-			}),
-		);
-
-		expect(res.status).toBe(404);
-	});
-
-	it("serves all endpoints on swagger.ayodejib.dev and localhost", async () => {
+	it("serves all endpoints on swagger.ayodeji.name.ng and localhost", async () => {
 		const swaggerDomainRes = await app.handle(
-			new Request("https://swagger.ayodejib.dev/swagger/json", {
-				headers: { host: "swagger.ayodejib.dev" },
+			new Request("https://swagger.ayodeji.name.ng/swagger/json", {
+				headers: { host: "swagger.ayodeji.name.ng" },
 			}),
 		);
 

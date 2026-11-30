@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import {
 	clearStuckBackfillTracking,
 	deriveDirection,
-	hasReachedWatermark,
+	hasReachedWatermarkByTime,
 	isBackfillCursorStuck,
 	nextPageCursor,
 	normaliseAttack,
@@ -73,34 +73,32 @@ describe("Faction Attack Feed - Ingestion & Watermarks", () => {
 		});
 	});
 
-	describe("hasReachedWatermark", () => {
-		it("treats an attack at or below the watermark as already seen", () => {
-			const watermark = {
-				lastAttackId: 1000,
-				lastAttackTimestamp: 1728123456,
-				backfillCursor: null,
-				backfilledWarStart: null,
-				updatedAt: "",
-			};
-			expect(hasReachedWatermark(1000, watermark)).toBe(true);
-			expect(hasReachedWatermark(999, watermark)).toBe(true);
+	describe("hasReachedWatermarkByTime", () => {
+		const watermark = {
+			lastAttackId: 1000,
+			lastAttackTimestamp: 1728123456,
+			backfillCursor: null,
+			backfilledWarStart: null,
+			updatedAt: "",
+		};
+
+		it("stops at an attack resolved strictly before the watermark", () => {
+			expect(hasReachedWatermarkByTime(1728123455, watermark)).toBe(true);
 		});
 
-		it("treats an attack above the watermark as new", () => {
-			const watermark = {
-				lastAttackId: 1000,
-				lastAttackTimestamp: 1728123456,
-				backfillCursor: null,
-				backfilledWarStart: null,
-				updatedAt: "",
-			};
-			expect(hasReachedWatermark(1001, watermark)).toBe(false);
+		it("keeps reading attacks on the watermark second (to is inclusive)", () => {
+			expect(hasReachedWatermarkByTime(1728123456, watermark)).toBe(false);
+			expect(hasReachedWatermarkByTime(1728123457, watermark)).toBe(false);
+		});
+
+		it("does not stop on an attack whose resolution time is unknown", () => {
+			expect(hasReachedWatermarkByTime(null, watermark)).toBe(false);
 		});
 
 		it("never stops on a cold start with no watermark", () => {
-			expect(hasReachedWatermark(1, null)).toBe(false);
+			expect(hasReachedWatermarkByTime(1, null)).toBe(false);
 			expect(
-				hasReachedWatermark(1, {
+				hasReachedWatermarkByTime(1, {
 					lastAttackId: 0,
 					lastAttackTimestamp: 0,
 					backfillCursor: null,
@@ -108,6 +106,13 @@ describe("Faction Attack Feed - Ingestion & Watermarks", () => {
 					updatedAt: "",
 				}),
 			).toBe(false);
+		});
+
+		it("keeps a lower-id attack that resolved after the watermark", () => {
+			// The old id-based stop broke here: a long-running attack can carry
+			// an older id yet resolve after newer attacks, so the feed must not
+			// cut off the page on it.
+			expect(hasReachedWatermarkByTime(1728123456, watermark)).toBe(false);
 		});
 	});
 

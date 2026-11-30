@@ -126,6 +126,26 @@ export function renderAvailableTargets(targets?: WarTarget[]): void {
 				typeof t.fairFight === "number" && !Number.isNaN(t.fairFight)
 					? t.fairFight
 					: 1.0;
+			// A dibs target leaves the hospital queue as soon as its timer ends,
+			// so the available-target list must carry the claim state as well.
+			const dibs = state.dibs.get(t.id);
+			const isYourDibs =
+				dibs?.status === "claimed" &&
+				Boolean(state.user?.tornId) &&
+				dibs.claimedBy?.tornId === state.user?.tornId;
+			const dibsHtml = dibs
+				? `<span class="satf-target-dibs-badge${isYourDibs ? " you" : ""}" title="Dibs ${dibs.status}">${
+						isYourDibs
+							? "Dibs (You)"
+							: dibs.status === "claimed"
+								? `Dibs: ${dibs.claimedBy?.tornName ?? dibs.claimedBy?.discordTag ?? "Taken"}`
+								: "Dibs open"
+					}</span>${
+						isYourDibs
+							? `<button class="satf-dibs-btn satf-dibs-release" data-id="${t.id}" title="Release Dibs">Release</button>`
+							: ""
+					}`
+				: "";
 			return `
 				<div class="satf-roster-row" data-id="${t.id}" data-url="${t.attackUrl}">
 					<div class="satf-roster-left">
@@ -140,6 +160,7 @@ export function renderAvailableTargets(targets?: WarTarget[]): void {
 							</div>
 					</div>
 					<div class="satf-roster-right">
+						${dibsHtml}
 						<a class="satf-btn satf-btn-primary satf-btn-sm" href="${t.attackUrl}" target="${state.directAttack ? "_self" : "_blank"}" style="text-decoration:none;">Hit</a>
 					</div>
 				</div>
@@ -149,7 +170,11 @@ export function renderAvailableTargets(targets?: WarTarget[]): void {
 
 	availList.querySelectorAll<HTMLElement>(".satf-roster-row").forEach((row) => {
 		row.addEventListener("click", (e) => {
-			if ((e.target as HTMLElement | null)?.closest("a")) return;
+			if (
+				(e.target as HTMLElement | null)?.closest("a") ||
+				(e.target as HTMLElement | null)?.closest("button")
+			)
+				return;
 			const id = Number.parseInt(row.getAttribute("data-id") || "", 10);
 			const targetObj = state.availableTargets.find((t) => t.id === id);
 			if (!targetObj?.attackUrl) return;
@@ -161,6 +186,27 @@ export function renderAvailableTargets(targets?: WarTarget[]): void {
 			}
 		});
 	});
+
+	availList
+		.querySelectorAll<HTMLButtonElement>(".satf-dibs-release")
+		.forEach((btn) => {
+			btn.addEventListener("click", async (e) => {
+				e.stopPropagation();
+				const id = Number.parseInt(btn.getAttribute("data-id") || "", 10);
+				if (!id) return;
+				btn.disabled = true;
+				try {
+					await apiRequest("/v2/subversive/dibs/release", {
+						method: "POST",
+						body: { targetId: id },
+					});
+					state.dibs.delete(id);
+					renderAvailableTargets();
+				} catch {
+					btn.disabled = false;
+				}
+			});
+		});
 }
 
 export async function fetchAvailableTargets(): Promise<void> {

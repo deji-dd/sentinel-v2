@@ -51,14 +51,20 @@ const PAPER_DESK_URL = "https://stocks.blasted-labs.tech/desk/paper";
  * Calibrated against production NAV data: the live book sits at par with no
  * positions and the paper book moves about 0.02% an hour, 0.09% a day and 0.03%
  * over three hours. Percent-level thresholds could never fire on that series,
- * which left the whole insight stream permanently silent. The cooldowns below
- * still keep a repeated episode to one alert.
+ * which left the whole insight stream permanently silent. The edge gate below
+ * keeps a sustained condition to one alert; cooldowns are only the backstop.
  */
 const THRESHOLDS = {
 	/** Ignore a new extreme unless it beats the old one by at least this much. */
 	newExtremeMinPct: 0.02,
 	navMove1hPct: 0.05,
 	navMove1dPct: 0.15,
+	/**
+	 * An edge alert re-arms only once the condition falls to this fraction of
+	 * its trigger, so a book parked around a threshold cannot fire again on
+	 * every sub-cent oscillation.
+	 */
+	edgeResetFraction: 0.5,
 	/** Consecutive hourly snapshots moving the same way. */
 	streakPeriods: 3,
 	/**
@@ -90,57 +96,160 @@ const COOLDOWNS = {
 const MINUTE_HISTORY_DAYS = 7;
 
 const DIGEST_COOLDOWN_MS = 24 * 60 * 60_000;
-const COOLDOWN_DETAILS_KEY = "firedAt";
+const FIRED_AT_DETAILS_KEY = "firedAt";
+const WAS_TRUE_DETAILS_KEY = "wasTrue";
 let lastMinutePruneAt = 0;
 
-/**
- * Emission cooldowns live in `worker_state`, not in memory. A restart used to
- * clear the map, so the next cycle replayed the daily digest and whatever
- * trend streak happened to be in the hourly history — the "alert on every
- * boot" behaviour. Persisting the timestamps keeps a throttled alert throttled
- * across deploys without needing a dedicated table or migration.
- */
-let firedAt: Map<string, number> | null = null;
+interface AlertState {
+	firedAt: Map<string, number>;
+	/** Last known truth of each edge-gated condition, keyed the same way. */
+	wasTrue: Map<string, boolean>;
+}
 
-async function loadFiredAt(): Promise<Map<string, number>> {
-	if (firedAt) return firedAt;
-	const map = new Map<string, number>();
+export interface EdgeDecision {
+	fire: boolean;
+	wasTrue: boolean;
+	firedAt: number | undefined;
+}
+
+/**
+ * Rising-edge gate with hysteresis and a cooldown backstop.
+ *
+ * The first evaluation only seeds the condition's state, so a book that is
+ * already above a threshold on deploy does not emit on boot. After that an
+ * alert needs a genuine transition from false to true; `reset` decides when
+ * the condition may re-arm, and is deliberately stricter than `holds` so a
+ * value flickering around the trigger does not re-arm on every minute. The
+ * cooldown then caps how often a genuine oscillation can produce alerts.
+ */
+export function decideEdgeAlert(params: {
+	previous: boolean | undefined;
+	holds: boolean;
+	reset: boolean;
+	firedAt: number | undefined;
+	now: number;
+	cooldownMs: number;
+}): EdgeDecision {
+	const { previous, holds, reset, firedAt, now, cooldownMs } = params;
+	if (previous === undefined) {
+		return { fire: false, wasTrue: holds, firedAt };
+	}
+	if (!holds) {
+		return {
+			fire: false,
+			wasTrue: reset ? false : previous,
+			firedAt,
+		};
+	}
+	if (previous) return { fire: false, wasTrue: true, firedAt };
+	if (firedAt !== undefined && now - firedAt < cooldownMs) {
+		return { fire: false, wasTrue: true, firedAt };
+	}
+	return { fire: true, wasTrue: true, firedAt: now };
+}
+
+/**
+ * Alert state lives in `worker_state`, not in memory. A restart used to clear
+ * the cooldown map, so the next cycle replayed the daily digest and whatever
+ * trend streak happened to be in the hourly history — the "alert on every
+ * boot" behaviour. Persisting both the timestamps and the edge memory keeps a
+ * throttled alert throttled across deploys without a dedicated table.
+ */
+let alertState: AlertState | null = null;
+
+async function loadAlertState(): Promise<AlertState> {
+	if (alertState) return alertState;
+	const state: AlertState = { firedAt: new Map(), wasTrue: new Map() };
 	try {
 		const row = await getWorkerState(WORKER_STATE_IDS.capitalAlerts);
-		const stored = row?.details?.[COOLDOWN_DETAILS_KEY];
-		if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-			for (const [key, value] of Object.entries(stored)) {
+		const details = row?.details;
+		const timestamps = details?.[FIRED_AT_DETAILS_KEY];
+		if (
+			timestamps &&
+			typeof timestamps === "object" &&
+			!Array.isArray(timestamps)
+		) {
+			for (const [key, value] of Object.entries(timestamps)) {
 				if (typeof value === "number" && Number.isFinite(value)) {
-					map.set(key, value);
+					state.firedAt.set(key, value);
 				}
+			}
+		}
+		const conditions = details?.[WAS_TRUE_DETAILS_KEY];
+		if (
+			conditions &&
+			typeof conditions === "object" &&
+			!Array.isArray(conditions)
+		) {
+			for (const [key, value] of Object.entries(conditions)) {
+				if (typeof value === "boolean") state.wasTrue.set(key, value);
 			}
 		}
 	} catch (error) {
 		logger.warn(
-			`Could not load capital alert cooldowns: ${error instanceof Error ? error.message : String(error)}`,
+			`Could not load capital alert state: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
-	firedAt = map;
-	return map;
+	alertState = state;
+	return state;
 }
 
-async function shouldFire(key: string, cooldownMs: number): Promise<boolean> {
-	const timestamps = await loadFiredAt();
-	const now = Date.now();
-	if (now - (timestamps.get(key) ?? 0) < cooldownMs) return false;
-	timestamps.set(key, now);
+async function persistAlertState(
+	state: AlertState,
+	now: number,
+): Promise<void> {
 	try {
 		await upsertWorkerState({
 			workerId: WORKER_STATE_IDS.capitalAlerts,
-			details: { [COOLDOWN_DETAILS_KEY]: Object.fromEntries(timestamps) },
+			details: {
+				[FIRED_AT_DETAILS_KEY]: Object.fromEntries(state.firedAt),
+				[WAS_TRUE_DETAILS_KEY]: Object.fromEntries(state.wasTrue),
+			},
 			lastRunAt: new Date(now),
 		});
 	} catch (error) {
 		logger.warn(
-			`Could not persist capital alert cooldown '${key}': ${error instanceof Error ? error.message : String(error)}`,
+			`Could not persist capital alert state: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
+}
+
+async function shouldFire(key: string, cooldownMs: number): Promise<boolean> {
+	const state = await loadAlertState();
+	const now = Date.now();
+	if (now - (state.firedAt.get(key) ?? 0) < cooldownMs) return false;
+	state.firedAt.set(key, now);
+	await persistAlertState(state, now);
 	return true;
+}
+
+/** Applies {@link decideEdgeAlert} to the persisted state for one alert key. */
+async function shouldFireEdge(
+	key: string,
+	holds: boolean,
+	reset: boolean,
+	cooldownMs: number,
+): Promise<boolean> {
+	const state = await loadAlertState();
+	const now = Date.now();
+	const previous = state.wasTrue.get(key);
+	const previousFiredAt = state.firedAt.get(key);
+	const decision = decideEdgeAlert({
+		previous,
+		holds,
+		reset,
+		firedAt: previousFiredAt,
+		now,
+		cooldownMs,
+	});
+	const changed =
+		decision.wasTrue !== previous || decision.firedAt !== previousFiredAt;
+	if (decision.wasTrue !== previous) state.wasTrue.set(key, decision.wasTrue);
+	if (decision.firedAt !== undefined && decision.firedAt !== previousFiredAt) {
+		state.firedAt.set(key, decision.firedAt);
+	}
+	if (changed) await persistAlertState(state, now);
+	return decision.fire;
 }
 
 function broadcast(payload: CapitalAlertPayload): void {
@@ -461,10 +570,6 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 				),
 			),
 	]);
-	const previousNav =
-		minutes.length > 0
-			? parseMoney(minutes[minutes.length - 1]!.navPerUnit)
-			: null;
 	const label = formatMoney(nav.navPerUnit);
 
 	// New unit-price high / low -------------------------------------------------
@@ -545,39 +650,49 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 	for (const move of moves) {
 		if (!move.nav) continue;
 		const change = pctChange(nav.navPerUnit, parseMoney(move.nav));
-		if (change === null || Math.abs(change) < move.threshold) continue;
-		const direction = change > 0 ? "up" : "down";
-		if (
-			!(await shouldFire(
-				`${book}:move:${move.window}:${direction}`,
-				COOLDOWNS.navMove,
-			))
-		)
-			continue;
-		insight(
-			book,
-			`Unit price ${direction} over ${move.window}`,
-			`Unit price is ${signedPct(change)} over the past ${move.window}.`,
-			[
-				{ name: "Now", value: `$${label}`, inline: true },
-				{
-					name: `${move.window} ago`,
-					value: `$${formatMoney(parseMoney(move.nav))}`,
-					inline: true,
-				},
-				{ name: "Change", value: signedPct(change), inline: true },
-			],
-			await buildChart(book, now, nav.navPerUnit, {
-				granularity: move.window === "1h" ? "minute" : "hourly",
-				days: move.window === "1h" ? 0.25 : 2,
-				title: `${book === "paper" ? "TEST — " : ""}Unit price — ${move.window} ${direction}`,
-				subtitle: `${signedPct(change)} over ${move.window}`,
-				reference: {
-					value: parseMoney(move.nav),
-					label: `${move.window} ago`,
-				},
-			}),
-		);
+		if (change === null) continue;
+		const resetLevel = move.threshold * THRESHOLDS.edgeResetFraction;
+		for (const direction of ["up", "down"] as const) {
+			const holds =
+				direction === "up"
+					? change >= move.threshold
+					: change <= -move.threshold;
+			const reset =
+				direction === "up" ? change <= resetLevel : change >= -resetLevel;
+			if (
+				!(await shouldFireEdge(
+					`${book}:move:${move.window}:${direction}`,
+					holds,
+					reset,
+					COOLDOWNS.navMove,
+				))
+			)
+				continue;
+			insight(
+				book,
+				`Unit price ${direction} over ${move.window}`,
+				`Unit price is ${signedPct(change)} over the past ${move.window}.`,
+				[
+					{ name: "Now", value: `$${label}`, inline: true },
+					{
+						name: `${move.window} ago`,
+						value: `$${formatMoney(parseMoney(move.nav))}`,
+						inline: true,
+					},
+					{ name: "Change", value: signedPct(change), inline: true },
+				],
+				await buildChart(book, now, nav.navPerUnit, {
+					granularity: move.window === "1h" ? "minute" : "hourly",
+					days: move.window === "1h" ? 0.25 : 2,
+					title: `${book === "paper" ? "TEST — " : ""}Unit price — ${move.window} ${direction}`,
+					subtitle: `${signedPct(change)} over ${move.window}`,
+					reference: {
+						value: parseMoney(move.nav),
+						label: `${move.window} ago`,
+					},
+				}),
+			);
+		}
 	}
 
 	// Hourly trend / streak -----------------------------------------------------
@@ -587,11 +702,25 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 		THRESHOLDS.streakPeriods,
 		THRESHOLDS.trendMinPct,
 	);
-	if (
-		trend &&
-		(await shouldFire(`${book}:streak:${trend.direction}`, COOLDOWNS.streak))
-	) {
-		const wording = formatTrendAlert(trend, THRESHOLDS.streakPeriods);
+	const weakTrend =
+		trend ??
+		detectPriceTrend(
+			hourlies,
+			nav.navPerUnit,
+			THRESHOLDS.streakPeriods,
+			THRESHOLDS.trendMinPct * THRESHOLDS.edgeResetFraction,
+		);
+	for (const direction of ["up", "down"] as const) {
+		if (
+			!(await shouldFireEdge(
+				`${book}:streak:${direction}`,
+				trend?.direction === direction,
+				weakTrend?.direction !== direction,
+				COOLDOWNS.streak,
+			))
+		)
+			continue;
+		const wording = formatTrendAlert(trend!, THRESHOLDS.streakPeriods);
 		insight(
 			book,
 			wording.title,
@@ -603,7 +732,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 			await buildChart(book, now, nav.navPerUnit, {
 				granularity: "hourly",
 				days: 3,
-				title: `${book === "paper" ? "TEST — " : ""}Unit price — ${trend.direction} trend`,
+				title: `${book === "paper" ? "TEST — " : ""}Unit price — ${direction} trend`,
 				subtitle: wording.subtitle,
 			}),
 		);
@@ -611,8 +740,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 
 	// Return milestones ---------------------------------------------------------
 	const currentReturn = navReturnFromParPct(nav.navPerUnit);
-	const previousReturn = previousNav ? navReturnFromParPct(previousNav) : null;
-	if (currentReturn !== null && previousReturn !== null) {
+	if (currentReturn !== null) {
 		const milestones = [
 			...THRESHOLDS.returnMilestonesUp.map((level) => ({
 				level,
@@ -624,15 +752,20 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 			})),
 		];
 		for (const milestone of milestones) {
-			const crossed =
+			const resetLevel = milestone.level * THRESHOLDS.edgeResetFraction;
+			const holds =
 				milestone.direction === "up"
-					? previousReturn < milestone.level && currentReturn >= milestone.level
-					: previousReturn > milestone.level &&
-						currentReturn <= milestone.level;
-			if (!crossed) continue;
+					? currentReturn >= milestone.level
+					: currentReturn <= milestone.level;
+			const reset =
+				milestone.direction === "up"
+					? currentReturn <= resetLevel
+					: currentReturn >= resetLevel;
 			if (
-				!(await shouldFire(
+				!(await shouldFireEdge(
 					`${book}:milestone:${milestone.level}`,
+					holds,
+					reset,
 					COOLDOWNS.milestone,
 				))
 			)
@@ -663,13 +796,16 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 	// Drawdown from peak --------------------------------------------------------
 	if (high !== null) {
 		const currentDrawdown = pctChange(nav.navPerUnit, high);
-		const previousDrawdown = previousNav ? pctChange(previousNav, high) : null;
-		if (currentDrawdown !== null && previousDrawdown !== null) {
+		if (currentDrawdown !== null) {
 			for (const level of THRESHOLDS.drawdownMilestones) {
-				const crossed = previousDrawdown > -level && currentDrawdown <= -level;
-				if (!crossed) continue;
+				const resetLevel = level * THRESHOLDS.edgeResetFraction;
 				if (
-					!(await shouldFire(`${book}:drawdown:${level}`, COOLDOWNS.drawdown))
+					!(await shouldFireEdge(
+						`${book}:drawdown:${level}`,
+						currentDrawdown <= -level,
+						currentDrawdown >= -resetLevel,
+						COOLDOWNS.drawdown,
+					))
 				)
 					continue;
 				insight(

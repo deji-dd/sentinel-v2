@@ -19,10 +19,6 @@ export const corsPlugin = new Elysia({ name: "middleware.cors" }).use(
 				return false;
 			}
 
-			if (url.hostname === "sentinel.ayodejib.dev") {
-				return false;
-			}
-
 			if (env.NODE_ENV === "development") {
 				return true;
 			}
@@ -34,8 +30,8 @@ export const corsPlugin = new Elysia({ name: "middleware.cors" }).use(
 			if (
 				url.hostname === "blasted-labs.tech" ||
 				url.hostname.endsWith(".blasted-labs.tech") ||
-				url.hostname === "ayodejib.dev" ||
-				url.hostname.endsWith(".ayodejib.dev")
+				url.hostname === "ayodeji.name.ng" ||
+				url.hostname.endsWith(".ayodeji.name.ng")
 			) {
 				return true;
 			}

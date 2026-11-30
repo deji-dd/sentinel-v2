@@ -16,6 +16,8 @@ export interface WarEventPayload {
 	targets?: ReturnType<typeof subversiveTargetCache.getAvailableWarTargets>;
 	hospitalQueue?: ReturnType<typeof subversiveTargetCache.getHospitalQueue>;
 	dibs?: ReturnType<typeof subversiveDibsManager.getActiveDibs>;
+	/** FIFO auto-assign request list for the member's family faction. */
+	dibsRequests?: ReturnType<typeof subversiveDibsManager.getRequests>;
 	dibsLeadTimeSeconds?: number;
 }
 
@@ -61,6 +63,7 @@ class SubversiveWarEventManager {
 			factionId,
 		});
 		const dibs = subversiveDibsManager.getActiveDibs(factionId);
+		const dibsRequests = subversiveDibsManager.getRequests(factionId);
 		const dibsLeadTimeSeconds =
 			(subversiveDibsManager.getCachedConfig(factionId).claimLeadTime ?? 5) *
 			60;
@@ -82,6 +85,7 @@ class SubversiveWarEventManager {
 			targets,
 			hospitalQueue,
 			dibs,
+			dibsRequests,
 			dibsLeadTimeSeconds,
 		};
 	}

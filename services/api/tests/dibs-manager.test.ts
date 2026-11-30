@@ -12,6 +12,7 @@ import * as botIpc from "../src/lib/bot-ipc";
 import { subversiveDibsManager } from "../src/lib/dibs-manager";
 import { dibsMessageStore } from "../src/lib/dibs-message-store";
 import { dibsRecordStore } from "../src/lib/dibs-record-store";
+import { dibsRequestStore } from "../src/lib/dibs-request-store";
 import {
 	createEmptyWarInfo,
 	type CurrentWarInfo,
@@ -1307,6 +1308,8 @@ describe("SubversiveDibsManager", () => {
 		const simulateRestart = async (): Promise<number> => {
 			subversiveDibsManager.resetBoardForTesting();
 			dibsRecordStore.invalidate();
+			await dibsRequestStore.clear(2013);
+			await dibsRequestStore.clear(27312);
 			return subversiveDibsManager.hydrateFromStore();
 		};
 

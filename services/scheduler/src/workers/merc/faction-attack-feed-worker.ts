@@ -24,6 +24,7 @@ import {
 	type FamilyMasterApiKey,
 	familyMasterKeyStateId,
 	getFamilyMasterApiKeys,
+	reportAttackKeyFailure,
 } from "../../lib/family-master-keys";
 import { startEventDrivenRunner } from "../../lib/scheduler";
 import type { WorkerStarter } from "../registry";
@@ -263,11 +264,10 @@ export function clearStuckBackfillTracking(): void {
  * Whether a persisted backfill cursor sits somewhere it can never make progress.
  *
  * A cursor must be strictly behind the newest ingested attack. Otherwise paging
- * `to=<cursor>` returns that already-ingested attack first, `hasReachedWatermark`
- * stops the loop on it, and the cycle ends with zero events — so the watermark never
- * advances, the cursor is re-written identically, and forward ingestion for that
- * faction is halted indefinitely. Healthy cursors walk strictly backwards (or are
- * cleared), so this predicate does not fire on a working drain.
+ * `to=<cursor>` returns only already-ingested pages, the watermark stops
+ * advancing, the cursor is re-written identically, and forward ingestion for
+ * that faction is halted indefinitely. Healthy cursors walk strictly backwards
+ * (or are cleared), so this predicate does not fire on a working drain.
  */
 export function isBackfillCursorStuck(
 	watermark: AttackWatermark | null | undefined,
@@ -404,15 +404,26 @@ export function normaliseAttack(
 
 /**
  * Decides whether an attack is already covered by the stored watermark.
- * Torn attack ids are monotonically increasing, so this is the stop point
- * used to halt pagination.
+ *
+ * Pagination must stop on TIME, not on attack id. `/v2/faction/attacks?sort=DESC`
+ * is ordered by the greatest timestamp, while ids are allocated when an attack
+ * starts. A long-running attack (or two attacks resolving in the same second)
+ * can therefore appear ahead of attacks with higher ids. Stopping mid-page at
+ * the first id at or below the watermark cut off the rest of that page, and
+ * because the watermark had already advanced past those ids, they were never
+ * re-read — the classic "one hit missing for the rest of the war" symptom.
+ *
+ * This helper is therefore applied to a whole page's oldest timestamp, never
+ * to individual attacks. `to` is inclusive, so sharing the watermark second is
+ * not enough to stop; only a strictly older page boundary is.
  */
-export function hasReachedWatermark(
-	attackId: number,
+export function hasReachedWatermarkByTime(
+	attackTime: number | null,
 	watermark: AttackWatermark | null,
 ): boolean {
-	if (!watermark || watermark.lastAttackId <= 0) return false;
-	return attackId <= watermark.lastAttackId;
+	if (!watermark || watermark.lastAttackTimestamp <= 0) return false;
+	if (attackTime === null) return false;
+	return attackTime < watermark.lastAttackTimestamp;
 }
 
 /** Resolves the `to` cursor for the next page, or null when backfill is done. */
@@ -548,20 +559,17 @@ async function ingestFaction(
 			break;
 		}
 
+		// Read the WHOLE page. Never stop inside it: Torn orders by timestamp
+		// while attack ids are allocated at start time, so an older-id attack
+		// that resolved recently can appear ahead of attacks we have not read.
+		// Stopping on it would silently drop the rest of the page forever.
 		for (const attack of attacks) {
 			if (seenAttackIds.has(attack.id)) continue;
 			seenAttackIds.add(attack.id);
-
-			if (hasReachedWatermark(attack.id, watermark)) {
-				reachedStopPoint = true;
-				break;
-			}
-
 			const normalised = normaliseAttack(attack, key.factionId);
 			if (normalised) events.push(normalised);
 		}
 
-		if (reachedStopPoint) break;
 		if (attacks.length < PAGE_LIMIT) {
 			stoppedOnShortPage = true;
 			break;
@@ -570,6 +578,15 @@ async function ingestFaction(
 		const nextCursor = nextPageCursor(attacks[attacks.length - 1]);
 		if (nextCursor === null) {
 			cursorStalled = true;
+			break;
+		}
+
+		// The page is fully consumed, so its oldest timestamp is a safe stop
+		// point: anything older than that has already been read in this or an
+		// earlier cycle. Repeat ids at the boundary are filtered above and made
+		// idempotent in the hit counter.
+		if (hasReachedWatermarkByTime(nextCursor, watermark)) {
+			reachedStopPoint = true;
 			break;
 		}
 
@@ -601,20 +618,32 @@ async function ingestFaction(
 	const caughtUp =
 		reachedStopPoint || stoppedOnShortPage || reachedHistoryFloor;
 
-	// The newest-edge watermark only advances on a clean catch-up or when new attacks were read.
+	// The newest-edge watermark only advances when new attacks were read. The
+	// time edge advances independently of the id: with out-of-order ids the
+	// highest id can belong to an attack that resolved before a newer one.
 	if (events.length > 0) {
 		let highestAttackId = 0;
 		let highestTimestamp = 0;
 		for (const event of events) {
-			if (event.attackId > highestAttackId) {
-				highestAttackId = event.attackId;
-				highestTimestamp = event.endedAt ?? event.startedAt ?? 0;
-			}
+			if (event.attackId > highestAttackId) highestAttackId = event.attackId;
+			const resolvedAt = event.endedAt ?? event.startedAt ?? 0;
+			if (resolvedAt > highestTimestamp) highestTimestamp = resolvedAt;
 		}
-		if (highestAttackId > (watermark?.lastAttackId ?? 0)) {
+		const nextAttackId = Math.max(
+			highestAttackId,
+			watermark?.lastAttackId ?? 0,
+		);
+		const nextTimestamp = Math.max(
+			highestTimestamp,
+			watermark?.lastAttackTimestamp ?? 0,
+		);
+		if (
+			nextAttackId > (watermark?.lastAttackId ?? 0) ||
+			nextTimestamp > (watermark?.lastAttackTimestamp ?? 0)
+		) {
 			await saveAttackWatermark(key.factionId, {
-				lastAttackId: highestAttackId,
-				lastAttackTimestamp: highestTimestamp,
+				lastAttackId: nextAttackId,
+				lastAttackTimestamp: nextTimestamp,
 			});
 		}
 	}
@@ -647,9 +676,9 @@ async function ingestFaction(
 			//
 			// The previous code pinned `backfillCursor` at the watermark timestamp here,
 			// and that cursor can never make progress: paging `to=<watermark timestamp>`
-			// returns the watermark attack first, `hasReachedWatermark` stops the loop on
-			// it, and the history-floor check is never reached. Every cycle then ingested
-			// nothing, re-pinned the identical cursor, and the watermark froze — forward
+			// returns only already-read pages, no new events are found, and the
+			// history-floor check is never reached. Every cycle then re-pinned the
+			// identical cursor and the watermark froze — forward
 			// ingestion for that faction was dead until the war ended. It cost faction
 			// 2013 two days of merc hits ($57M payable) and would equally have been
 			// triggered by an ordinary war starting while the faction was quiet.
@@ -747,15 +776,20 @@ export async function loadRecentAttacks(
 		.limit(2000);
 }
 
-function handleKeyError(err: unknown, apiKey: string, factionId: number): void {
+function handleKeyError(err: unknown, key: FamilyMasterApiKey): void {
+	// A key that can no longer read this faction's attacks is reported so the
+	// next cycle self-heals onto a capable Subversive pool key (e.g. when the
+	// owner leaves the faction). Transient failures leave the key untouched.
+	reportAttackKeyFailure(key.factionId, key, err);
+
 	if (err instanceof TornError) {
 		logger.warn(
-			`Torn API error ${err.code} on faction attacks for ${factionId} (key ...${apiKey.slice(-4)}): ${err.message}`,
+			`Torn API error ${err.code} on faction attacks for ${key.factionId} (key ...${key.apiKey.slice(-4)}): ${err.message}`,
 		);
 		return;
 	}
 	logger.warn(
-		`Failed ingesting faction attacks for ${factionId} (key ...${apiKey.slice(-4)}): ${err instanceof Error ? err.message : String(err)}`,
+		`Failed ingesting faction attacks for ${key.factionId} (key ...${key.apiKey.slice(-4)}): ${err instanceof Error ? err.message : String(err)}`,
 	);
 }
 
@@ -797,7 +831,7 @@ export async function runFactionAttackFeedCycle(): Promise<number> {
 			collected.push(...events);
 			await persistAttacks(events, key.keyId);
 		} catch (err) {
-			handleKeyError(err, key.apiKey, key.factionId);
+			handleKeyError(err, key);
 		}
 	}
 
