@@ -1943,6 +1943,190 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 		},
 	)
 
+	// ─── GET /api/v2/subversive/dibs/requests ─────────────────────────────────
+	.get(
+		"/dibs/requests",
+		async ({ headers, set }) => {
+			const token = headers.authorization?.startsWith("Bearer ")
+				? headers.authorization.slice(7)
+				: undefined;
+			if (!token) {
+				set.status = 401;
+				return { error: "Unauthorized: Missing authentication token" };
+			}
+			const session = await resolveUserSession(token);
+			if (!session) {
+				set.status = 401;
+				return { error: "Unauthorized: Invalid session" };
+			}
+			const factionId = resolveSubversiveFactionId(session.factionId);
+			return {
+				factionId,
+				requests: subversiveDibsManager.getRequests(factionId),
+			};
+		},
+		{
+			detail: {
+				summary: "List Standing Dibs Requests",
+				description:
+					"Returns the FIFO auto-assign queue for the member's family faction.",
+			},
+		},
+	)
+
+	// ─── POST /api/v2/subversive/dibs/request ─────────────────────────────────
+	.post(
+		"/dibs/request",
+		async ({ body, headers, set }) => {
+			const token = headers.authorization?.startsWith("Bearer ")
+				? headers.authorization.slice(7)
+				: body.token;
+			if (!token) {
+				set.status = 401;
+				return { error: "Unauthorized: Missing authentication token" };
+			}
+			const session = await resolveUserSession(token);
+			if (!session) {
+				set.status = 401;
+				return { error: "Unauthorized: Invalid session" };
+			}
+
+			const result = await subversiveDibsManager.requestDibs({
+				factionId: session.factionId,
+				tornId: session.tornId,
+				tornName: session.tornName,
+				platform: "script",
+				minFF: body.minFF,
+				maxFF: body.maxFF,
+			});
+			if (!result.success) {
+				set.status = 400;
+				return { error: result.reason ?? "Failed to request dibs" };
+			}
+			return result;
+		},
+		{
+			body: t.Object({
+				minFF: t.Optional(t.Number({ minimum: 1, maximum: 10 })),
+				maxFF: t.Optional(t.Number({ minimum: 1, maximum: 10 })),
+				token: t.Optional(t.String()),
+			}),
+			detail: {
+				summary: "Request Dibs (Userscript)",
+				description:
+					"Joins the shared FIFO list for automatic dibs assignment using the member's configured FF range.",
+			},
+		},
+	)
+
+	// ─── POST /api/v2/subversive/dibs/request/cancel ──────────────────────────
+	.post(
+		"/dibs/request/cancel",
+		async ({ body, headers, set }) => {
+			const token = headers.authorization?.startsWith("Bearer ")
+				? headers.authorization.slice(7)
+				: body.token;
+			if (!token) {
+				set.status = 401;
+				return { error: "Unauthorized: Missing authentication token" };
+			}
+			const session = await resolveUserSession(token);
+			if (!session) {
+				set.status = 401;
+				return { error: "Unauthorized: Invalid session" };
+			}
+
+			const result = await subversiveDibsManager.cancelDibsRequest(
+				{ tornId: session.tornId },
+				session.factionId,
+			);
+			if (!result.success) {
+				set.status = 400;
+				return { error: result.reason ?? "Failed to cancel dibs request" };
+			}
+			return { success: true };
+		},
+		{
+			body: t.Object({ token: t.Optional(t.String()) }),
+			detail: {
+				summary: "Cancel Dibs Request (Userscript)",
+				description: "Leaves the shared dibs request list.",
+			},
+		},
+	)
+
+	// ─── POST /api/v2/subversive/dibs/request-discord ─────────────────────────
+	.post(
+		"/dibs/request-discord",
+		async ({ body, set }) => {
+			const resolved = await resolveDiscordTornUser(body.discordUserId);
+			if (!resolved) {
+				set.status = 400;
+				return {
+					error:
+						"Your Discord account is not verified with Torn. Please verify your Torn account first.",
+				};
+			}
+
+			// Discord deliberately has no range inputs: it always uses 2–4.
+			const result = await subversiveDibsManager.requestDibs({
+				factionId: body.factionId,
+				tornId: resolved.tornId,
+				tornName: resolved.tornName,
+				platform: "discord",
+				discordId: body.discordUserId,
+				discordTag: body.discordUsername,
+			});
+			if (!result.success) {
+				set.status = 400;
+				return { error: result.reason ?? "Failed to request dibs" };
+			}
+			return result;
+		},
+		{
+			body: t.Object({
+				discordUserId: t.String(),
+				discordUsername: t.String(),
+				factionId: t.Optional(t.Numeric()),
+			}),
+			detail: {
+				summary: "Request Dibs (Discord)",
+				description:
+					"Joins the shared FIFO list with the fixed default 2–4 fair fight range.",
+			},
+		},
+	)
+
+	// ─── POST /api/v2/subversive/dibs/request/cancel-discord ──────────────────
+	.post(
+		"/dibs/request/cancel-discord",
+		async ({ body, set }) => {
+			const resolved = await resolveDiscordTornUser(body.discordUserId);
+			const result = await subversiveDibsManager.cancelDibsRequest(
+				{
+					discordId: body.discordUserId,
+					tornId: resolved?.tornId,
+				},
+				body.factionId,
+			);
+			if (!result.success) {
+				set.status = 400;
+				return { error: result.reason ?? "Failed to cancel dibs request" };
+			}
+			return { success: true };
+		},
+		{
+			body: t.Object({
+				discordUserId: t.String(),
+				factionId: t.Optional(t.Numeric()),
+			}),
+			detail: {
+				summary: "Cancel Dibs Request (Discord)",
+				description: "Leaves the shared dibs request list from Discord.",
+			},
+		},
+	)
+
 	// ─── POST /api/v1/subversive/dibs/sweep ───────────────────────────────────
 	.post(
 		"/dibs/sweep",

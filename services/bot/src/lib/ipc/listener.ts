@@ -23,6 +23,7 @@ import {
 	deleteDibsAlert,
 	postDibsAlert,
 	sweepDibsChannel,
+	syncDibsRequestsBoard,
 	updateDibsAlert,
 } from "../dibs-alert-distributor";
 import { updateElimsArmoryStorageChannel } from "../elims-armory-storage";
@@ -449,6 +450,20 @@ export function setupBotIpcListeners(client: Client): void {
 			const messageId = message.data.messageId as string;
 			if (channelId && messageId) {
 				void deleteDibsAlert(client, channelId, messageId);
+			}
+		} else if (message.action === "sync_dibs_requests_board" && message.data) {
+			const channelId = message.data.channelId as string;
+			const factionId = message.data.factionId as number;
+			const requests = (message.data.requests ??
+				[]) as import("@sentinel/schemas").DibsRequest[];
+			const dibs = (message.data.dibs ??
+				[]) as import("@sentinel/schemas").DibsRecord[];
+			if (channelId && Number.isFinite(factionId)) {
+				void syncDibsRequestsBoard(client, channelId, {
+					factionId,
+					requests,
+					dibs,
+				});
 			}
 		} else if (message.action === "sweep_dibs_channel" && message.data) {
 			const channelId = message.data.channelId as string;

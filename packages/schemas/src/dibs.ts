@@ -61,6 +61,31 @@ export interface DibsClaimant {
 	platform: "script" | "discord";
 }
 
+/**
+ * A member's standing request to be auto-assigned the next hospital dibs whose
+ * fair fight falls inside their range. Requests are FIFO by `requestedAt`, and
+ * one person may only hold one request across both platforms.
+ */
+export interface DibsRequest {
+	/** Family faction whose ranked war the request belongs to. */
+	factionId: number;
+	/** Torn id is the cross-platform identity: script and Discord share one queue. */
+	tornId: number;
+	tornName: string;
+	/** Platform the request was made from. */
+	platform: "script" | "discord";
+	discordId?: string;
+	discordTag?: string;
+	minFF: number;
+	maxFF: number;
+	/** Epoch ms; a rotated request gets a fresh timestamp and goes to the back. */
+	requestedAt: number;
+}
+
+/** Discord cannot set a custom range, so it always uses these bounds. */
+export const DEFAULT_DIBS_REQUEST_MIN_FF = 2;
+export const DEFAULT_DIBS_REQUEST_MAX_FF = 4;
+
 export type DibsStatus = "open" | "claimed";
 
 export interface DibsRecord {

@@ -32,6 +32,9 @@ subversiveDibsManager.setBroadcastCallback((dibs) => {
 								resolveSubversiveFactionId(client.session?.factionId),
 						)
 					: dibs,
+				dibsRequests: client.session
+					? subversiveDibsManager.getRequests(client.session.factionId)
+					: subversiveDibsManager.getRequests(),
 				timestamp: Date.now(),
 			});
 		} catch {
@@ -65,6 +68,7 @@ export function broadcastWarUpdate(): void {
 				targets,
 				hospitalQueue,
 				dibs: subversiveDibsManager.getActiveDibs(factionId),
+				dibsRequests: subversiveDibsManager.getRequests(factionId),
 				opponentIds,
 				timestamp: Date.now(),
 			});
@@ -106,6 +110,7 @@ export const wsSubversiveWarRoutes = new Elysia().ws("/api/ws/subversive-war", {
 		});
 		const opponentIds = subversiveTargetCache.getWarOpponentIds(factionId);
 		const dibs = subversiveDibsManager.getActiveDibs(factionId);
+		const dibsRequests = subversiveDibsManager.getRequests(factionId);
 
 		ws.send({
 			type: "war_snapshot",
@@ -114,6 +119,7 @@ export const wsSubversiveWarRoutes = new Elysia().ws("/api/ws/subversive-war", {
 			targets,
 			hospitalQueue,
 			dibs,
+			dibsRequests,
 			opponentIds,
 			timestamp: Date.now(),
 		});
@@ -155,6 +161,7 @@ export const wsSubversiveWarRoutes = new Elysia().ws("/api/ws/subversive-war", {
 						war: subversiveTargetCache.getWarState(factionId),
 						targets,
 						dibs: subversiveDibsManager.getActiveDibs(factionId),
+						dibsRequests: subversiveDibsManager.getRequests(factionId),
 						opponentIds: subversiveTargetCache.getWarOpponentIds(factionId),
 					});
 				}

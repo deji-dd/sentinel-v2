@@ -15,6 +15,7 @@ import {
 	parseMoneyInput,
 	parseStatsInput,
 } from "../utils/formatters";
+import { renderDibsRequestState } from "../war/dibs-requests";
 import { renderAvailableTargets } from "../war/roster";
 import { fetchWarStatus } from "../war/war-service";
 import { resetLauncherPosition } from "./launcher";
@@ -87,6 +88,7 @@ export async function handleAuth(): Promise<void> {
 		updateSettingsAuthView();
 		refreshChatAuth();
 		setStatus("Connected! Ready for Ranked War.", "ok");
+		renderDibsRequestState();
 		switchTab("war");
 		fetchWarStatus();
 		renderAvailableTargets();
@@ -138,6 +140,12 @@ export function initSettings(root: ShadowRoot | Document): void {
 	) as HTMLInputElement | null;
 	const inputMaxFf = root.getElementById(
 		"satf-input-max-ff",
+	) as HTMLInputElement | null;
+	const inputDibsMinFf = root.getElementById(
+		"satf-input-dibs-min-ff",
+	) as HTMLInputElement | null;
+	const inputDibsMaxFf = root.getElementById(
+		"satf-input-dibs-max-ff",
 	) as HTMLInputElement | null;
 	const inputBountyMin = root.getElementById(
 		"satf-input-bounty-min",
@@ -227,6 +235,31 @@ export function initSettings(root: ShadowRoot | Document): void {
 		state.maxFFThreshold = val;
 		target.value = val.toFixed(1);
 		GM_setValue(STORAGE.maxFFThreshold, val);
+	});
+
+	// Dibs request FF range (defaults to 2–4, independent of chain target FF)
+	inputDibsMinFf?.addEventListener("change", (e) => {
+		const input = e.target as HTMLInputElement;
+		const val = Math.min(
+			state.dibsRequestMaxFF,
+			Math.max(1.0, Number.parseFloat(input.value) || 2.0),
+		);
+		state.dibsRequestMinFF = val;
+		input.value = val.toFixed(1);
+		GM_setValue(STORAGE.dibsRequestMinFF, val);
+		renderDibsRequestState();
+	});
+
+	inputDibsMaxFf?.addEventListener("change", (e) => {
+		const input = e.target as HTMLInputElement;
+		const val = Math.max(
+			state.dibsRequestMinFF,
+			Math.min(10.0, Number.parseFloat(input.value) || 4.0),
+		);
+		state.dibsRequestMaxFF = val;
+		input.value = val.toFixed(1);
+		GM_setValue(STORAGE.dibsRequestMaxFF, val);
+		renderDibsRequestState();
 	});
 
 	// Bounty Min / Max Reward inputs

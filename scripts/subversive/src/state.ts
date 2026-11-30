@@ -68,6 +68,15 @@ export const state: AppState = {
 	countdownTimer: null,
 	dibs: new Map(),
 	dibsLeadTimeSeconds: 300,
+	dibsRequests: [],
+	dibsRequestMinFF:
+		Number(
+			GM_getValue<number>(STORAGE.dibsRequestMinFF, DEFAULTS.dibsRequestMinFF),
+		) || DEFAULTS.dibsRequestMinFF,
+	dibsRequestMaxFF:
+		Number(
+			GM_getValue<number>(STORAGE.dibsRequestMaxFF, DEFAULTS.dibsRequestMaxFF),
+		) || DEFAULTS.dibsRequestMaxFF,
 	loading: false,
 	statusText: "Ready",
 	statusType: "ok",

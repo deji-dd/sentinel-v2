@@ -31,14 +31,6 @@ export const staticSpaPlugin = new Elysia({ name: "middleware.staticSpa" }).get(
 		const origin = request.headers.get("origin") ?? "";
 
 		if (
-			host.toLowerCase().startsWith("sentinel.ayodejib.dev") ||
-			origin.toLowerCase().startsWith("https://sentinel.ayodejib.dev")
-		) {
-			set.status = 404;
-			return;
-		}
-
-		if (
 			host.startsWith("api.elims") &&
 			(url.pathname === "/" || url.pathname === "")
 		) {

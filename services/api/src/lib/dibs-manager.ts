@@ -1,8 +1,11 @@
 import { db, eq, subversiveDibsConfigs } from "@sentinel/database";
 import {
+	DEFAULT_DIBS_REQUEST_MAX_FF,
+	DEFAULT_DIBS_REQUEST_MIN_FF,
 	DEFAULT_SUBVERSIVE_DIBS_CONFIG,
 	type DibsClaimant,
 	type DibsRecord,
+	type DibsRequest,
 	type SubversiveDibsConfig,
 } from "@sentinel/schemas";
 import {
@@ -16,6 +19,7 @@ import {
 import { notifyBotAction } from "./bot-ipc";
 import { dibsMessageStore } from "./dibs-message-store";
 import { dibsRecordStore } from "./dibs-record-store";
+import { dibsRequestStore } from "./dibs-request-store";
 import {
 	type CurrentWarInfo,
 	type RankedWarOpponent,
@@ -33,6 +37,8 @@ class SubversiveDibsManager {
 	/** Per-faction config cache keyed by resolved faction id. */
 	private configs = new Map<number, SubversiveDibsConfig>();
 	private activeDibs = new Map<number, DibsRecord>();
+	/** Standing auto-assign requests, keyed by `factionId:tornId`. */
+	private requests = new Map<string, DibsRequest>();
 	private broadcastCallback: ((dibs: DibsRecord[]) => void) | null = null;
 	private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -77,7 +83,33 @@ class SubversiveDibsManager {
 			);
 		}
 
+		// Reset the requests map so that stale entries from a previous session
+		// or prior test run do not interfere with the restored board.
+		this.requests = new Map<string, DibsRequest>();
+
+		const requests = await dibsRequestStore.load();
+		for (const request of requests) {
+			if (typeof request?.tornId !== "number") continue;
+			this.requests.set(
+				this.requestKey(request.factionId, request.tornId),
+				request,
+			);
+		}
+		if (requests.length > 0) {
+			logger.info(
+				`Restored ${requests.length} dibs request(s) from the database.`,
+			);
+		}
+
+		// Repost the persistent board so Discord is in sync after a restart even
+		// when nothing changed while the API was down.
+		void this.syncRequestsBoard();
+
 		return count;
+	}
+
+	private requestKey(factionId: number, tornId: number): string {
+		return `${factionId}:${tornId}`;
 	}
 
 	private claimedCount(): number {
@@ -131,6 +163,7 @@ class SubversiveDibsManager {
 			this.persistTimer = null;
 		}
 		this.activeDibs.clear();
+		this.requests.clear();
 	}
 
 	/** How long board mutations are coalesced before being written. */
@@ -649,6 +682,8 @@ class SubversiveDibsManager {
 							dibs: record,
 						});
 					}
+
+					await this.autoAssignDibs(record, scopedFactionId);
 				}
 			}
 		}
@@ -740,10 +775,11 @@ class SubversiveDibsManager {
 				if (elapsed >= timeoutMs) {
 					if (dibs.status === "claimed") {
 						// 20s lock expired! Release claim and repost message
+						const expiredClaimant = dibs.claimedBy;
 						logger.info(
 							`Dibs lock expired for ${dibs.targetName} [${targetId}] (faction ${scopedFactionId}): released from ${
-								dibs.claimedBy?.tornName ??
-								dibs.claimedBy?.discordTag ??
+								expiredClaimant?.tornName ??
+								expiredClaimant?.discordTag ??
 								"claimant"
 							} and reposted as open.`,
 						);
@@ -767,6 +803,16 @@ class SubversiveDibsManager {
 								dibs,
 							});
 						}
+
+						// Reassign the freed lock to the next eligible member. The
+						// previous holder is excluded and moved to the back: they had
+						// their 20 seconds. If nobody qualifies, the dibs stays open.
+						const excluded = new Set<number>();
+						if (expiredClaimant?.tornId !== undefined) {
+							this.rotateRequest(scopedFactionId, expiredClaimant.tornId);
+							excluded.add(expiredClaimant.tornId);
+						}
+						await this.autoAssignDibs(dibs, scopedFactionId, excluded);
 					} else if (elapsed >= 60_000) {
 						// Unclaimed target out of hospital for > 60s: clean up
 						if (dibs.discordChannelId && dibs.discordMessageId) {
@@ -790,6 +836,221 @@ class SubversiveDibsManager {
 			// above may have moved. The store drops the write when nothing changed,
 			// so this stays free while the board is quiet.
 			this.schedulePersist();
+		}
+	}
+
+	// ── Standing dibs requests (auto-assign queue) ──────────────────────────
+
+	/**
+	 * Requests in FIFO order. A member who was just assigned a dibs is rotated
+	 * to the back, so the first requester does not keep winning every target.
+	 */
+	getRequests(factionId?: number | null): DibsRequest[] {
+		const scoped =
+			factionId === undefined || factionId === null
+				? null
+				: resolveSubversiveFactionId(factionId);
+		return [...this.requests.values()]
+			.filter((request) => scoped === null || request.factionId === scoped)
+			.sort((a, b) => a.requestedAt - b.requestedAt || a.tornId - b.tornId);
+	}
+
+	/** Identity is Torn id, so a script request and a Discord request are one slot. */
+	findRequestByTornId(tornId: number): DibsRequest | undefined {
+		return [...this.requests.values()].find((r) => r.tornId === tornId);
+	}
+
+	private findRequestByIdentity(identity: {
+		tornId?: number;
+		discordId?: string;
+	}): DibsRequest | undefined {
+		return [...this.requests.values()].find(
+			(r) =>
+				(identity.tornId !== undefined && r.tornId === identity.tornId) ||
+				(identity.discordId !== undefined &&
+					r.discordId === identity.discordId),
+		);
+	}
+
+	/**
+	 * Joins (or refuses to join) the standing dibs queue.
+	 *
+	 * Re-requesting is deliberately rejected instead of refreshing the
+	 * timestamp: otherwise a member could jump the queue by spamming the
+	 * button. The same rule blocks a Discord request from a member already
+	 * queued in the userscript, and vice versa.
+	 */
+	async requestDibs(input: {
+		factionId?: number | null;
+		tornId: number;
+		tornName: string;
+		platform: "script" | "discord";
+		discordId?: string;
+		discordTag?: string;
+		minFF?: number;
+		maxFF?: number;
+	}): Promise<{
+		success: boolean;
+		reason?: string;
+		request?: DibsRequest;
+		position?: number;
+	}> {
+		const factionId = resolveSubversiveFactionId(input.factionId);
+		const config = await this.getConfig(factionId);
+		if (!config.enabled) {
+			return { success: false, reason: "War dibs is currently disabled." };
+		}
+
+		const existing = this.findRequestByTornId(input.tornId);
+		if (existing) {
+			return {
+				success: false,
+				reason:
+					existing.platform === input.platform
+						? "You are already in the dibs request list."
+						: `You already requested dibs from ${
+								existing.platform === "script" ? "the userscript" : "Discord"
+							}. Cancel that request first — the two lists are shared.`,
+			};
+		}
+
+		// Discord passes no range and gets the factory default; script members
+		// may pick any bounds inside 1–10 as long as min <= max.
+		const minFF = Math.min(
+			10,
+			Math.max(1, input.minFF ?? DEFAULT_DIBS_REQUEST_MIN_FF),
+		);
+		const maxFF = Math.min(
+			10,
+			Math.max(minFF, input.maxFF ?? DEFAULT_DIBS_REQUEST_MAX_FF),
+		);
+		if (!Number.isFinite(minFF) || !Number.isFinite(maxFF)) {
+			return { success: false, reason: "Invalid fair fight range." };
+		}
+
+		const request: DibsRequest = {
+			factionId,
+			tornId: input.tornId,
+			tornName: input.tornName,
+			platform: input.platform,
+			discordId: input.discordId,
+			discordTag: input.discordTag,
+			minFF,
+			maxFF,
+			requestedAt: Date.now(),
+		};
+
+		this.requests.set(this.requestKey(factionId, request.tornId), request);
+		await dibsRequestStore.upsert(request);
+		this.notifyBroadcast();
+
+		const position = this.getRequests(factionId).findIndex(
+			(r) => r.tornId === request.tornId,
+		);
+		return { success: true, request, position: position + 1 };
+	}
+
+	/** Leaves the shared queue. A claim already held is not affected. */
+	async cancelDibsRequest(
+		identity: { tornId?: number; discordId?: string },
+		factionId?: number | null,
+	): Promise<{ success: boolean; reason?: string }> {
+		const request = this.findRequestByIdentity(identity);
+		if (!request) {
+			return {
+				success: false,
+				reason: "You are not in the dibs request list.",
+			};
+		}
+		const resolved = resolveSubversiveFactionId(factionId ?? request.factionId);
+		if (request.factionId !== resolved) {
+			return { success: false, reason: "You are not in this faction's list." };
+		}
+
+		this.requests.delete(this.requestKey(request.factionId, request.tornId));
+		await dibsRequestStore.remove(request.factionId, request.tornId);
+		this.notifyBroadcast();
+		return { success: true };
+	}
+
+	/** Sends a member to the back of the list after they get a dibs. */
+	private rotateRequest(factionId: number, tornId: number): void {
+		const request = this.requests.get(this.requestKey(factionId, tornId));
+		if (!request) return;
+		request.requestedAt = Date.now();
+		void dibsRequestStore.upsert(request);
+	}
+
+	private claimantForRequest(request: DibsRequest): DibsClaimant {
+		return {
+			tornId: request.tornId,
+			tornName: request.tornName,
+			discordId: request.discordId,
+			discordTag: request.discordTag,
+			platform: request.platform,
+		};
+	}
+
+	/**
+	 * Auto-assigns an open dibs to the first queued member whose range covers it.
+	 * Members at their claim cap (or who just let a lock expire) are skipped, and
+	 * if nobody qualifies the dibs stays open with the normal claim button.
+	 */
+	private async autoAssignDibs(
+		record: DibsRecord,
+		factionId: number,
+		excludedTornIds: Set<number> = new Set(),
+	): Promise<boolean> {
+		if (record.status !== "open") return false;
+
+		for (const request of this.getRequests(factionId)) {
+			if (excludedTornIds.has(request.tornId)) continue;
+			if (
+				record.fairFight < request.minFF ||
+				record.fairFight > request.maxFF
+			) {
+				continue;
+			}
+
+			const result = await this.claimDibs(
+				record.targetId,
+				this.claimantForRequest(request),
+				factionId,
+			);
+			if (result.success) {
+				logger.info(
+					`Auto-assigned ${record.targetName} [${record.targetId}] to ${request.tornName} [${request.tornId}] (FF ${record.fairFight}, ${request.minFF}-${request.maxFF}).`,
+				);
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Keeps one persistent embed in the dibs channel with the request list and
+	 * the upcoming callouts, so members can see their place without opening the
+	 * userscript. The bot owns the message; this only supplies the payload.
+	 */
+	private async syncRequestsBoard(): Promise<void> {
+		for (const factionId of SUBVERSIVE_FAMILY_FACTION_IDS) {
+			const config = await this.getConfig(factionId);
+			if (!config.channelId) continue;
+
+			const delivered = await notifyBotAction("sync_dibs_requests_board", {
+				channelId: config.channelId,
+				factionId,
+				requests: this.getRequests(factionId),
+				dibs: this.getActiveDibs(factionId).sort(
+					(a, b) => a.hospitalUntil - b.hospitalUntil,
+				),
+			});
+			if (!delivered) {
+				logger.warn(
+					`Dibs request board skipped for faction ${factionId}: bot unreachable.`,
+				);
+			}
 		}
 	}
 
@@ -928,6 +1189,12 @@ class SubversiveDibsManager {
 			});
 		}
 
+		// A requester who gets a dibs goes to the back of the list. Without this
+		// the first requester would be auto-assigned every target indefinitely.
+		if (claimant.tornId !== undefined) {
+			this.rotateRequest(factionId, claimant.tornId);
+		}
+
 		this.notifyBroadcast();
 		return { success: true, dibs };
 	}
@@ -1002,6 +1269,7 @@ class SubversiveDibsManager {
 	 */
 	private notifyBroadcast(): void {
 		this.schedulePersist();
+		void this.syncRequestsBoard();
 
 		if (this.broadcastCallback) {
 			try {

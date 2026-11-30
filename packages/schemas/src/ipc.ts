@@ -756,6 +756,7 @@ export type IpcMessage =
 	| IpcEditDibsAlertMessage
 	| IpcDeleteDibsAlertMessage
 	| IpcSweepDibsChannelMessage
+	| IpcSyncDibsRequestsBoardMessage
 	| IpcPostMercContractAnnouncementMessage
 	| IpcPostMercTargetAlertMessage
 	| IpcMercTargetMessageRecordedMessage
@@ -819,6 +820,20 @@ export type IpcSweepDibsChannelMessage = {
 		liveMessageIds: string[];
 		trackedMessageIds: string[];
 		maxAgeHours: number;
+	};
+};
+
+/**
+ * Keeps the single persistent "upcoming dibs" embed in the dibs channel in sync
+ * with the request queue and the current board.
+ */
+export type IpcSyncDibsRequestsBoardMessage = {
+	action: "sync_dibs_requests_board";
+	data: {
+		channelId: string;
+		factionId: number;
+		requests: import("./dibs").DibsRequest[];
+		dibs: import("./dibs").DibsRecord[];
 	};
 };
 

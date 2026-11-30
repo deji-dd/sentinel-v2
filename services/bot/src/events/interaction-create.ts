@@ -56,6 +56,8 @@ import {
 	handleCapitalTradeButton,
 } from "../lib/capital-alert-distributor";
 import {
+	handleDibsBoardCancelButton,
+	handleDibsBoardRequestButton,
 	handleDibsClaimButton,
 	handleDibsReleaseButton,
 } from "../lib/dibs-alert-distributor";
@@ -173,6 +175,10 @@ export const interactionCreateEvent = {
 					await handleDibsClaimButton(interaction);
 				} else if (interaction.customId.startsWith("dibs_release:")) {
 					await handleDibsReleaseButton(interaction);
+				} else if (interaction.customId.startsWith("dibs_board_request:")) {
+					await handleDibsBoardRequestButton(interaction);
+				} else if (interaction.customId.startsWith("dibs_board_cancel:")) {
+					await handleDibsBoardCancelButton(interaction);
 				} else if (interaction.customId.startsWith("merc_claim:")) {
 					await handleMercClaimButton(interaction);
 				} else if (interaction.customId.startsWith("merc_release:")) {

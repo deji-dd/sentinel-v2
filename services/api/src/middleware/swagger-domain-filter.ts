@@ -127,10 +127,10 @@ export function resolveDomainConfig(request: Request): SwaggerDomainConfig {
 		forwardedHost.split(":")[0]?.toLowerCase() ||
 		urlHostname;
 
-	// Explicit check for api.blasted-labs.tech, swagger.ayodejib.dev or localhost/127.0.0.1 -> default full API
+	// Explicit check for api.blasted-labs.tech, swagger.ayodeji.name.ng or localhost/127.0.0.1 -> default full API
 	if (
 		host === "api.blasted-labs.tech" ||
-		host === "swagger.ayodejib.dev" ||
+		host === "swagger.ayodeji.name.ng" ||
 		host === "localhost" ||
 		host === "127.0.0.1" ||
 		!host

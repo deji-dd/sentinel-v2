@@ -27,6 +27,8 @@ export const STORAGE = {
 	bountyMaxReward: "satf_bounty_max_reward",
 	disableHud: "satf_disable_hud",
 	lastHudActivity: "satf_last_hud_activity",
+	dibsRequestMinFF: "satf_dibs_request_min_ff",
+	dibsRequestMaxFF: "satf_dibs_request_max_ff",
 } as const;
 
 export const SYNC_CONFIG = {
@@ -51,4 +53,6 @@ export const DEFAULTS = {
 	directAttack: true,
 	disableHud: false,
 	persistOpen: false,
+	dibsRequestMinFF: 2.0,
+	dibsRequestMaxFF: 4.0,
 } as const;

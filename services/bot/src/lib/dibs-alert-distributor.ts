@@ -1,4 +1,4 @@
-import type { DibsRecord } from "@sentinel/schemas";
+import type { DibsRecord, DibsRequest } from "@sentinel/schemas";
 import {
 	ActionRowBuilder,
 	ButtonBuilder,
@@ -422,6 +422,229 @@ export async function handleDibsClaimButton(
 /**
  * Handles a Discord button interaction for releasing dibs.
  */
+const BOARD_FOOTER_PREFIX = "Sentinel · dibs-board:";
+const boardLocks = new Map<string, Promise<void>>();
+const boardMessageIds = new Map<string, string>();
+
+function boardKey(channelId: string, factionId: number): string {
+	return `${channelId}:${factionId}`;
+}
+
+/**
+ * Maintains the single persistent dibs board embed in a channel.
+ *
+ * The marker lives in the footer so the message can be found again after a bot
+ * restart. Board updates are serialised per channel/faction: two rapid claim or
+ * request changes must not each create their own copy of the board.
+ */
+export async function syncDibsRequestsBoard(
+	client: Client,
+	channelId: string,
+	data: {
+		factionId: number;
+		requests: DibsRequest[];
+		dibs: DibsRecord[];
+	},
+): Promise<void> {
+	const key = boardKey(channelId, data.factionId);
+	const previous = boardLocks.get(key) ?? Promise.resolve();
+	const run = previous.then(async () => {
+		try {
+			const channel = (await client.channels
+				.fetch(channelId)
+				.catch(() => null)) as TextChannel | null;
+			if (!channel || !("messages" in channel)) return;
+
+			const marker = `${BOARD_FOOTER_PREFIX}${data.factionId}`;
+			let message: Message | null = null;
+			const cachedId = boardMessageIds.get(key);
+			if (cachedId) {
+				message = await channel.messages.fetch(cachedId).catch(() => null);
+			}
+			if (
+				!message ||
+				!message.embeds.some((embed) => embed.footer?.text === marker)
+			) {
+				const recent = await channel.messages
+					.fetch({ limit: 50 })
+					.catch(() => null);
+				message =
+					recent?.find(
+						(candidate) =>
+							candidate.author?.id === client.user?.id &&
+							candidate.embeds.some((embed) => embed.footer?.text === marker),
+					) ?? null;
+			}
+
+			const embed = createBaseEmbed(
+				"Upcoming Dibs",
+				"Standing requests and hospital callouts. The next eligible dibs goes to the first member in range — requests made here and in the userscript share one list.",
+				EMBED_COLORS.DARK,
+			).setFooter({ text: marker });
+
+			const queue = [...data.requests].sort(
+				(a, b) => a.requestedAt - b.requestedAt || a.tornId - b.tornId,
+			);
+			const queueLines = queue.slice(0, 15).map((request, index) => {
+				const name =
+					request.tornName && request.tornId
+						? `[${request.tornName} [${request.tornId}]](https://www.torn.com/profiles.php?XID=${request.tornId})`
+						: request.tornName;
+				return `**${index + 1}.** ${name} · FF ${request.minFF.toFixed(1)}–${request.maxFF.toFixed(1)} · ${request.platform}`;
+			});
+			if (queue.length > 15) queueLines.push(`…and ${queue.length - 15} more`);
+			embed.addFields({
+				name: `Request Queue (${queue.length})`,
+				value:
+					queueLines.length > 0
+						? queueLines.join("\n")
+						: "No standing requests.",
+				inline: false,
+			});
+
+			const upcoming = [...data.dibs].sort(
+				(a, b) => a.hospitalUntil - b.hospitalUntil,
+			);
+			const upcomingLines = upcoming.slice(0, 15).map((dibs) => {
+				const holder =
+					dibs.status === "claimed"
+						? `claimed by ${dibs.claimedBy?.tornName ?? dibs.claimedBy?.discordTag ?? "a member"}`
+						: "open";
+				return `• ${dibs.targetName} [${dibs.targetId}] · FF ${dibs.fairFight.toFixed(2)} · <t:${dibs.hospitalUntil}:R> · ${holder}`;
+			});
+			if (upcoming.length > 15)
+				upcomingLines.push(`…and ${upcoming.length - 15} more`);
+			embed.addFields({
+				name: `Upcoming Dibs (${upcoming.length})`,
+				value:
+					upcomingLines.length > 0
+						? upcomingLines.join("\n")
+						: "No targets in hospital range right now.",
+				inline: false,
+			});
+
+			const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+				new ButtonBuilder()
+					.setCustomId(`dibs_board_request:${data.factionId}`)
+					.setLabel("Request Dibs (FF 2–4)")
+					.setStyle(ButtonStyle.Primary),
+				new ButtonBuilder()
+					.setCustomId(`dibs_board_cancel:${data.factionId}`)
+					.setLabel("Cancel Request")
+					.setStyle(ButtonStyle.Secondary),
+			);
+
+			if (message) {
+				await message.edit({ embeds: [embed], components: [row] });
+				boardMessageIds.set(key, message.id);
+			} else {
+				const posted = await channel.send({
+					embeds: [embed],
+					components: [row],
+				});
+				boardMessageIds.set(key, posted.id);
+			}
+		} catch (err) {
+			logger.warn("Failed to sync dibs request board:", err);
+		}
+	});
+
+	boardLocks.set(key, run);
+	void run.finally(() => {
+		if (boardLocks.get(key) === run) boardLocks.delete(key);
+	});
+	await run;
+}
+
+/** Handles "Request Dibs" on the persistent board (always the default 2–4 range). */
+export async function handleDibsBoardRequestButton(
+	interaction: ButtonInteraction,
+): Promise<void> {
+	const factionId = Number.parseInt(
+		interaction.customId.split(":")[1] ?? "",
+		10,
+	);
+	await submitDibsBoardRequest(interaction, "request-discord", factionId);
+}
+
+/** Handles "Cancel Request" on the persistent board. */
+export async function handleDibsBoardCancelButton(
+	interaction: ButtonInteraction,
+): Promise<void> {
+	const factionId = Number.parseInt(
+		interaction.customId.split(":")[1] ?? "",
+		10,
+	);
+	await submitDibsBoardRequest(
+		interaction,
+		"request/cancel-discord",
+		factionId,
+	);
+}
+
+async function submitDibsBoardRequest(
+	interaction: ButtonInteraction,
+	endpoint: string,
+	factionId: number,
+): Promise<void> {
+	try {
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+		const res = await fetch(`${API_BASE_URL}/v2/subversive/dibs/${endpoint}`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				discordUserId: interaction.user.id,
+				discordUsername: interaction.user.tag || interaction.user.username,
+				factionId: Number.isFinite(factionId) ? factionId : 2013,
+			}),
+		});
+
+		let json: {
+			success?: boolean;
+			error?: string;
+			position?: number;
+			request?: { minFF?: number; maxFF?: number };
+		} = {};
+		try {
+			json = (await res.json()) as typeof json;
+		} catch {
+			json = { error: `Server response error (${res.status})` };
+		}
+
+		if (json.success) {
+			const range =
+				json.request?.minFF !== undefined && json.request?.maxFF !== undefined
+					? ` (FF ${json.request.minFF.toFixed(1)}–${json.request.maxFF.toFixed(1)})`
+					: "";
+			const position = json.position
+				? ` You are #${json.position} in the list.`
+				: "";
+			await interaction.editReply({
+				content: `Dibs request confirmed${range}.${position} You will be auto-assigned the next target in range.`,
+			});
+		} else {
+			await interaction.editReply({
+				content: json.error ?? "Unable to update your dibs request.",
+			});
+		}
+	} catch (err) {
+		logger.error("Error updating dibs request via Discord:", err);
+		if (interaction.deferred || interaction.replied) {
+			await interaction
+				.editReply({ content: "Internal error. Please try again." })
+				.catch(() => {});
+		} else {
+			await interaction
+				.reply({
+					content: "Internal error. Please try again.",
+					flags: MessageFlags.Ephemeral,
+				})
+				.catch(() => {});
+		}
+	}
+}
+
 export async function handleDibsReleaseButton(
 	interaction: ButtonInteraction,
 ): Promise<void> {

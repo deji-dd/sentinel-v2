@@ -8,12 +8,22 @@ import {
 	inArray,
 	mercMasterKeys,
 } from "@sentinel/database";
-import { decryptApiKey } from "@sentinel/torn-api";
+import {
+	decryptApiKey,
+	tornApi,
+	TornApiClient,
+	TornError,
+} from "@sentinel/torn-api";
 import {
 	isSubversiveFamilyFaction,
 	Logger,
 	SUBVERSIVE_FAMILY_FACTION_IDS,
 } from "@sentinel/utils";
+
+import {
+	getSubversiveUserKeys,
+	markSubversiveKeyDisabled,
+} from "../workers/subversive/subversive-key-pool";
 
 const logger = new Logger("Scheduler", "FamilyMasterKeys");
 
@@ -30,14 +40,47 @@ export interface FamilyMasterApiKey {
 }
 
 const CACHE_TTL_MS = 60_000;
+/**
+ * How long a key found through the Subversive userscript pool is trusted before
+ * the registered (owner) key is tried again. This is the "until I'm back"
+ * window: once it lapses, the feed gives the original key another chance and
+ * only falls back to the pool again if it still fails.
+ */
+const POOL_KEY_TTL_MS = 5 * 60_000;
+/** Candidates that failed a probe are skipped for this long. */
+const FAILED_PROBE_COOLDOWN_MS = 5 * 60_000;
+/** Torn codes that mean "this key cannot read this faction's attacks". */
+const ATTACK_KEY_ERROR_CODES = new Set([
+	2, // incorrect key
+	3, // wrong key type
+	10, // owner in federal jail
+	13, // key temporarily disabled / no permission
+	16, // access level too low (e.g. key no longer belongs to the faction)
+	18, // key paused
+]);
 
 let cachedKeys: FamilyMasterApiKey[] | null = null;
 let cachedAt = 0;
 
-/** Test seam: drops the in-memory key cache so the next read hits the database. */
+interface PoolKeyOverride {
+	key: FamilyMasterApiKey;
+	expiresAt: number;
+}
+
+/** Working pool key currently standing in for a faction's registered key. */
+const poolKeyOverrides = new Map<number, PoolKeyOverride>();
+/** Registered key ids already reported as unusable, keyed by faction. */
+const failedRegisteredKeyIds = new Map<number, string>();
+/** Key fingerprints that failed a capability probe, with a cooldown deadline. */
+const failedProbeUntil = new Map<string, number>();
+
+/** Test seam: drops all cached keys and failover state. */
 export function clearFamilyMasterKeyCache(): void {
 	cachedKeys = null;
 	cachedAt = 0;
+	poolKeyOverrides.clear();
+	failedRegisteredKeyIds.clear();
+	failedProbeUntil.clear();
 }
 
 /**
@@ -143,6 +186,157 @@ async function loadFamilyMasterApiKeys(): Promise<FamilyMasterApiKey[]> {
 }
 
 /**
+ * Checks whether a Subversive userscript key can read a given faction's attack
+ * logs. Two calls are needed: the profile establishes *which* faction the key
+ * belongs to (a key from 27312 must not be used for 2013), and the attacks call
+ * establishes that its access level actually includes `/faction/attacks`.
+ */
+async function probePoolKeyForFaction(
+	client: TornApiClient,
+	candidate: { apiKey: string; userId: number },
+	factionId: number,
+): Promise<FamilyMasterApiKey | null> {
+	const fingerprint = masterKeyFingerprint(candidate.apiKey);
+	if ((failedProbeUntil.get(fingerprint) ?? 0) > Date.now()) return null;
+
+	const rateLimitKey = candidate.userId || fingerprint;
+	try {
+		const profile = await client.getRaw<{
+			faction?: { faction_id?: number };
+		}>("user/", {
+			apiKey: candidate.apiKey,
+			rateLimitKey,
+			queryParams: { selections: "profile" },
+		});
+
+		if (profile?.faction?.faction_id !== factionId) {
+			failedProbeUntil.set(fingerprint, Date.now() + FAILED_PROBE_COOLDOWN_MS);
+			return null;
+		}
+
+		await client.get("/faction/attacks", {
+			apiKey: candidate.apiKey,
+			rateLimitKey,
+			queryParams: { sort: "DESC", limit: 1 },
+			maxAttempts: 1,
+		});
+
+		return {
+			factionId,
+			keyId: `subversive:${fingerprint}`,
+			tornId: candidate.userId,
+			apiKey: candidate.apiKey,
+		};
+	} catch {
+		failedProbeUntil.set(fingerprint, Date.now() + FAILED_PROBE_COOLDOWN_MS);
+		return null;
+	}
+}
+
+/**
+ * Searches the Subversive userscript key pool for a key that can read this
+ * faction's attacks. Pool keys are contributed by any family member at any
+ * access level, so each one is probed rather than assumed capable.
+ */
+async function findPoolKeyForFaction(
+	factionId: number,
+): Promise<FamilyMasterApiKey | null> {
+	const poolKeys = await getSubversiveUserKeys();
+	if (poolKeys.length === 0) return null;
+
+	// Bare client so each candidate can use its own key, but sharing the managed
+	// client's limiter keeps this opportunistic scan within the same budget.
+	const client = new TornApiClient({ rateLimitTracker: tornApi.rateLimiter });
+	for (const candidate of poolKeys) {
+		const key = await probePoolKeyForFaction(client, candidate, factionId);
+		if (key) return key;
+	}
+	return null;
+}
+
+/**
+ * Picks the key to use for one faction. The registered master key is preferred;
+ * a working pool key is only substituted after that key has been reported as
+ * unusable, and is re-checked against the registered key after `POOL_KEY_TTL_MS`.
+ */
+async function resolveAttackKeyForFaction(
+	baseKey: FamilyMasterApiKey | undefined,
+	factionId: number,
+): Promise<FamilyMasterApiKey | undefined> {
+	// Failover exists to cover a registered key that stops working. A faction
+	// with no registered key at all is simply unconfigured, not broken.
+	if (!baseKey) return undefined;
+
+	const now = Date.now();
+	const override = poolKeyOverrides.get(factionId);
+	if (override && override.expiresAt > now) return override.key;
+	if (override) {
+		// Let the owner's key try again — this is how service resumes when they
+		// return to the faction, without any manual cleanup.
+		poolKeyOverrides.delete(factionId);
+		failedRegisteredKeyIds.delete(factionId);
+	}
+
+	if (baseKey && failedRegisteredKeyIds.get(factionId) !== baseKey.keyId) {
+		return baseKey;
+	}
+
+	const poolKey = await findPoolKeyForFaction(factionId);
+	if (poolKey) {
+		poolKeyOverrides.set(factionId, {
+			key: poolKey,
+			expiresAt: now + POOL_KEY_TTL_MS,
+		});
+		logger.warn(
+			`Faction ${factionId}: registered attack-log key is unavailable; using Subversive pool key ending ...${poolKey.apiKey.slice(-4)} (owner ${poolKey.tornId}) until it recovers.`,
+		);
+		return poolKey;
+	}
+
+	// No substitute yet: keep the registered key so the feed keeps reporting the
+	// error, and retry the pool scan on the next cache refresh.
+	return baseKey;
+}
+
+/**
+ * Records a failed `/faction/attacks` call so the next cycle self-heals onto a
+ * working key from the Subversive userscript pool.
+ */
+export function reportAttackKeyFailure(
+	factionId: number,
+	key: FamilyMasterApiKey,
+	error: unknown,
+): void {
+	if (
+		!(error instanceof TornError) ||
+		!ATTACK_KEY_ERROR_CODES.has(error.code)
+	) {
+		return;
+	}
+
+	const isPoolKey = poolKeyOverrides.get(factionId)?.key.keyId === key.keyId;
+	if (isPoolKey) {
+		poolKeyOverrides.delete(factionId);
+		failedProbeUntil.set(
+			masterKeyFingerprint(key.apiKey),
+			Date.now() + FAILED_PROBE_COOLDOWN_MS,
+		);
+		markSubversiveKeyDisabled(key.apiKey, error.code);
+	} else {
+		failedRegisteredKeyIds.set(factionId, key.keyId);
+	}
+
+	logger.warn(
+		`Faction ${factionId}: attack-log key ending ...${key.apiKey.slice(-4)} failed with Torn error ${error.code} (${error.message}); will try another key next cycle.`,
+	);
+
+	// Force an immediate re-resolve on the next cycle instead of waiting out the
+	// ordinary cache TTL.
+	cachedKeys = null;
+	cachedAt = 0;
+}
+
+/**
  * Resolves the Subversive family master API keys used for `/v2/faction/attacks`
  * ingestion. Shared by the attack feed, the merc hit validator and the retal
  * tracker so every consumer works from the same decrypted, faction-scoped set.
@@ -158,7 +352,19 @@ export async function getFamilyMasterApiKeys(
 		return cachedKeys;
 	}
 
-	const keys = await loadFamilyMasterApiKeys();
+	const loadedKeys = await loadFamilyMasterApiKeys();
+	const resolved = await Promise.all(
+		SUBVERSIVE_FAMILY_FACTION_IDS.map((factionId) =>
+			resolveAttackKeyForFaction(
+				loadedKeys.find((key) => key.factionId === factionId),
+				factionId,
+			),
+		),
+	);
+
+	const keys = resolved.filter((key): key is FamilyMasterApiKey =>
+		Boolean(key),
+	);
 	cachedKeys = keys;
 	cachedAt = now;
 	return keys;

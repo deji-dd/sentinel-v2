@@ -25,6 +25,7 @@ import {
 } from "./ui/panel";
 import { initSettings } from "./ui/settings";
 import { getPanelHtml } from "./ui/template";
+import { initDibsRequestElements } from "./war/dibs-requests";
 import { initHospitalElements } from "./war/hospital";
 import { initRosterElements, renderAvailableTargets } from "./war/roster";
 import { initWarBannerElements, renderWarBanner } from "./war/war-banner";
@@ -57,6 +58,7 @@ function start(): void {
 	renderWarBanner(null); // show empty state until first API response
 	initRosterElements(root);
 	initHospitalElements(root, setStatus);
+	initDibsRequestElements(root, setStatus);
 	initBounties(root, setBountiesStatus);
 	initLauncher(root);
 

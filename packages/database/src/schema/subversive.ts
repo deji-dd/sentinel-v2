@@ -367,6 +367,45 @@ export type NewSubversiveDibsConfigRow =
 	typeof subversiveDibsConfigs.$inferInsert;
 
 /**
+ * Standing dibs auto-assign requests, one row per member per family faction.
+ *
+ * Identity is Torn id rather than platform id: a member may request from the
+ * userscript or from Discord, never both at once. `requested_at` is the FIFO
+ * watermark and is refreshed when a member is rotated to the back after being
+ * assigned, so nobody keeps the front slot forever.
+ */
+export const subversiveDibsRequests = pgTable(
+	"subversive_dibs_requests",
+	{
+		factionId: integer("faction_id").notNull(),
+		tornId: integer("torn_id").notNull(),
+		tornName: text("torn_name").notNull(),
+		/** `script` or `discord`; kept for display and cross-platform de-duplication. */
+		platform: text("platform").notNull(),
+		discordId: text("discord_id"),
+		discordTag: text("discord_tag"),
+		minFF: doublePrecision("min_ff").notNull(),
+		maxFF: doublePrecision("max_ff").notNull(),
+		requestedAt: timestamp("requested_at", {
+			withTimezone: true,
+			mode: "date",
+		}).notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.factionId, table.tornId] }),
+		index("idx_subversive_dibs_requests_faction").on(table.factionId),
+	],
+);
+
+export type SubversiveDibsRequestRow =
+	typeof subversiveDibsRequests.$inferSelect;
+export type NewSubversiveDibsRequestRow =
+	typeof subversiveDibsRequests.$inferInsert;
+
+/**
  * Ranked-war channel selections, one row per Subversive family faction.
  *
  * Separate from the dibs config because these route the war tooling itself
