@@ -48,8 +48,8 @@ function ThemeToggle() {
 
 function linkClass(active: boolean, mobile = false): string {
 	const base = mobile
-		? "flex w-full items-center rounded-lg px-3 py-2.5 text-sm font-semibold"
-		: "rounded-lg px-2.5 py-1.5 text-xs font-semibold";
+		? "flex w-full items-center rounded-lg px-3 py-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+		: "rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-primary/60";
 	return active
 		? `${base} bg-primary/10 text-primary`
 		: `${base} text-muted-foreground hover:bg-accent hover:text-foreground`;
@@ -80,7 +80,10 @@ export function App() {
 		<div className="min-h-dvh bg-background text-foreground">
 			<header className="border-b border-border/60 bg-background/80 backdrop-blur">
 				<div className="mx-auto flex w-full max-w-7xl items-center gap-2 px-4 py-3 sm:px-6 lg:px-8">
-					<a href="#/" className="mr-2 shrink-0 font-display text-lg font-bold">
+					<a
+						href="#/"
+						className="mr-2 shrink-0 text-[13px] font-semibold uppercase tracking-[0.22em]"
+					>
 						Blasted <span className="text-primary">Stocks</span>
 					</a>
 					<nav className="ml-2 hidden flex-1 items-center gap-1 md:flex">

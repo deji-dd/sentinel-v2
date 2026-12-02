@@ -31,12 +31,10 @@ export function LoginPage() {
 	const { loginWithDiscord, authenticated } = useAuth();
 	return (
 		<div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center px-4 text-center">
-			<p className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">
+			<p className="text-[11px] font-medium uppercase tracking-[0.22em] text-muted-foreground">
 				Blasted Stocks
 			</p>
-			<h1 className="mt-2 font-display text-3xl font-bold">
-				Sign in to your portfolio
-			</h1>
+			<h1 className="mt-2 text-3xl font-bold">Sign in to your portfolio</h1>
 			<p className="mt-2 text-sm text-muted-foreground">
 				Discord is used only to identify your account. The public fund page
 				never requires login.
@@ -63,7 +61,12 @@ function PrivatePage() {
 			/>
 			<div className="mt-4 flex justify-center">
 				<Button variant="outline" asChild>
-					<a href="#/">Back to the fund</a>
+					<a
+						href="#/"
+						className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+					>
+						Back to the fund
+					</a>
 				</Button>
 			</div>
 		</PageShell>

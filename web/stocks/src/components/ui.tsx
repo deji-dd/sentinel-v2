@@ -84,9 +84,7 @@ export function PageHeader({
 		<header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 			<div className="min-w-0">
 				<div className="flex flex-wrap items-center gap-2">
-					<h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
-						{title}
-					</h1>
+					<h1 className="text-2xl font-bold sm:text-3xl">{title}</h1>
 					{badge}
 				</div>
 				{description ? (
@@ -117,9 +115,7 @@ export function SectionCard({
 		<Card className="gap-3 py-4 sm:py-5">
 			<CardHeader className="flex flex-col gap-2 px-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
 				<div className="min-w-0">
-					<CardTitle className="text-sm font-semibold tracking-tight">
-						{title}
-					</CardTitle>
+					<CardTitle className="text-sm font-medium">{title}</CardTitle>
 					{description ? (
 						<CardDescription className="mt-0.5 text-xs">
 							{description}
@@ -161,11 +157,11 @@ export function StatCard({
 	return (
 		<Card className="gap-1.5 py-4">
 			<CardContent className="px-4">
-				<p className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				<p className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
 					{label}
 					{help ? <HelpTip>{help}</HelpTip> : null}
 				</p>
-				<p className={cn("mt-1 font-mono text-xl font-semibold", toneClass)}>
+				<p className={cn("mt-1 tabular text-xl font-semibold", toneClass)}>
 					{value}
 				</p>
 				{hint ? (
@@ -196,7 +192,7 @@ export function StatusBadge({
 		<Badge
 			variant="outline"
 			className={cn(
-				"text-[11px] font-semibold uppercase tracking-wide",
+				"text-[10px] font-medium uppercase tracking-[0.08em]",
 				BADGE_TONES[tone],
 			)}
 		>
@@ -318,7 +314,7 @@ export function Pagination({
 					<ChevronLeft className="size-3.5" />
 					Prev
 				</Button>
-				<span className="px-1 font-mono text-[11px] tabular-nums text-muted-foreground sm:text-xs">
+				<span className="px-1 tabular text-[11px] text-muted-foreground sm:text-xs">
 					{page} / {pageCount}
 				</span>
 				<Button

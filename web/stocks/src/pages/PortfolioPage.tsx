@@ -355,7 +355,7 @@ export function PortfolioPage() {
 												<StatusBadge tone="primary">
 													{lot.frequency}
 												</StatusBadge>
-												<span className="font-mono text-xs text-muted-foreground">
+												<span className="tabular text-[11px] text-muted-foreground">
 													{lot.id.slice(0, 8)}
 												</span>
 											</div>
@@ -368,21 +368,21 @@ export function PortfolioPage() {
 												<p className="text-xs text-muted-foreground">
 													Principal
 												</p>
-												<p className="font-mono">{money(lot.principal)}</p>
+												<p className="tabular">{money(lot.principal)}</p>
 											</div>
 											<div>
 												<p className="text-xs text-muted-foreground">Value</p>
-												<p className="font-mono">{money(lot.currentValue)}</p>
+												<p className="tabular">{money(lot.currentValue)}</p>
 											</div>
 											<div>
 												<p className="text-xs text-muted-foreground">
 													Total profit
 												</p>
-												<p className="font-mono">{money(lot.totalProfit)}</p>
+												<p className="tabular">{money(lot.totalProfit)}</p>
 											</div>
 											<div>
 												<p className="text-xs text-muted-foreground">APR</p>
-												<p className="font-mono">{pct(lot.aprPct)}</p>
+												<p className="tabular">{pct(lot.aprPct)}</p>
 											</div>
 										</div>
 									</div>
@@ -409,13 +409,13 @@ export function PortfolioPage() {
 											<TableCell className="text-xs text-muted-foreground">
 												{isoDate(payout.dueAtIso)}
 											</TableCell>
-											<TableCell className="font-mono text-xs">
+											<TableCell className="tabular text-[11px]">
 												{compactMoney(payout.grossAmount)}
 											</TableCell>
-											<TableCell className="font-mono text-xs">
+											<TableCell className="tabular text-[11px]">
 												{compactMoney(payout.feeAmount)}
 											</TableCell>
-											<TableCell className="font-mono text-xs">
+											<TableCell className="tabular text-[11px]">
 												{compactMoney(payout.netAmount)}
 											</TableCell>
 											<TableCell>
@@ -501,31 +501,29 @@ export function PortfolioPage() {
 								<div className="space-y-1 rounded-lg border border-border/60 p-3 text-sm">
 									<div className="flex justify-between gap-2">
 										<span className="text-muted-foreground">Gross</span>
-										<span className="font-mono">{money(quote.grossValue)}</span>
+										<span className="tabular">{money(quote.grossValue)}</span>
 									</div>
 									<div className="flex justify-between gap-2">
 										<span className="text-muted-foreground">
 											Performance fee
 										</span>
-										<span className="font-mono">
+										<span className="tabular">
 											{money(quote.performanceFee)}
 										</span>
 									</div>
 									<div className="flex justify-between gap-2">
 										<span className="text-muted-foreground">Exit fee</span>
-										<span className="font-mono">{money(quote.exitFee)}</span>
+										<span className="tabular">{money(quote.exitFee)}</span>
 									</div>
 									{Number(quote.lossAmount) > 0 ? (
 										<div className="flex justify-between gap-2 text-warning">
 											<span>Realised loss</span>
-											<span className="font-mono">
-												{money(quote.lossAmount)}
-											</span>
+											<span className="tabular">{money(quote.lossAmount)}</span>
 										</div>
 									) : null}
 									<div className="flex justify-between gap-2 border-t border-border/60 pt-1 font-semibold">
 										<span>Net to you</span>
-										<span className="font-mono">{money(quote.netAmount)}</span>
+										<span className="tabular">{money(quote.netAmount)}</span>
 									</div>
 									{quote.liquidityWarning ? (
 										<p className="text-xs text-warning">
