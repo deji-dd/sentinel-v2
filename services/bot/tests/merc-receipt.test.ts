@@ -36,7 +36,7 @@ const mockContract: database.MercContract = {
 		statuses: { online: true, idle: true, offline: false },
 		idleDurationMinutes: 15,
 		offlineDurationMinutes: null,
-		strickenHits: false,
+		strickenMode: "none",
 		levelRange: [1, 100],
 	},
 	hitPrice: 2000000,

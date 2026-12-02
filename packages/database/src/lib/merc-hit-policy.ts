@@ -91,6 +91,114 @@ export function normalizeMercContractMode(
 }
 
 /**
+ * How a contract treats the Stricken finishing-hit bonus.
+ *
+ * - `none`: no stricken premium is offered. A stricken finishing hit is still
+ *   a valid finishing hit and pays the standard rate, exactly as before.
+ * - `allowed`: stricken finishing hits are eligible for the higher
+ *   `strickenHitPrice`.
+ * - `preferred`: identical to `allowed` for eligibility and payout; the only
+ *   difference is that mercenary-facing messaging asks for stricken hits.
+ *
+ * This is deliberately independent of {@link MercContractMode}: an assist is
+ * never the finishing hit, so assist-mode contracts are always `none`.
+ */
+export type MercStrickenMode = "none" | "allowed" | "preferred";
+
+/** Every valid stricken mode, for validation and UI enumeration. */
+export const MERC_STRICKEN_MODES: readonly MercStrickenMode[] = [
+	"none",
+	"allowed",
+	"preferred",
+];
+
+export const DEFAULT_MERC_STRICKEN_MODE: MercStrickenMode = "none";
+
+/**
+ * Narrows an arbitrary stored value to a known stricken mode.
+ *
+ * An unrecognised value must fall back to `none`, never to one of the modes
+ * that unlocks the stricken premium.
+ */
+export function normalizeMercStrickenMode(
+	value: string | null | undefined,
+): MercStrickenMode {
+	return value === "allowed" || value === "preferred"
+		? value
+		: DEFAULT_MERC_STRICKEN_MODE;
+}
+
+/** Whether stricken finishing hits earn the contract's stricken rate. */
+export function isMercStrickenAllowed(
+	mode: MercStrickenMode | null | undefined,
+): boolean {
+	return normalizeMercStrickenMode(mode) !== "none";
+}
+
+/** Whether mercenary-facing messaging should ask for stricken hits. */
+export function isMercStrickenPreferred(
+	mode: MercStrickenMode | null | undefined,
+): boolean {
+	return normalizeMercStrickenMode(mode) === "preferred";
+}
+
+/**
+ * Resolves the persisted pair of booleans into the single mode the rest of the
+ * application works with. `preferred` only applies when stricken is allowed;
+ * the combination `allow=false, prefer=true` reads back as `none`.
+ */
+export function resolveStoredMercStrickenMode(input: {
+	allowStrickenHits: boolean | null | undefined;
+	preferStrickenHits: boolean | null | undefined;
+}): MercStrickenMode {
+	if (!input.allowStrickenHits) return "none";
+	return input.preferStrickenHits ? "preferred" : "allowed";
+}
+
+/** Splits a mode into the two persisted boolean flags. */
+export function mercStrickenFlagsFromMode(
+	mode: MercStrickenMode | null | undefined,
+): { allowStrickenHits: boolean; preferStrickenHits: boolean } {
+	const normalized = normalizeMercStrickenMode(mode);
+	return {
+		allowStrickenHits: normalized !== "none",
+		preferStrickenHits: normalized === "preferred",
+	};
+}
+
+/**
+ * Resolves the current `strickenMode` field together with the legacy boolean
+ * `strickenHits` field still accepted from older API clients.
+ *
+ * `strickenMode` wins when present so a caller that sends both cannot
+ * accidentally downgrade a preference by also sending the old boolean.
+ */
+export function resolveMercStrickenMode(input: {
+	strickenMode?: string | null;
+	strickenHits?: boolean | null;
+}): MercStrickenMode {
+	if (input.strickenMode !== undefined && input.strickenMode !== null) {
+		return normalizeMercStrickenMode(input.strickenMode);
+	}
+	return input.strickenHits ? "allowed" : DEFAULT_MERC_STRICKEN_MODE;
+}
+
+/**
+ * Drops the legacy `strickenHits` key from an incoming terms object while
+ * resolving it into `strickenMode`. Used at the API boundary so the domain
+ * shape never carries both representations.
+ */
+export function resolveMercStrickenTerms<
+	T extends { strickenMode?: string | null; strickenHits?: boolean | null },
+>(terms: T): Omit<T, "strickenHits"> & { strickenMode: MercStrickenMode } {
+	const { strickenHits: _legacyStrickenHits, ...rest } = terms;
+	return {
+		...rest,
+		strickenMode: resolveMercStrickenMode(terms),
+	} as Omit<T, "strickenHits"> & { strickenMode: MercStrickenMode };
+}
+
+/**
  * Attack results that represent no damage dealt at all, for the shared
  * "did this attack land?" question.
  *

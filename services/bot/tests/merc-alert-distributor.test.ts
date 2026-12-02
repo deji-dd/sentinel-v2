@@ -153,7 +153,7 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 					statuses: { online: true, idle: true, offline: false },
 					idleDurationMinutes: 15,
 					offlineDurationMinutes: null,
-					strickenHits: false,
+					strickenMode: "none",
 					levelRange: [1, 100],
 				},
 				hitPrice: 3000000,
@@ -240,7 +240,7 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 					statuses: { online: true, idle: true, offline: true },
 					idleDurationMinutes: 15,
 					offlineDurationMinutes: null,
-					strickenHits: false,
+					strickenMode: "none",
 					levelRange: [1, 100],
 				},
 				hitPrice: 3000000,
@@ -283,6 +283,93 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 			// Unset minimum: the status is listed without inventing a duration.
 			expect(statusValues[0]).toBe("Online, Idle (15m min), Offline");
 			expect(statusValues[1]).toBe("Online, Idle (15m min), Offline (45m min)");
+		});
+
+		it("announces a preferred stricken mode without implying standard hits are invalid", async () => {
+			let sentPayload: { embeds?: unknown[] } = {};
+			const mockChannel = {
+				id: "chan-upcoming",
+				name: "upcoming-contracts",
+				isTextBased: () => true,
+				send: mock(async (payload: { embeds?: unknown[] }) => {
+					sentPayload = payload;
+					return { id: "msg-preferred" };
+				}),
+			};
+
+			const mockGuild = {
+				id: "guild-preferred",
+				name: "Test Guild",
+				channels: {
+					cache: new Map([["upcoming-contracts", mockChannel]]),
+					fetch: mock(
+						async () => new Map([["upcoming-contracts", mockChannel]]),
+					),
+				},
+			};
+
+			const mockClient = {
+				guilds: {
+					cache: new Map([[mockGuild.id, mockGuild]]),
+					fetch: mock(async () => mockGuild),
+				},
+			} as unknown as Client;
+
+			spyOn(database, "getMercChannelConfig").mockResolvedValue({
+				contractCreation: null,
+				pastContracts: null,
+				upcomingContracts: "upcoming-contracts",
+				targets: null,
+				mercLog: null,
+				clientCategory: null,
+				archiveCategory: null,
+			});
+
+			const contract: database.MercContract = {
+				id: "contract-preferred",
+				guildId: mockGuild.id,
+				factionId: 5555,
+				factionName: "TargetFaction",
+				warStatusAtCreation: "upcoming",
+				startTime: "2026-10-05T18:00:00.000Z",
+				endTime: "2026-10-07T18:00:00.000Z",
+				endOnWarEnd: false,
+				terms: {
+					statuses: { online: true, idle: true, offline: false },
+					idleDurationMinutes: 15,
+					offlineDurationMinutes: null,
+					strickenMode: "preferred",
+					levelRange: [1, 100],
+				},
+				hitPrice: 3000000,
+				strickenHitPrice: 4000000,
+				mode: "hospitalize",
+				status: "upcoming",
+				createdAt: new Date().toISOString(),
+			};
+
+			await postMercContractAnnouncement(
+				mockClient,
+				mockGuild.id,
+				"upcoming-contracts",
+				contract,
+			);
+
+			const embed = (
+				sentPayload.embeds as Array<{
+					data: {
+						description?: string;
+						fields: Array<{ name: string; value: string }>;
+					};
+				}>
+			)[0];
+			expect(embed?.data.description).toContain("STRICKEN HITS PREFERRED");
+			expect(
+				embed?.data.fields.find((f) => f.name === "Stricken Hits")?.value,
+			).toBe("Preferred - standard hits still paid");
+			expect(
+				embed?.data.fields.find((f) => f.name === "Stricken Hit Value")?.value,
+			).toBe("$4,000,000");
 		});
 	});
 });

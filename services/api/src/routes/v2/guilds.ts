@@ -27,6 +27,8 @@ import {
 	reactionRoleMappings,
 	reactionRoleMessages,
 	reconcileTargetGuildsAndModules,
+	resolveMercStrickenMode,
+	resolveMercStrickenTerms,
 	type ServerType,
 	territoryBlueprints,
 	updateMercChannelConfig,
@@ -1987,6 +1989,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				return { error: "Forbidden: Administrator access required." };
 			}
 
+			const effectiveMode = body.mode ?? DEFAULT_MERC_CONTRACT_MODE;
+			const effectiveStrickenMode =
+				effectiveMode === "assist"
+					? "none"
+					: resolveMercStrickenMode(body.terms);
+
 			const contract = await createMercContract(
 				params.guildId,
 				{
@@ -2004,25 +2012,34 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					endTime: body.endTime ?? null,
 					endOnWarEnd: body.endOnWarEnd ?? false,
 					terms: {
-						...body.terms,
+						...resolveMercStrickenTerms(body.terms),
+						strickenMode: effectiveStrickenMode,
 						// Absent means "no minimum offline duration".
 						offlineDurationMinutes: body.terms.offlineDurationMinutes ?? null,
 					},
 					hitPrice: body.hitPrice ?? 3_000_000,
-					mode: body.mode ?? DEFAULT_MERC_CONTRACT_MODE,
+					mode: effectiveMode,
 					strickenHitPrice:
-						body.strickenHitPrice ??
-						(body.terms?.strickenHits ? 4_000_000 : null),
+						effectiveStrickenMode !== "none"
+							? (body.strickenHitPrice ?? 4_000_000)
+							: null,
 					changeTermsOnWarStart: body.changeTermsOnWarStart ?? false,
 					warStartTerms: body.warStartTerms
 						? {
-								...body.warStartTerms,
+								...resolveMercStrickenTerms(body.warStartTerms),
+								strickenMode:
+									effectiveMode === "assist"
+										? "none"
+										: resolveMercStrickenMode(body.warStartTerms),
 								offlineDurationMinutes:
 									body.warStartTerms.offlineDurationMinutes ?? null,
 							}
 						: null,
 					warStartHitPrice: body.warStartHitPrice ?? null,
-					warStartStrickenHitPrice: body.warStartStrickenHitPrice ?? null,
+					warStartStrickenHitPrice:
+						effectiveMode === "assist"
+							? null
+							: (body.warStartStrickenHitPrice ?? null),
 					autoStopPrice: body.autoStopPrice ?? null,
 					excludedMembers: body.excludedMembers ?? [],
 				},
@@ -2095,7 +2112,15 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					idleDurationMinutes: t.Nullable(t.Number()),
 					// Optional floor on minutes offline; omitted/null means "no minimum".
 					offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-					strickenHits: t.Boolean(),
+					strickenMode: t.Optional(
+						t.Union([
+							t.Literal("none"),
+							t.Literal("allowed"),
+							t.Literal("preferred"),
+						]),
+					),
+					// Legacy boolean still accepted from older clients.
+					strickenHits: t.Optional(t.Boolean()),
 					levelRange: t.Tuple([t.Number(), t.Number()]),
 				}),
 				// Omitted means "hospitalize" — the original behaviour.
@@ -2116,7 +2141,15 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 							idleDurationMinutes: t.Nullable(t.Number()),
 							// Optional floor on minutes offline; null means "no minimum".
 							offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-							strickenHits: t.Boolean(),
+							strickenMode: t.Optional(
+								t.Union([
+									t.Literal("none"),
+									t.Literal("allowed"),
+									t.Literal("preferred"),
+								]),
+							),
+							// Legacy boolean still accepted from older clients.
+							strickenHits: t.Optional(t.Boolean()),
 							levelRange: t.Tuple([t.Number(), t.Number()]),
 						}),
 					),
@@ -2247,7 +2280,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					...(bodyTerms !== undefined
 						? {
 								terms: {
-									...bodyTerms,
+									...resolveMercStrickenTerms(bodyTerms),
 									offlineDurationMinutes:
 										bodyTerms.offlineDurationMinutes ?? null,
 								},
@@ -2257,7 +2290,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						? {
 								warStartTerms: bodyWarStartTerms
 									? {
-											...bodyWarStartTerms,
+											...resolveMercStrickenTerms(bodyWarStartTerms),
 											offlineDurationMinutes:
 												bodyWarStartTerms.offlineDurationMinutes ?? null,
 										}
@@ -2377,7 +2410,15 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						idleDurationMinutes: t.Nullable(t.Number()),
 						// Optional floor on minutes offline; null means "no minimum".
 						offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-						strickenHits: t.Boolean(),
+						strickenMode: t.Optional(
+							t.Union([
+								t.Literal("none"),
+								t.Literal("allowed"),
+								t.Literal("preferred"),
+							]),
+						),
+						// Legacy boolean still accepted from older clients.
+						strickenHits: t.Optional(t.Boolean()),
 						levelRange: t.Tuple([t.Number(), t.Number()]),
 					}),
 				),
@@ -2395,7 +2436,15 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 							idleDurationMinutes: t.Nullable(t.Number()),
 							// Optional floor on minutes offline; null means "no minimum".
 							offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-							strickenHits: t.Boolean(),
+							strickenMode: t.Optional(
+								t.Union([
+									t.Literal("none"),
+									t.Literal("allowed"),
+									t.Literal("preferred"),
+								]),
+							),
+							// Legacy boolean still accepted from older clients.
+							strickenHits: t.Optional(t.Boolean()),
 							levelRange: t.Tuple([t.Number(), t.Number()]),
 						}),
 					),

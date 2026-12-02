@@ -3,11 +3,15 @@ import {
 	describeUnpaidMercHit,
 	eq,
 	getMercChannelConfig,
+	isMercStrickenAllowed,
+	isMercStrickenPreferred,
 	type MercContract,
 	type MercContractMode,
 	mercContracts,
 	type MercContractSummaryReport,
+	type MercStrickenMode,
 	normalizeMercContractMode,
+	normalizeMercStrickenMode,
 } from "@sentinel/database";
 import {
 	ActionRowBuilder,
@@ -172,6 +176,10 @@ export async function postMercContractAnnouncement(
 		const endTct = endDate ? formatTctTimestamp(endDate) : null;
 
 		const factionProfileUrl = `https://www.torn.com/factions.php?step=profile&ID=${contract.factionId}`;
+		const strickenMode =
+			normalizeMercContractMode(contract.mode) === "assist"
+				? "none"
+				: normalizeMercStrickenMode(contract.terms.strickenMode);
 
 		let statusLabel = "UPCOMING CONTRACT";
 		let embedColor = EMBED_COLORS.PRIMARY;
@@ -186,9 +194,14 @@ export async function postMercContractAnnouncement(
 			embedColor = EMBED_COLORS.DARK;
 		}
 
+		const strickenDescription =
+			strickenMode === "preferred"
+				? "\n\n**STRICKEN HITS PREFERRED** - both standard and stricken finishing hits are paid. The client prefers stricken."
+				: "";
+
 		const embed = createBaseEmbed(
 			`[${statusLabel}] ${contract.factionName} [${contract.factionId}]`,
-			`Contract registered for [${contract.factionName} [${contract.factionId}]](${factionProfileUrl}).`,
+			`Contract registered for [${contract.factionName} [${contract.factionId}]](${factionProfileUrl}).${strickenDescription}`,
 			embedColor,
 		);
 
@@ -226,10 +239,21 @@ export async function postMercContractAnnouncement(
 				inline: false,
 			},
 			{
+				name: "Stricken Hits",
+				value:
+					strickenMode === "preferred"
+						? "Preferred - standard hits still paid"
+						: strickenMode === "allowed"
+							? "Allowed"
+							: "Not Offered",
+				inline: false,
+			},
+			{
 				name: "Stricken Hit Value",
-				value: contract.strickenHitPrice
-					? `$${contract.strickenHitPrice.toLocaleString()}`
-					: "Not Applicable",
+				value:
+					isMercStrickenAllowed(strickenMode) && contract.strickenHitPrice
+						? `$${contract.strickenHitPrice.toLocaleString()}`
+						: "Not Applicable",
 				inline: true,
 			},
 			{
@@ -507,7 +531,12 @@ export interface MercTargetAlertData {
 		tornName?: string;
 	};
 	claimedAt?: number;
-	isStrickenEligible?: boolean;
+	/**
+	 * How the contract treats stricken finishing hits. Drives the eligibility
+	 * and preference notices on the alert, since the alert is what a mercenary
+	 * acts on — the contract announcement was posted once and is easy to miss.
+	 */
+	strickenMode?: MercStrickenMode;
 	/**
 	 * Contract mode. Drives the "do not finish" warning on the alert, since the
 	 * alert is what a mercenary acts on — the contract announcement was posted
@@ -530,6 +559,32 @@ function buildTargetModeNotice(mode: MercContractMode | undefined): string {
 	return normalizeMercContractMode(mode) === "assist"
 		? "\n\n**ASSIST ONLY — CHIP THE TARGET, DO NOT FINISH IT**"
 		: "";
+}
+
+/**
+ * Stricken notice appended to a target embed.
+ *
+ * `preferred` must say that standard hits are still paid: the client is
+ * expressing a preference, not restricting what counts as a valid finishing
+ * hit. Only the `allowed`/`preferred` modes can ever offer the premium.
+ */
+function buildTargetStrickenNotice(mode: MercStrickenMode | undefined): string {
+	if (isMercStrickenPreferred(mode)) {
+		return "\n\n**STRICKEN HITS PREFERRED** - standard hits are still paid, but the client prefers stricken.";
+	}
+	if (isMercStrickenAllowed(mode)) {
+		return "\n\n**STRICKEN HIT ELIGIBLE**";
+	}
+	return "";
+}
+
+/** Stricken alert title prefix, so the mode is visible before the embed is read. */
+function buildTargetStrickenTitlePrefix(
+	mode: MercStrickenMode | undefined,
+): string {
+	if (isMercStrickenPreferred(mode)) return "[STRICKEN PREFERRED]";
+	if (isMercStrickenAllowed(mode)) return "[STRICKEN TARGET]";
+	return "";
 }
 
 /** Alert title prefix, so the mode is visible before the embed is read. */
@@ -555,20 +610,20 @@ export async function postMercTargetAlert(
 		const targetProfileUrl = `https://www.torn.com/profiles.php?XID=${target.targetId}`;
 		let desc = `Target: [${target.targetName} [${target.targetId}]](${targetProfileUrl})\nLevel ${target.targetLevel} | Estimated BS: ${formatStats(target.estimatedBs)}`;
 
-		if (target.isStrickenEligible) {
-			desc += "\n\n**STRICKEN HIT ELIGIBLE**";
-		}
-
+		desc += buildTargetStrickenNotice(target.strickenMode);
 		desc += buildTargetModeNotice(target.mode);
 
 		const targetTitlePrefix = buildTargetTitlePrefix(target.mode);
+		const strickenTitlePrefix = buildTargetStrickenTitlePrefix(
+			target.strickenMode,
+		);
 
 		const embed = createBaseEmbed(
-			target.isStrickenEligible
-				? `[STRICKEN TARGET] ${target.targetName} [${target.targetId}]`
+			strickenTitlePrefix
+				? `${strickenTitlePrefix} ${target.targetName} [${target.targetId}]`
 				: `${targetTitlePrefix ? `${targetTitlePrefix} ` : ""}Target: ${target.targetName} [${target.targetId}]`,
 			desc,
-			target.isStrickenEligible
+			isMercStrickenAllowed(target.strickenMode)
 				? EMBED_COLORS.DANGER
 				: target.status === "claimed"
 					? EMBED_COLORS.WARNING
@@ -653,20 +708,20 @@ export async function updateMercTargetAlert(
 		const targetProfileUrl = `https://www.torn.com/profiles.php?XID=${target.targetId}`;
 		let desc = `Target: [${target.targetName} [${target.targetId}]](${targetProfileUrl})\nLevel ${target.targetLevel} | Estimated BS: ${formatStats(target.estimatedBs)}`;
 
-		if (target.isStrickenEligible) {
-			desc += "\n\n**STRICKEN HIT ELIGIBLE**";
-		}
-
+		desc += buildTargetStrickenNotice(target.strickenMode);
 		desc += buildTargetModeNotice(target.mode);
 
 		const targetTitlePrefix = buildTargetTitlePrefix(target.mode);
+		const strickenTitlePrefix = buildTargetStrickenTitlePrefix(
+			target.strickenMode,
+		);
 
 		const embed = createBaseEmbed(
-			target.isStrickenEligible
-				? `[STRICKEN TARGET] ${target.targetName} [${target.targetId}]`
+			strickenTitlePrefix
+				? `${strickenTitlePrefix} ${target.targetName} [${target.targetId}]`
 				: `${targetTitlePrefix ? `${targetTitlePrefix} ` : ""}Target: ${target.targetName} [${target.targetId}]`,
 			desc,
-			target.isStrickenEligible
+			isMercStrickenAllowed(target.strickenMode)
 				? EMBED_COLORS.DANGER
 				: target.status === "claimed"
 					? EMBED_COLORS.WARNING

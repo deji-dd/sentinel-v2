@@ -50,6 +50,8 @@ export interface FactionMember {
 	level: number;
 }
 
+export type MercStrickenMode = "none" | "allowed" | "preferred";
+
 export interface MercContractHitTerms {
 	statuses: {
 		online: boolean;
@@ -59,7 +61,7 @@ export interface MercContractHitTerms {
 	idleDurationMinutes: number | null;
 	/** Optional floor on minutes offline. `null` means no minimum was set. */
 	offlineDurationMinutes: number | null;
-	strickenHits: boolean;
+	strickenMode: MercStrickenMode;
 	levelRange: [number, number];
 }
 
@@ -212,6 +214,59 @@ function ContractModeSelector({
 				{value === "assist"
 					? 'Mercenaries chip the target\'s life down and do NOT finish it. A Torn "Assist" result is paid at the standard hit value; a mercenary who finishes the target themselves is recorded but not paid. Stricken pricing does not apply in this mode.'
 					: "Mercenaries land the finishing hit. Only a hospitalization is paid."}
+			</p>
+		</div>
+	);
+}
+
+const STRICKEN_MODE_OPTIONS: Array<{
+	value: MercStrickenMode;
+	label: string;
+}> = [
+	{ value: "none", label: "None" },
+	{ value: "allowed", label: "Allowed" },
+	{ value: "preferred", label: "Preferred" },
+];
+
+/**
+ * Stricken mode picker.
+ *
+ * Three mutually exclusive states rather than a checkbox: "preferred" is not a
+ * payout change, it is a messaging preference layered on top of "allowed", so
+ * the operator needs to choose it explicitly.
+ */
+function StrickenModeSelector({
+	value,
+	onChange,
+	disabled = false,
+}: {
+	value: MercStrickenMode;
+	onChange: (mode: MercStrickenMode) => void;
+	disabled?: boolean;
+}) {
+	return (
+		<div className="space-y-2">
+			<div className="flex flex-wrap gap-2">
+				{STRICKEN_MODE_OPTIONS.map((option) => (
+					<Button
+						key={option.value}
+						type="button"
+						size="sm"
+						variant={value === option.value ? "default" : "outline"}
+						disabled={disabled}
+						onClick={() => onChange(option.value)}
+						className="h-auto py-2 text-xs rounded-xl"
+					>
+						{option.label}
+					</Button>
+				))}
+			</div>
+			<p className="text-[11px] text-muted-foreground leading-relaxed">
+				{value === "preferred"
+					? "Both standard and stricken finishing hits are paid at their existing rates. The client prefers stricken hits."
+					: value === "allowed"
+						? "Stricken finishing hits are paid at the stricken rate. Standard finishing hits remain valid."
+						: "No stricken premium is offered. Standard finishing hits are paid."}
 			</p>
 		</div>
 	);
@@ -434,7 +489,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	// which means any offline target qualifies.
 	const [offlineMinEnabled, setOfflineMinEnabled] = useState(false);
 	const [offlineMinDuration, setOfflineMinDuration] = useState<number>(15);
-	const [strickenHits, setStrickenHits] = useState(false);
+	const [strickenMode, setStrickenMode] = useState<MercStrickenMode>("none");
 	const [mode, setMode] = useState<"hospitalize" | "assist">("hospitalize");
 	const [levelRange, setLevelRange] = useState<[number, number]>([1, 100]);
 
@@ -448,7 +503,8 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		useState(false);
 	const [warStartOfflineMinDuration, setWarStartOfflineMinDuration] =
 		useState<number>(15);
-	const [warStartStricken, setWarStartStricken] = useState(false);
+	const [warStartStrickenMode, setWarStartStrickenMode] =
+		useState<MercStrickenMode>("none");
 	const [warStartLevelRange, setWarStartLevelRange] = useState<
 		[number, number]
 	>([1, 100]);
@@ -502,7 +558,8 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	const [editOfflineMinEnabled, setEditOfflineMinEnabled] = useState(false);
 	const [editOfflineMinDuration, setEditOfflineMinDuration] =
 		useState<number>(15);
-	const [editStrickenHits, setEditStrickenHits] = useState(false);
+	const [editStrickenMode, setEditStrickenMode] =
+		useState<MercStrickenMode>("none");
 	const [editMode, setEditMode] = useState<"hospitalize" | "assist">(
 		"hospitalize",
 	);
@@ -524,7 +581,8 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		useState(false);
 	const [editWarStartOfflineMinDuration, setEditWarStartOfflineMinDuration] =
 		useState<number>(15);
-	const [editWarStartStricken, setEditWarStartStricken] = useState(false);
+	const [editWarStartStrickenMode, setEditWarStartStrickenMode] =
+		useState<MercStrickenMode>("none");
 	const [editWarStartLevelRange, setEditWarStartLevelRange] = useState<
 		[number, number]
 	>([1, 100]);
@@ -586,7 +644,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setIdleStatus(true);
 		setOfflineStatus(false);
 		setIdleDuration(15);
-		setStrickenHits(false);
+		setStrickenMode("none");
 		setMode("hospitalize");
 		setLevelRange([1, 100]);
 
@@ -601,7 +659,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setWarStartIdle(false);
 		setWarStartOffline(false);
 		setWarStartIdleDuration(15);
-		setWarStartStricken(false);
+		setWarStartStrickenMode("none");
 		setWarStartLevelRange([1, 100]);
 
 		setFactionMembers([]);
@@ -792,13 +850,13 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 						offlineStatus && offlineMinEnabled ? offlineMinDuration : null,
 					// A stricken bonus is a finishing-hit effect, so it cannot apply to an
 					// assist: suppressed here rather than left to the validator to ignore.
-					strickenHits: mode === "assist" ? false : strickenHits,
+					strickenMode: mode === "assist" ? "none" : strickenMode,
 					levelRange,
 				},
 				mode,
 				hitPrice: Math.max(0, Number(hitPrice) || 0),
 				strickenHitPrice:
-					mode !== "assist" && strickenHits
+					mode !== "assist" && strickenMode !== "none"
 						? Math.max(0, Number(strickenHitPrice) || 0)
 						: null,
 				autoStopPrice: autoStopPrice
@@ -823,7 +881,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 									warStartOffline && warStartOfflineMinEnabled
 										? warStartOfflineMinDuration
 										: null,
-								strickenHits: mode === "assist" ? false : warStartStricken,
+								strickenMode: mode === "assist" ? "none" : warStartStrickenMode,
 								levelRange: warStartLevelRange,
 							}
 						: null,
@@ -838,7 +896,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					startMinutesBeforeWar > 0 &&
 					changeTermsOnWarStart &&
 					mode !== "assist" &&
-					warStartStricken
+					warStartStrickenMode !== "none"
 						? Math.max(0, Number(warStartStrickenHitPrice) || 0)
 						: null,
 				excludedMembers,
@@ -1064,7 +1122,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setEditIdleDuration(contract.terms.idleDurationMinutes ?? 15);
 		setEditOfflineMinEnabled(contract.terms.offlineDurationMinutes != null);
 		setEditOfflineMinDuration(contract.terms.offlineDurationMinutes ?? 15);
-		setEditStrickenHits(Boolean(contract.terms.strickenHits));
+		setEditStrickenMode(contract.terms.strickenMode ?? "none");
 		setEditMode(contract.mode ?? "hospitalize");
 		setEditLevelRange(contract.terms.levelRange ?? [1, 100]);
 
@@ -1095,9 +1153,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setEditWarStartOfflineMinDuration(
 			contract.warStartTerms?.offlineDurationMinutes ?? 15,
 		);
-		setEditWarStartStricken(
-			Boolean(contract.warStartTerms?.strickenHits ?? false),
-		);
+		setEditWarStartStrickenMode(contract.warStartTerms?.strickenMode ?? "none");
 		setEditWarStartLevelRange(contract.warStartTerms?.levelRange ?? [1, 100]);
 		setEditWarStartHitPrice(
 			contract.warStartHitPrice ? String(contract.warStartHitPrice) : "3000000",
@@ -1245,7 +1301,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 						editOfflineStatus && editOfflineMinEnabled
 							? editOfflineMinDuration
 							: null,
-					strickenHits: editMode === "assist" ? false : editStrickenHits,
+					strickenMode: editMode === "assist" ? "none" : editStrickenMode,
 					levelRange: editLevelRange,
 				},
 				mode: editMode,
@@ -1254,7 +1310,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					: Math.max(0, Number(editHitPrice) || 0),
 				strickenHitPrice: isLiveEdit
 					? editingContract.strickenHitPrice
-					: editMode !== "assist" && editStrickenHits
+					: editMode !== "assist" && editStrickenMode !== "none"
 						? Math.max(0, Number(editStrickenHitPrice) || 0)
 						: null,
 				changeTermsOnWarStart: warStartTermsEnabled,
@@ -1272,8 +1328,8 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 								editWarStartOffline && editWarStartOfflineMinEnabled
 									? editWarStartOfflineMinDuration
 									: null,
-							strickenHits:
-								editMode === "assist" ? false : editWarStartStricken,
+							strickenMode:
+								editMode === "assist" ? "none" : editWarStartStrickenMode,
 							levelRange: editWarStartLevelRange,
 						}
 					: null,
@@ -1281,7 +1337,9 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					? Math.max(0, Number(editWarStartHitPrice) || 0)
 					: null,
 				warStartStrickenHitPrice:
-					warStartTermsEnabled && editMode !== "assist" && editWarStartStricken
+					warStartTermsEnabled &&
+					editMode !== "assist" &&
+					editWarStartStrickenMode !== "none"
 						? Math.max(0, Number(editWarStartStrickenHitPrice) || 0)
 						: null,
 				autoStopPrice: editAutoStopPrice
@@ -1750,12 +1808,18 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 																: ""}
 														</Badge>
 													)}
-													{contract.terms.strickenHits && (
+													{contract.terms.strickenMode !== "none" && (
 														<Badge
 															variant="secondary"
-															className="text-[11px] font-mono px-2 py-0.5 bg-blue-500/10 text-blue-400 border border-blue-500/20"
+															className={
+																contract.terms.strickenMode === "preferred"
+																	? "text-[11px] font-mono px-2 py-0.5 bg-amber-500/10 text-amber-400 border border-amber-500/20"
+																	: "text-[11px] font-mono px-2 py-0.5 bg-blue-500/10 text-blue-400 border border-blue-500/20"
+															}
 														>
-															Stricken Hits
+															{contract.terms.strickenMode === "preferred"
+																? "Stricken Preferred"
+																: "Stricken Hits"}
 														</Badge>
 													)}
 													{contract.mode === "assist" && (
@@ -1812,12 +1876,21 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 																		: ""}
 																</Badge>
 															)}
-															{contract.warStartTerms.strickenHits && (
+															{contract.warStartTerms.strickenMode !==
+																"none" && (
 																<Badge
 																	variant="secondary"
-																	className="text-[11px] font-mono px-2 py-0.5 bg-blue-500/10 text-blue-400 border border-blue-500/20"
+																	className={
+																		contract.warStartTerms.strickenMode ===
+																		"preferred"
+																			? "text-[11px] font-mono px-2 py-0.5 bg-amber-500/10 text-amber-400 border border-amber-500/20"
+																			: "text-[11px] font-mono px-2 py-0.5 bg-blue-500/10 text-blue-400 border border-blue-500/20"
+																	}
 																>
-																	Stricken Hits
+																	{contract.warStartTerms.strickenMode ===
+																	"preferred"
+																		? "Stricken Preferred"
+																		: "Stricken Hits"}
 																</Badge>
 															)}
 														</div>
@@ -2514,21 +2587,16 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 											)}
 										</div>
 
-										{/* Stricken Hits Checkbox */}
-										<div className="pt-2 border-t border-border/40">
-											<div className="flex items-center gap-2">
-												<Checkbox
-													id="term-stricken"
-													checked={strickenHits}
-													onCheckedChange={(c) => setStrickenHits(Boolean(c))}
-												/>
-												<label
-													htmlFor="term-stricken"
-													className="text-xs text-foreground cursor-pointer font-medium"
-												>
-													Stricken hits
-												</label>
+										{/* Stricken Hits */}
+										<div className="pt-2 border-t border-border/40 space-y-2">
+											<div className="text-xs font-semibold text-foreground">
+												Stricken Hits
 											</div>
+											<StrickenModeSelector
+												value={mode === "assist" ? "none" : strickenMode}
+												onChange={setStrickenMode}
+												disabled={mode === "assist"}
+											/>
 										</div>
 
 										{/* Hit Payout Values */}
@@ -2552,7 +2620,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 												/>
 											</div>
 
-											{strickenHits && (
+											{mode !== "assist" && strickenMode !== "none" && (
 												<div>
 													<label
 														htmlFor="term-stricken-price"
@@ -2774,22 +2842,19 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 															</div>
 														)}
 
-														<div className="pt-2 border-t border-amber-500/20">
-															<div className="flex items-center gap-2">
-																<Checkbox
-																	id="war-term-stricken"
-																	checked={warStartStricken}
-																	onCheckedChange={(c) =>
-																		setWarStartStricken(Boolean(c))
-																	}
-																/>
-																<label
-																	htmlFor="war-term-stricken"
-																	className="text-xs text-foreground cursor-pointer font-medium"
-																>
-																	Stricken hits
-																</label>
+														<div className="pt-2 border-t border-amber-500/20 space-y-2">
+															<div className="text-xs font-semibold text-foreground">
+																War-Start Stricken Hits
 															</div>
+															<StrickenModeSelector
+																value={
+																	mode === "assist"
+																		? "none"
+																		: warStartStrickenMode
+																}
+																onChange={setWarStartStrickenMode}
+																disabled={mode === "assist"}
+															/>
 														</div>
 
 														<div className="pt-2 border-t border-amber-500/20 space-y-2">
@@ -3268,21 +3333,16 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 									)}
 								</div>
 
-								{/* Stricken Hits Checkbox */}
-								<div className="pt-2 border-t border-border/40">
-									<div className="flex items-center gap-2">
-										<Checkbox
-											id="edit-term-stricken"
-											checked={editStrickenHits}
-											onCheckedChange={(c) => setEditStrickenHits(Boolean(c))}
-										/>
-										<label
-											htmlFor="edit-term-stricken"
-											className="text-xs text-foreground cursor-pointer font-medium"
-										>
-											Stricken hits
-										</label>
+								{/* Stricken Hits */}
+								<div className="pt-2 border-t border-border/40 space-y-2">
+									<div className="text-xs font-semibold text-foreground">
+										Stricken Hits
 									</div>
+									<StrickenModeSelector
+										value={editMode === "assist" ? "none" : editStrickenMode}
+										onChange={setEditStrickenMode}
+										disabled={editMode === "assist"}
+									/>
 								</div>
 
 								{/* Hit Payout Values */}
@@ -3312,7 +3372,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 										/>
 									</div>
 
-									{editStrickenHits && (
+									{editMode !== "assist" && editStrickenMode !== "none" && (
 										<div>
 											<label
 												htmlFor="edit-term-stricken-price"
@@ -3540,22 +3600,19 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 													</div>
 												)}
 
-												<div className="pt-2 border-t border-amber-500/20">
-													<div className="flex items-center gap-2">
-														<Checkbox
-															id="edit-war-term-stricken"
-															checked={editWarStartStricken}
-															onCheckedChange={(c) =>
-																setEditWarStartStricken(Boolean(c))
-															}
-														/>
-														<label
-															htmlFor="edit-war-term-stricken"
-															className="text-xs text-foreground cursor-pointer font-medium"
-														>
-															Stricken hits
-														</label>
+												<div className="pt-2 border-t border-amber-500/20 space-y-2">
+													<div className="text-xs font-semibold text-foreground">
+														War-Start Stricken Hits
 													</div>
+													<StrickenModeSelector
+														value={
+															editMode === "assist"
+																? "none"
+																: editWarStartStrickenMode
+														}
+														onChange={setEditWarStartStrickenMode}
+														disabled={editMode === "assist"}
+													/>
 												</div>
 
 												<div className="pt-3 border-t border-amber-500/20 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -3586,36 +3643,37 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 														/>
 													</div>
 
-													{editWarStartStricken && (
-														<div>
-															<label
-																htmlFor="edit-war-stricken-price"
-																className="text-xs font-semibold text-blue-400 block mb-1"
-															>
-																War-Start Stricken Price ($)
-																{isLiveEdit && (
-																	<span className="text-[10px] text-muted-foreground font-normal ml-1">
-																		(Locked)
-																	</span>
-																)}
-															</label>
-															<Input
-																id="edit-war-stricken-price"
-																type="number"
-																min={0}
-																step={1000}
-																value={editWarStartStrickenHitPrice}
-																disabled={isLiveEdit}
-																onChange={(e) =>
-																	setEditWarStartStrickenHitPrice(
-																		e.target.value,
-																	)
-																}
-																className="h-9 text-xs rounded-xl font-mono border-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
-																placeholder="4000000"
-															/>
-														</div>
-													)}
+													{editMode !== "assist" &&
+														editWarStartStrickenMode !== "none" && (
+															<div>
+																<label
+																	htmlFor="edit-war-stricken-price"
+																	className="text-xs font-semibold text-blue-400 block mb-1"
+																>
+																	War-Start Stricken Price ($)
+																	{isLiveEdit && (
+																		<span className="text-[10px] text-muted-foreground font-normal ml-1">
+																			(Locked)
+																		</span>
+																	)}
+																</label>
+																<Input
+																	id="edit-war-stricken-price"
+																	type="number"
+																	min={0}
+																	step={1000}
+																	value={editWarStartStrickenHitPrice}
+																	disabled={isLiveEdit}
+																	onChange={(e) =>
+																		setEditWarStartStrickenHitPrice(
+																			e.target.value,
+																		)
+																	}
+																	className="h-9 text-xs rounded-xl font-mono border-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
+																	placeholder="4000000"
+																/>
+															</div>
+														)}
 												</div>
 
 												<div className="pt-2 border-t border-amber-500/20 space-y-2">
