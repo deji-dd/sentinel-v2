@@ -35,6 +35,7 @@ function buildRow(
 		maxIdleMinutes: 15,
 		minOfflineMinutes: null,
 		allowStrickenHits: false,
+		preferStrickenHits: false,
 		minLevel: 1,
 		maxLevel: 100,
 		mode: "hospitalize",
@@ -50,6 +51,7 @@ function buildRow(
 		warStartMaxIdleMinutes: null,
 		warStartMinOfflineMinutes: null,
 		warStartAllowStrickenHits: null,
+		warStartPreferStrickenHits: null,
 		warStartMinLevel: null,
 		warStartMaxLevel: null,
 		warStartHitPrice: null,
@@ -141,5 +143,44 @@ describe("mapRowToMercContract - contract mode", () => {
 		expect(mapRowToMercContract(buildRow({ mode: "chaos" })).mode).toBe(
 			"hospitalize",
 		);
+	});
+});
+
+describe("mapRowToMercContract - stricken mode", () => {
+	it("maps an allowed stricken flag through to the terms", () => {
+		expect(
+			mapRowToMercContract(buildRow({ allowStrickenHits: true })).terms
+				.strickenMode,
+		).toBe("allowed");
+	});
+
+	it("maps allowed plus preferred to the preferred mode", () => {
+		expect(
+			mapRowToMercContract(
+				buildRow({ allowStrickenHits: true, preferStrickenHits: true }),
+			).terms.strickenMode,
+		).toBe("preferred");
+	});
+
+	it("never reports preferred when stricken is not allowed", () => {
+		expect(
+			mapRowToMercContract(
+				buildRow({ allowStrickenHits: false, preferStrickenHits: true }),
+			).terms.strickenMode,
+		).toBe("none");
+	});
+
+	it("maps the war-start stricken mode independently of the primary terms", () => {
+		const contract = mapRowToMercContract(
+			buildRow({
+				allowStrickenHits: false,
+				changeTermsOnWarStart: true,
+				warStartAllowStrickenHits: true,
+				warStartPreferStrickenHits: true,
+			}),
+		);
+
+		expect(contract.terms.strickenMode).toBe("none");
+		expect(contract.warStartTerms?.strickenMode).toBe("preferred");
 	});
 });

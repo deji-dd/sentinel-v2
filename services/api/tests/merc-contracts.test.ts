@@ -80,7 +80,7 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 			statuses: { online: true, idle: true, offline: true },
 			idleDurationMinutes: 15,
 			offlineDurationMinutes: null,
-			strickenHits: true,
+			strickenMode: "allowed",
 			levelRange: [1, 100],
 		};
 
@@ -88,7 +88,7 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 			statuses: { online: true, idle: false, offline: false },
 			idleDurationMinutes: null,
 			offlineDurationMinutes: null,
-			strickenHits: false,
+			strickenMode: "none",
 			levelRange: [10, 80],
 		};
 
@@ -119,7 +119,7 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 
 		expect(contract.factionId).toBe(27312);
 		expect(contract.warOpponent?.name).toBe("Enemy Faction");
-		expect(contract.terms.strickenHits).toBe(true);
+		expect(contract.terms.strickenMode).toBe("allowed");
 		expect(contract.changeTermsOnWarStart).toBe(true);
 		expect(contract.warStartTerms?.levelRange).toEqual([10, 80]);
 	});
@@ -319,7 +319,7 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 			statuses: { online: true, idle: false, offline: false },
 			idleDurationMinutes: null,
 			offlineDurationMinutes: null,
-			strickenHits: false,
+			strickenMode: "none",
 			levelRange: [10, 80],
 		};
 
@@ -354,7 +354,7 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 			statuses: { online: true, idle: false, offline: false },
 			idleDurationMinutes: null,
 			offlineDurationMinutes: null,
-			strickenHits: false,
+			strickenMode: "none",
 			levelRange: [10, 80],
 		};
 

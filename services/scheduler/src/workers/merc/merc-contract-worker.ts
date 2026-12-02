@@ -11,6 +11,8 @@ import {
 	type MercContract,
 	type MercContractMode,
 	mercContracts,
+	type MercStrickenMode,
+	normalizeMercStrickenMode,
 } from "@sentinel/database";
 import type { FactionMember } from "@sentinel/schemas";
 import {
@@ -54,7 +56,12 @@ export interface MercActiveTargetAlert {
 	claimedAt?: number;
 	messageId?: string;
 	lastAlertAt: number;
-	isStrickenEligible: boolean;
+	/**
+	 * How the contract treats stricken finishing hits. Carried on the alert so
+	 * the target embed can say whether stricken is unavailable, allowed, or
+	 * preferred. Standard finishing hits remain payable in every mode.
+	 */
+	strickenMode: MercStrickenMode;
 	/**
 	 * The contract's mode at the time the alert was built. Carried on the alert
 	 * so the target embed can tell a mercenary whether to finish the target or
@@ -313,7 +320,7 @@ export class MercTargetManager {
 					status: "claimed",
 					claimedBy: alert.claimedBy,
 					claimedAt: alert.claimedAt,
-					isStrickenEligible: alert.isStrickenEligible,
+					strickenMode: alert.strickenMode,
 					mode: alert.mode,
 					rwCooldownUntil: alert.rwCooldownUntil,
 				},
@@ -364,7 +371,7 @@ export class MercTargetManager {
 					estimatedBs: alert.estimatedBs,
 					hospitalUntil: alert.hospitalUntil,
 					status: "open",
-					isStrickenEligible: alert.isStrickenEligible,
+					strickenMode: alert.strickenMode,
 					mode: alert.mode,
 					rwCooldownUntil: alert.rwCooldownUntil,
 				},
@@ -854,7 +861,11 @@ export class MercTargetManager {
 		}
 
 		// 4. Target is valid! Check if alert needs to be posted, updated, or reposted
-		const isStrickenEligible = Boolean(effectiveTerms?.strickenHits);
+		// An assist is never a finishing hit, so stricken cannot apply there.
+		const strickenMode =
+			contract.mode === "assist"
+				? "none"
+				: normalizeMercStrickenMode(effectiveTerms?.strickenMode);
 		// Mode is a contract-level setting, not a war-start term, so it is read
 		// from the contract rather than from the effective (possibly war-start)
 		// terms that everything else in this method uses.
@@ -877,7 +888,7 @@ export class MercTargetManager {
 				estimatedBs,
 				status: "open",
 				lastAlertAt: nowMs,
-				isStrickenEligible,
+				strickenMode,
 				mode,
 				hospitalUntil: isHospitalLead ? hospUntil : null,
 				rwCooldownUntil,
@@ -904,7 +915,7 @@ export class MercTargetManager {
 					estimatedBs: newAlert.estimatedBs,
 					hospitalUntil: newAlert.hospitalUntil,
 					status: newAlert.status,
-					isStrickenEligible: newAlert.isStrickenEligible,
+					strickenMode: newAlert.strickenMode,
 					mode: newAlert.mode,
 					rwCooldownUntil: newAlert.rwCooldownUntil,
 				},
@@ -915,9 +926,13 @@ export class MercTargetManager {
 			return;
 		}
 
-		// Update state tracking on existing alert
+		// Update state tracking on existing alert. Stricken terms are editable
+		// while a contract is live, so refresh the carried mode and let the
+		// change-detection below repaint the embed when it changes.
 		const prevHospUntil = existingAlert.hospitalUntil;
 		const prevRwCooldown = existingAlert.rwCooldownUntil;
+		const prevStrickenMode = existingAlert.strickenMode;
+		existingAlert.strickenMode = strickenMode;
 
 		if (targetState === "Hospital") {
 			existingAlert.wasInHospital = true;
@@ -949,7 +964,8 @@ export class MercTargetManager {
 		if (
 			existingAlert.messageId &&
 			(prevHospUntil !== existingAlert.hospitalUntil ||
-				prevRwCooldown !== existingAlert.rwCooldownUntil)
+				prevRwCooldown !== existingAlert.rwCooldownUntil ||
+				prevStrickenMode !== existingAlert.strickenMode)
 		) {
 			void notifyBotAction("update_merc_target_alert", {
 				guildId,
@@ -965,7 +981,7 @@ export class MercTargetManager {
 					status: existingAlert.status,
 					claimedBy: existingAlert.claimedBy,
 					claimedAt: existingAlert.claimedAt,
-					isStrickenEligible: existingAlert.isStrickenEligible,
+					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},
@@ -1009,7 +1025,7 @@ export class MercTargetManager {
 					estimatedBs: existingAlert.estimatedBs,
 					hospitalUntil: existingAlert.hospitalUntil,
 					status: existingAlert.status,
-					isStrickenEligible: existingAlert.isStrickenEligible,
+					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},
@@ -1048,7 +1064,7 @@ export class MercTargetManager {
 					estimatedBs: existingAlert.estimatedBs,
 					hospitalUntil: existingAlert.hospitalUntil,
 					status: existingAlert.status,
-					isStrickenEligible: existingAlert.isStrickenEligible,
+					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},
@@ -1092,7 +1108,7 @@ export class MercTargetManager {
 					estimatedBs: existingAlert.estimatedBs,
 					hospitalUntil: existingAlert.hospitalUntil,
 					status: "open",
-					isStrickenEligible: existingAlert.isStrickenEligible,
+					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},

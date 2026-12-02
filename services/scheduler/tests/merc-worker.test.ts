@@ -43,7 +43,7 @@ const mockContract: MercContract = {
 		},
 		idleDurationMinutes: 15,
 		offlineDurationMinutes: null,
-		strickenHits: true,
+		strickenMode: "allowed",
 	},
 	createdAt: new Date().toISOString(),
 	updatedAt: new Date().toISOString(),
@@ -135,7 +135,33 @@ describe("MercTargetManager - Qualifications and Alert Lifecycle", () => {
 		expect(alert).toBeDefined();
 		expect(alert?.targetName).toBe("TargetAlpha");
 		expect(alert?.status).toBe("open");
-		expect(alert?.isStrickenEligible).toBe(true);
+		expect(alert?.strickenMode).toBe("allowed");
+	});
+
+	it("carries a preferred stricken mode through to the target alert", async () => {
+		const manager = new MercTargetManager();
+		const nowSec = Math.floor(Date.now() / 1000);
+		const nowMs = Date.now();
+
+		const preferredContract: MercContract = {
+			...mockContract,
+			id: "contract-stricken-preferred",
+			terms: { ...mockContract.terms, strickenMode: "preferred" },
+		};
+
+		await manager.processMember(
+			preferredContract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			createMockMember({ id: 1008, level: 50 }),
+			nowSec,
+			nowMs,
+		);
+
+		expect(manager.getAlert(preferredContract.id, 1008)?.strickenMode).toBe(
+			"preferred",
+		);
 	});
 
 	it("disqualifies member whose level is outside contract level range", async () => {

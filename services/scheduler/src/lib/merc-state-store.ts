@@ -3,10 +3,13 @@ import {
 	db,
 	eq,
 	inArray,
+	isMercStrickenAllowed,
+	isMercStrickenPreferred,
 	mercActiveAlerts,
 	mercHospitalTrackers,
 	mercOfflineTrackers,
 	normalizeMercContractMode,
+	resolveStoredMercStrickenMode,
 } from "@sentinel/database";
 import { Logger } from "@sentinel/utils";
 
@@ -408,7 +411,8 @@ function alertToRow(
 		claimedAt: alert.claimedAt ?? null,
 		messageId: alert.messageId ?? null,
 		lastAlertAt: alert.lastAlertAt,
-		isStrickenEligible: alert.isStrickenEligible,
+		isStrickenEligible: isMercStrickenAllowed(alert.strickenMode),
+		strickenPreferred: isMercStrickenPreferred(alert.strickenMode),
 		mode: normalizeMercContractMode(alert.mode),
 		hospitalUntil: alert.hospitalUntil ?? null,
 		rwCooldownUntil: alert.rwCooldownUntil ?? null,
@@ -452,7 +456,10 @@ function alertRowToPayload(
 		...(row.claimedAt !== null ? { claimedAt: row.claimedAt } : {}),
 		...(row.messageId !== null ? { messageId: row.messageId } : {}),
 		lastAlertAt: row.lastAlertAt,
-		isStrickenEligible: row.isStrickenEligible,
+		strickenMode: resolveStoredMercStrickenMode({
+			allowStrickenHits: row.isStrickenEligible,
+			preferStrickenHits: row.strickenPreferred,
+		}),
 		mode: normalizeMercContractMode(row.mode),
 		hospitalUntil: row.hospitalUntil,
 		rwCooldownUntil: row.rwCooldownUntil,

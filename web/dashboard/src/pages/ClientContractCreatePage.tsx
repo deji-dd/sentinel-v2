@@ -28,6 +28,17 @@ export interface FactionMember {
 	level: number;
 }
 
+export type MercStrickenMode = "none" | "allowed" | "preferred";
+
+const STRICKEN_MODE_OPTIONS: Array<{
+	value: MercStrickenMode;
+	label: string;
+}> = [
+	{ value: "none", label: "None" },
+	{ value: "allowed", label: "Allowed" },
+	{ value: "preferred", label: "Preferred" },
+];
+
 interface ContractSession {
 	valid: boolean;
 	token: string;
@@ -130,7 +141,7 @@ export function ClientContractCreatePage() {
 	// means any offline target qualifies.
 	const [offlineMinEnabled, setOfflineMinEnabled] = useState(false);
 	const [offlineMinDuration, setOfflineMinDuration] = useState<number>(15);
-	const [strickenHits, setStrickenHits] = useState(false);
+	const [strickenMode, setStrickenMode] = useState<MercStrickenMode>("none");
 	/**
 	 * `hospitalize` (default) pays for the mercenary landing the finishing hit;
 	 * `assist` pays when the mercenary chips the target down and your own member
@@ -275,7 +286,7 @@ export function ClientContractCreatePage() {
 		// Stricken is a finishing-hit effect and an assist is by definition not the
 		// finishing hit, so assist mode never carries a stricken rate.
 		const parsedStrickenPrice =
-			mode !== "assist" && strickenHits
+			mode !== "assist" && strickenMode !== "none"
 				? (session.strickenHitPrice ?? 4000000)
 				: null;
 
@@ -333,7 +344,7 @@ export function ClientContractCreatePage() {
 				idleDurationMinutes: idleStatus ? idleDuration : null,
 				offlineDurationMinutes:
 					offlineStatus && offlineMinEnabled ? offlineMinDuration : null,
-				strickenHits: mode === "assist" ? false : strickenHits,
+				strickenMode: mode === "assist" ? "none" : strickenMode,
 				levelRange,
 			},
 
@@ -875,19 +886,39 @@ export function ClientContractCreatePage() {
 								/>
 							</div>
 
-							<div className="pt-2 border-t border-border/40">
-								<div className="flex items-center gap-2.5 p-3 rounded-xl border border-border/80 bg-muted/20 hover:bg-muted/30">
-									<Checkbox
-										id="stricken-hits"
-										checked={strickenHits}
-										onCheckedChange={(c) => setStrickenHits(Boolean(c))}
-									/>
-									<label htmlFor="stricken-hits" className="cursor-pointer">
-										<span className="text-xs font-semibold text-foreground block">
-											Stricken Hits
-										</span>
-									</label>
+							<div className="pt-2 border-t border-border/40 space-y-2">
+								<div className="text-xs font-semibold text-foreground uppercase tracking-wider">
+									Stricken Hits
 								</div>
+								<div className="grid grid-cols-3 gap-2">
+									{STRICKEN_MODE_OPTIONS.map((option) => (
+										<Button
+											key={option.value}
+											type="button"
+											size="sm"
+											variant={
+												(mode === "assist" ? "none" : strickenMode) ===
+												option.value
+													? "default"
+													: "outline"
+											}
+											disabled={mode === "assist"}
+											onClick={() => setStrickenMode(option.value)}
+											className="h-auto py-2 text-xs rounded-xl"
+										>
+											{option.label}
+										</Button>
+									))}
+								</div>
+								<p className="text-[11px] text-muted-foreground leading-relaxed">
+									{mode === "assist"
+										? "Stricken pricing does not apply to assist-mode contracts."
+										: strickenMode === "preferred"
+											? "Both standard and stricken finishing hits are paid. The client prefers stricken hits."
+											: strickenMode === "allowed"
+												? "Stricken finishing hits are paid at the stricken rate. Standard finishing hits remain valid."
+												: "No stricken premium is offered. Standard finishing hits are paid."}
+								</p>
 							</div>
 						</CardContent>
 					</Card>
@@ -1066,7 +1097,7 @@ export function ClientContractCreatePage() {
 									</div>
 								</div>
 
-								{strickenHits ? (
+								{mode !== "assist" && strickenMode !== "none" ? (
 									<div className="p-4 rounded-xl border border-border/80 bg-muted/20 space-y-1.5">
 										<div className="text-xs font-mono text-muted-foreground uppercase">
 											STRICKEN HIT PRICE

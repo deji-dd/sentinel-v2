@@ -12,6 +12,8 @@ import {
 	mapRowToMercContract,
 	markMercContractTokenUsed,
 	mercContracts,
+	resolveMercStrickenMode,
+	resolveMercStrickenTerms,
 	updateMercContract,
 } from "@sentinel/database";
 import { notifyBotAction } from "@sentinel/utils/ipc";
@@ -583,9 +585,15 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 				.where(eq(guildConfigs.guildId, tokenRow.guildId));
 
 			const effectiveHitPrice = gConfig?.mercDefaultHitPrice ?? 3000000;
-			const effectiveStrickenPrice = body.terms.strickenHits
-				? (gConfig?.mercDefaultStrickenHitPrice ?? 4000000)
-				: null;
+			const effectiveMode = body.mode ?? DEFAULT_MERC_CONTRACT_MODE;
+			const effectiveStrickenMode =
+				effectiveMode === "assist"
+					? "none"
+					: resolveMercStrickenMode(body.terms);
+			const effectiveStrickenPrice =
+				effectiveStrickenMode !== "none"
+					? (gConfig?.mercDefaultStrickenHitPrice ?? 4000000)
+					: null;
 
 			const contract = await createMercContract(
 				tokenRow.guildId,
@@ -604,17 +612,22 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 					endTime: body.endTime ?? null,
 					endOnWarEnd: body.endOnWarEnd ?? false,
 					terms: {
-						...body.terms,
+						...resolveMercStrickenTerms(body.terms),
+						strickenMode: effectiveStrickenMode,
 						idleDurationMinutes: body.terms.idleDurationMinutes ?? null,
 						offlineDurationMinutes: body.terms.offlineDurationMinutes ?? null,
 					},
-					mode: body.mode ?? DEFAULT_MERC_CONTRACT_MODE,
+					mode: effectiveMode,
 					hitPrice: effectiveHitPrice,
 					strickenHitPrice: effectiveStrickenPrice,
 					changeTermsOnWarStart: body.changeTermsOnWarStart ?? false,
 					warStartTerms: body.warStartTerms
 						? {
-								...body.warStartTerms,
+								...resolveMercStrickenTerms(body.warStartTerms),
+								strickenMode:
+									effectiveMode === "assist"
+										? "none"
+										: resolveMercStrickenMode(body.warStartTerms),
 								idleDurationMinutes:
 									body.warStartTerms.idleDurationMinutes ?? null,
 								offlineDurationMinutes:
@@ -622,7 +635,10 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 							}
 						: null,
 					warStartHitPrice: body.warStartHitPrice ?? null,
-					warStartStrickenHitPrice: body.warStartStrickenHitPrice ?? null,
+					warStartStrickenHitPrice:
+						effectiveMode === "assist"
+							? null
+							: (body.warStartStrickenHitPrice ?? null),
 					excludedMembers: body.excludedMembers ?? [],
 					clientChannelId: tokenRow.channelId ?? null,
 					clientDiscordId: tokenRow.discordUserId,
@@ -703,7 +719,15 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 					idleDurationMinutes: t.Optional(t.Nullable(t.Number())),
 					// Optional floor on minutes offline; omitted/null means "no minimum".
 					offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-					strickenHits: t.Boolean(),
+					strickenMode: t.Optional(
+						t.Union([
+							t.Literal("none"),
+							t.Literal("allowed"),
+							t.Literal("preferred"),
+						]),
+					),
+					// Legacy boolean still accepted from older clients.
+					strickenHits: t.Optional(t.Boolean()),
 					levelRange: t.Tuple([t.Number(), t.Number()]),
 				}),
 				// Omitted means "hospitalize" — the original behaviour.
@@ -723,7 +747,15 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 							}),
 							idleDurationMinutes: t.Optional(t.Nullable(t.Number())),
 							offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-							strickenHits: t.Boolean(),
+							strickenMode: t.Optional(
+								t.Union([
+									t.Literal("none"),
+									t.Literal("allowed"),
+									t.Literal("preferred"),
+								]),
+							),
+							// Legacy boolean still accepted from older clients.
+							strickenHits: t.Optional(t.Boolean()),
 							levelRange: t.Tuple([t.Number(), t.Number()]),
 						}),
 					),

@@ -7,9 +7,16 @@ import {
 	isHospitalizedResult,
 	isLandedHit,
 	isMercResultCreditable,
+	isMercStrickenAllowed,
+	isMercStrickenPreferred,
 	MERC_CONTRACT_MODES,
+	mercStrickenFlagsFromMode,
 	normalizeMercContractMode,
+	normalizeMercStrickenMode,
 	resolveMercHitPayout,
+	resolveMercStrickenMode,
+	resolveMercStrickenTerms,
+	resolveStoredMercStrickenMode,
 } from "../index";
 
 const PRICE = 3_000_000;
@@ -49,6 +56,93 @@ describe("normalizeMercContractMode", () => {
 
 	it("exposes exactly the two supported modes", () => {
 		expect(MERC_CONTRACT_MODES).toEqual(["hospitalize", "assist"]);
+	});
+});
+
+describe("stricken mode helpers", () => {
+	it("defaults anything unrecognised to none", () => {
+		expect(normalizeMercStrickenMode(null)).toBe("none");
+		expect(normalizeMercStrickenMode(undefined)).toBe("none");
+		expect(normalizeMercStrickenMode("")).toBe("none");
+		expect(normalizeMercStrickenMode("nonsense")).toBe("none");
+	});
+
+	it("preserves the two modes that unlock the stricken rate", () => {
+		expect(normalizeMercStrickenMode("allowed")).toBe("allowed");
+		expect(normalizeMercStrickenMode("preferred")).toBe("preferred");
+	});
+
+	it("maps stored booleans to the single mode", () => {
+		expect(
+			resolveStoredMercStrickenMode({
+				allowStrickenHits: false,
+				preferStrickenHits: false,
+			}),
+		).toBe("none");
+		expect(
+			resolveStoredMercStrickenMode({
+				allowStrickenHits: true,
+				preferStrickenHits: false,
+			}),
+		).toBe("allowed");
+		expect(
+			resolveStoredMercStrickenMode({
+				allowStrickenHits: true,
+				preferStrickenHits: true,
+			}),
+		).toBe("preferred");
+	});
+
+	it("never lets a preferred flag unlock a disallowed mode", () => {
+		expect(
+			resolveStoredMercStrickenMode({
+				allowStrickenHits: false,
+				preferStrickenHits: true,
+			}),
+		).toBe("none");
+	});
+
+	it("splits a mode back into stored booleans", () => {
+		expect(mercStrickenFlagsFromMode("none")).toEqual({
+			allowStrickenHits: false,
+			preferStrickenHits: false,
+		});
+		expect(mercStrickenFlagsFromMode("allowed")).toEqual({
+			allowStrickenHits: true,
+			preferStrickenHits: false,
+		});
+		expect(mercStrickenFlagsFromMode("preferred")).toEqual({
+			allowStrickenHits: true,
+			preferStrickenHits: true,
+		});
+	});
+
+	it("exposes the eligibility and preference predicates", () => {
+		expect(isMercStrickenAllowed("none")).toBe(false);
+		expect(isMercStrickenAllowed("allowed")).toBe(true);
+		expect(isMercStrickenAllowed("preferred")).toBe(true);
+		expect(isMercStrickenPreferred("allowed")).toBe(false);
+		expect(isMercStrickenPreferred("preferred")).toBe(true);
+	});
+
+	it("accepts the legacy strickenHits boolean at the API boundary", () => {
+		expect(resolveMercStrickenMode({ strickenHits: true })).toBe("allowed");
+		expect(resolveMercStrickenMode({ strickenHits: false })).toBe("none");
+		expect(
+			resolveMercStrickenMode({
+				strickenHits: false,
+				strickenMode: "preferred",
+			}),
+		).toBe("preferred");
+	});
+
+	it("drops the legacy field when resolving incoming terms", () => {
+		const terms = resolveMercStrickenTerms({
+			strickenHits: true,
+			levelRange: [1, 100] as [number, number],
+		});
+		expect(terms.strickenMode).toBe("allowed");
+		expect("strickenHits" in terms).toBe(false);
 	});
 });
 

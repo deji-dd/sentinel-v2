@@ -22,10 +22,14 @@ import {
 import { systemStates } from "../schema/system";
 import {
 	type MercContractMode,
+	mercStrickenFlagsFromMode,
+	type MercStrickenMode,
 	normalizeMercContractMode,
+	normalizeMercStrickenMode,
+	resolveStoredMercStrickenMode,
 } from "./merc-hit-policy";
 
-export type { MercContractMode };
+export type { MercContractMode, MercStrickenMode };
 
 export type ServerType = "alliance" | "faction" | "elims" | "owner" | "merc";
 
@@ -858,7 +862,12 @@ export interface MercContractHitTerms {
 	 * which is the default for new and pre-existing contracts.
 	 */
 	offlineDurationMinutes: number | null;
-	strickenHits: boolean;
+	/**
+	 * `none` — no stricken premium; `allowed` — stricken hits earn the stricken
+	 * rate; `preferred` — same payout as `allowed`, but mercs are asked to use
+	 * stricken. Standard finishing hits remain payable in every mode.
+	 */
+	strickenMode: MercStrickenMode;
 	levelRange: [number, number];
 }
 
@@ -972,6 +981,7 @@ export function mapRowToMercContract(
 	const now = Date.now();
 	const startMs = row.startTime ? row.startTime.getTime() : now;
 	const endMs = row.endTime ? row.endTime.getTime() : null;
+	const mode = normalizeMercContractMode(row.mode);
 
 	let status: MercContract["status"] =
 		(row.status as MercContract["status"]) ?? "active";
@@ -1017,10 +1027,16 @@ export function mapRowToMercContract(
 			offlineDurationMinutes: row.allowOffline
 				? (row.minOfflineMinutes ?? null)
 				: null,
-			strickenHits: row.allowStrickenHits,
+			strickenMode:
+				mode === "assist"
+					? "none"
+					: resolveStoredMercStrickenMode({
+							allowStrickenHits: row.allowStrickenHits,
+							preferStrickenHits: row.preferStrickenHits,
+						}),
 			levelRange: [row.minLevel, row.maxLevel],
 		},
-		mode: normalizeMercContractMode(row.mode),
+		mode,
 		hitPrice: row.hitPrice ?? 0,
 		strickenHitPrice: row.strickenHitPrice ?? null,
 		autoStopPrice: row.autoStopPrice ?? null,
@@ -1038,7 +1054,13 @@ export function mapRowToMercContract(
 					offlineDurationMinutes: row.warStartAllowOffline
 						? (row.warStartMinOfflineMinutes ?? null)
 						: null,
-					strickenHits: row.warStartAllowStrickenHits ?? false,
+					strickenMode:
+						mode === "assist"
+							? "none"
+							: resolveStoredMercStrickenMode({
+									allowStrickenHits: row.warStartAllowStrickenHits,
+									preferStrickenHits: row.warStartPreferStrickenHits,
+								}),
 					levelRange: [row.warStartMinLevel ?? 1, row.warStartMaxLevel ?? 100],
 				}
 			: null,
@@ -1086,6 +1108,20 @@ export async function createMercContract(
 		status = "upcoming";
 	}
 
+	const mode = normalizeMercContractMode(contractData.mode);
+	// An assist is never the finishing hit, so stricken terms are meaningless
+	// in that mode. Normalize them out at write time rather than storing a
+	// preference that can never apply.
+	const strickenMode =
+		mode === "assist"
+			? "none"
+			: normalizeMercStrickenMode(contractData.terms.strickenMode);
+	const warStartStrickenMode =
+		mode === "assist"
+			? "none"
+			: normalizeMercStrickenMode(contractData.warStartTerms?.strickenMode);
+	const warStartStrickenFlags = mercStrickenFlagsFromMode(warStartStrickenMode);
+
 	const [created] = await db
 		.insert(mercContracts)
 		.values({
@@ -1113,12 +1149,12 @@ export async function createMercContract(
 			allowOffline: contractData.terms.statuses.offline,
 			maxIdleMinutes: contractData.terms.idleDurationMinutes ?? 15,
 			minOfflineMinutes: contractData.terms.offlineDurationMinutes ?? null,
-			allowStrickenHits: contractData.terms.strickenHits,
+			...mercStrickenFlagsFromMode(strickenMode),
 			minLevel: contractData.terms.levelRange[0],
 			maxLevel: contractData.terms.levelRange[1],
 
 			hitPrice: contractData.hitPrice ?? 0,
-			mode: normalizeMercContractMode(contractData.mode),
+			mode,
 			strickenHitPrice: contractData.strickenHitPrice ?? null,
 			autoStopPrice:
 				contractData.autoStopPrice !== null &&
@@ -1135,8 +1171,12 @@ export async function createMercContract(
 				contractData.warStartTerms?.idleDurationMinutes ?? null,
 			warStartMinOfflineMinutes:
 				contractData.warStartTerms?.offlineDurationMinutes ?? null,
-			warStartAllowStrickenHits:
-				contractData.warStartTerms?.strickenHits ?? null,
+			warStartAllowStrickenHits: contractData.warStartTerms
+				? warStartStrickenFlags.allowStrickenHits
+				: null,
+			warStartPreferStrickenHits: contractData.warStartTerms
+				? warStartStrickenFlags.preferStrickenHits
+				: null,
 			warStartMinLevel: contractData.warStartTerms?.levelRange[0] ?? null,
 			warStartMaxLevel: contractData.warStartTerms?.levelRange[1] ?? null,
 			warStartHitPrice: contractData.warStartHitPrice ?? null,
@@ -1188,7 +1228,10 @@ export async function createMercContract(
 			offlineDurationMinutes: created.allowOffline
 				? (created.minOfflineMinutes ?? null)
 				: null,
-			strickenHits: created.allowStrickenHits,
+			strickenMode: resolveStoredMercStrickenMode({
+				allowStrickenHits: created.allowStrickenHits,
+				preferStrickenHits: created.preferStrickenHits,
+			}),
 			levelRange: [created.minLevel, created.maxLevel],
 		},
 		mode: normalizeMercContractMode(created.mode),
@@ -1208,7 +1251,10 @@ export async function createMercContract(
 					offlineDurationMinutes: created.warStartAllowOffline
 						? (created.warStartMinOfflineMinutes ?? null)
 						: null,
-					strickenHits: created.warStartAllowStrickenHits ?? false,
+					strickenMode: resolveStoredMercStrickenMode({
+						allowStrickenHits: created.warStartAllowStrickenHits,
+						preferStrickenHits: created.warStartPreferStrickenHits,
+					}),
 					levelRange: [
 						created.warStartMinLevel ?? 1,
 						created.warStartMaxLevel ?? 100,
@@ -1297,6 +1343,11 @@ export async function updateMercContract(
 		}
 	}
 
+	const nextMode =
+		updates.mode !== undefined
+			? normalizeMercContractMode(updates.mode)
+			: normalizeMercContractMode(existingRow.mode);
+
 	const [updated] = await db
 		.update(mercContracts)
 		.set({
@@ -1329,14 +1380,24 @@ export async function updateMercContract(
 						allowOffline: updates.terms.statuses.offline,
 						maxIdleMinutes: updates.terms.idleDurationMinutes ?? 15,
 						minOfflineMinutes: updates.terms.offlineDurationMinutes ?? null,
-						allowStrickenHits: updates.terms.strickenHits,
+						...mercStrickenFlagsFromMode(
+							nextMode === "assist" ? "none" : updates.terms.strickenMode,
+						),
 						minLevel: updates.terms.levelRange[0],
 						maxLevel: updates.terms.levelRange[1],
 					}
 				: {}),
 			...(updates.hitPrice !== undefined ? { hitPrice: updates.hitPrice } : {}),
-			...(updates.mode !== undefined
-				? { mode: normalizeMercContractMode(updates.mode) }
+			...(updates.mode !== undefined ? { mode: nextMode } : {}),
+			...(updates.mode !== undefined &&
+			nextMode === "assist" &&
+			updates.terms === undefined
+				? {
+						allowStrickenHits: false,
+						preferStrickenHits: false,
+						warStartAllowStrickenHits: null,
+						warStartPreferStrickenHits: null,
+					}
 				: {}),
 			...(updates.strickenHitPrice !== undefined
 				? { strickenHitPrice: updates.strickenHitPrice }
@@ -1363,8 +1424,20 @@ export async function updateMercContract(
 							updates.warStartTerms?.idleDurationMinutes ?? null,
 						warStartMinOfflineMinutes:
 							updates.warStartTerms?.offlineDurationMinutes ?? null,
-						warStartAllowStrickenHits:
-							updates.warStartTerms?.strickenHits ?? null,
+						warStartAllowStrickenHits: updates.warStartTerms
+							? mercStrickenFlagsFromMode(
+									nextMode === "assist"
+										? "none"
+										: updates.warStartTerms.strickenMode,
+								).allowStrickenHits
+							: null,
+						warStartPreferStrickenHits: updates.warStartTerms
+							? mercStrickenFlagsFromMode(
+									nextMode === "assist"
+										? "none"
+										: updates.warStartTerms.strickenMode,
+								).preferStrickenHits
+							: null,
 						warStartMinLevel: updates.warStartTerms?.levelRange[0] ?? null,
 						warStartMaxLevel: updates.warStartTerms?.levelRange[1] ?? null,
 					}

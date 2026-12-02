@@ -48,7 +48,16 @@ export const mercContracts = pgTable(
 		// minimum", so every pre-existing contract keeps alerting on any offline
 		// target until an operator opts into a duration.
 		minOfflineMinutes: integer("min_offline_minutes"),
+		// Stricken treatment is stored as two booleans rather than one text
+		// column so the existing `allow_stricken_hits` data upgrades in place:
+		//   allow=false, prefer=false -> 'none'
+		//   allow=true,  prefer=false -> 'allowed'
+		//   allow=true,  prefer=true  -> 'preferred'
+		// `prefer` without `allow` is treated as 'none' when read.
 		allowStrickenHits: boolean("allow_stricken_hits").default(false).notNull(),
+		preferStrickenHits: boolean("prefer_stricken_hits")
+			.default(false)
+			.notNull(),
 		minLevel: integer("min_level").default(1).notNull(),
 		maxLevel: integer("max_level").default(100).notNull(),
 
@@ -90,6 +99,7 @@ export const mercContracts = pgTable(
 		warStartMaxIdleMinutes: integer("war_start_max_idle_minutes"),
 		warStartMinOfflineMinutes: integer("war_start_min_offline_minutes"),
 		warStartAllowStrickenHits: boolean("war_start_allow_stricken_hits"),
+		warStartPreferStrickenHits: boolean("war_start_prefer_stricken_hits"),
 		warStartMinLevel: integer("war_start_min_level"),
 		warStartMaxLevel: integer("war_start_max_level"),
 		warStartHitPrice: integer("war_start_hit_price"),
@@ -335,6 +345,8 @@ export const mercActiveAlerts = pgTable(
 		isStrickenEligible: boolean("is_stricken_eligible")
 			.default(false)
 			.notNull(),
+		/** Whether the alert should ask mercs to use stricken hits. */
+		strickenPreferred: boolean("stricken_preferred").default(false).notNull(),
 		/**
 		 * The contract's mode, carried so the target embed can say whether the
 		 * mercenary should finish the target or only chip it down. Defaults to
