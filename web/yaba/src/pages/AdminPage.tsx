@@ -1,12 +1,11 @@
-import { ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmptyState } from "@/components/EmptyState";
 import { FetchError } from "@/components/FetchError";
 import { PageHeader } from "@/components/PageHeader";
 import { PageLoader } from "@/components/PageLoader";
-import { ScrollX } from "@/components/ScrollX";
+import { Pagination, ScrollX } from "@/components/ScrollX";
 import { SectionCard } from "@/components/SectionCard";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
@@ -32,13 +31,17 @@ import { api } from "@/lib/api";
 import { describeError } from "@/lib/format";
 import type { AdminFactionRow, FactionType } from "@/lib/types";
 
+const PAGE_SIZE = 25;
+
 export function AdminPage() {
-	const { isAdmin, authenticated } = useAuth();
+	const { isAdmin, isOwner, authenticated } = useAuth();
 	const [factions, setFactions] = useState<AdminFactionRow[]>([]);
+	const [channels, setChannels] = useState<Array<{ id: string; name: string }>>(
+		[],
+	);
 	const [factionChannelId, setFactionChannelId] = useState("");
 	const [playerChannelId, setPlayerChannelId] = useState("");
 	const [newId, setNewId] = useState("");
-	const [newName, setNewName] = useState("");
 	const [newType, setNewType] = useState<FactionType>("combat");
 	const [collectKind, setCollectKind] = useState<"nightly" | "backfill">(
 		"nightly",
@@ -48,6 +51,30 @@ export function AdminPage() {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
+	const [page, setPage] = useState(1);
+
+	const pageCount = Math.max(1, Math.ceil(factions.length / PAGE_SIZE));
+	const currentPage = Math.min(page, pageCount);
+	const visibleFactions = useMemo(
+		() =>
+			factions.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+		[factions, currentPage],
+	);
+
+	const channelOptions = useMemo(() => {
+		const options = channels.map((channel) => ({
+			id: channel.id,
+			name: channel.name,
+		}));
+		const known = new Set(options.map((option) => option.id));
+		for (const id of [factionChannelId, playerChannelId]) {
+			if (id && !known.has(id)) {
+				options.push({ id, name: "Unknown channel" });
+				known.add(id);
+			}
+		}
+		return options;
+	}, [channels, factionChannelId, playerChannelId]);
 
 	async function loadAdminData() {
 		const [factionsRes, channelsRes] = await Promise.all([
@@ -68,6 +95,9 @@ export function AdminPage() {
 		} else if (channelsRes.data && "factionChannelId" in channelsRes.data) {
 			setFactionChannelId(channelsRes.data.factionChannelId ?? "");
 			setPlayerChannelId(channelsRes.data.playerChannelId ?? "");
+			setChannels(
+				("channels" in channelsRes.data ? channelsRes.data.channels : []) ?? [],
+			);
 		}
 	}
 
@@ -94,7 +124,6 @@ export function AdminPage() {
 				<PageHeader
 					title="Administration"
 					description="Manage tracked factions, collection runs and chart channels."
-					icon={ShieldCheck}
 				/>
 				<EmptyState
 					title={authenticated ? "Admin access required" : "Sign in required"}
@@ -128,7 +157,6 @@ export function AdminPage() {
 		runGuarded(async () => {
 			const res = await api.v2.yaba.admin.factions.post({
 				factionId: parsedId,
-				name: newName.trim() || undefined,
 				type: newType,
 			});
 			if (res.error) {
@@ -136,7 +164,6 @@ export function AdminPage() {
 				return;
 			}
 			setNewId("");
-			setNewName("");
 			setNotice(`Faction ${parsedId} saved.`);
 			await loadAdminData();
 		});
@@ -208,8 +235,6 @@ export function AdminPage() {
 			<PageHeader
 				title="Administration"
 				description="Manage tracked factions, collection runs and chart channels."
-				icon={ShieldCheck}
-				badge={<StatusBadge tone="primary">Admin</StatusBadge>}
 			/>
 
 			{error ? <FetchError message={error} /> : null}
@@ -218,7 +243,10 @@ export function AdminPage() {
 				<PageLoader variant="inline" label="Loading settings..." />
 			) : null}
 
-			<SectionCard title="Add a faction" description="By Torn faction ID.">
+			<SectionCard
+				title="Add a faction"
+				description="Enter a Torn faction ID. The name, tag and leader are fetched from Torn."
+			>
 				<div className="flex flex-col gap-3 sm:flex-row sm:items-end">
 					<div className="flex w-full flex-col gap-1.5 sm:max-w-40">
 						<Label htmlFor="faction-id">Faction ID</Label>
@@ -229,14 +257,6 @@ export function AdminPage() {
 							inputMode="numeric"
 							value={newId}
 							onChange={(event) => setNewId(event.target.value)}
-						/>
-					</div>
-					<div className="flex w-full flex-col gap-1.5">
-						<Label htmlFor="faction-name">Name (optional)</Label>
-						<Input
-							id="faction-name"
-							value={newName}
-							onChange={(event) => setNewName(event.target.value)}
 						/>
 					</div>
 					<div className="flex w-full flex-col gap-1.5 sm:max-w-40">
@@ -267,121 +287,170 @@ export function AdminPage() {
 				description="Switch the report type or disable a faction without deleting its history."
 				flush
 			>
-				<ScrollX>
-					<Table className="min-w-[640px]">
-						<TableHeader>
-							<TableRow>
-								<TableHead>Faction</TableHead>
-								<TableHead>Type</TableHead>
-								<TableHead>Status</TableHead>
-								<TableHead className="text-right">Actions</TableHead>
-							</TableRow>
-						</TableHeader>
-						<TableBody>
-							{factions.map((faction) => (
-								<TableRow key={faction.factionId}>
-									<TableCell className="min-w-0 max-w-[260px] truncate font-medium">
-										{faction.name}
-									</TableCell>
-									<TableCell>
-										<Button
-											type="button"
-											variant="outline"
-											size="xs"
-											disabled={busy}
-											onClick={() =>
-												updateFaction(faction, {
-													type: faction.type === "combat" ? "revive" : "combat",
-												})
-											}
-										>
-											{faction.type === "combat" ? "Combat" : "Revive"}
-										</Button>
-									</TableCell>
-									<TableCell>
-										<StatusBadge tone={faction.enabled ? "success" : "neutral"}>
-											{faction.enabled ? "Enabled" : "Disabled"}
-										</StatusBadge>
-									</TableCell>
-									<TableCell className="text-right">
-										<Button
-											type="button"
-											variant="ghost"
-											size="xs"
-											disabled={busy}
-											onClick={() =>
-												updateFaction(faction, { enabled: !faction.enabled })
-											}
-										>
-											{faction.enabled ? "Disable" : "Enable"}
-										</Button>
-									</TableCell>
-								</TableRow>
-							))}
-						</TableBody>
-					</Table>
-				</ScrollX>
+				{factions.length === 0 ? (
+					<div className="p-4 sm:p-6">
+						<EmptyState
+							title="No tracked factions"
+							description="Add a faction above to start collecting activity data."
+						/>
+					</div>
+				) : (
+					<>
+						<ScrollX>
+							<Table className="min-w-160">
+								<TableHeader>
+									<TableRow>
+										<TableHead>Faction</TableHead>
+										<TableHead>Type</TableHead>
+										<TableHead>Status</TableHead>
+										<TableHead className="text-right">Actions</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{visibleFactions.map((faction) => (
+										<TableRow key={faction.factionId}>
+											<TableCell className="min-w-0 max-w-65 truncate font-medium">
+												{faction.tag ? `[${faction.tag}] ` : ""}
+												{faction.name}
+											</TableCell>
+											<TableCell>
+												<Button
+													type="button"
+													variant="outline"
+													size="xs"
+													disabled={busy}
+													onClick={() =>
+														updateFaction(faction, {
+															type:
+																faction.type === "combat" ? "revive" : "combat",
+														})
+													}
+												>
+													{faction.type === "combat" ? "Combat" : "Revive"}
+												</Button>
+											</TableCell>
+											<TableCell>
+												<StatusBadge
+													tone={faction.enabled ? "success" : "neutral"}
+												>
+													{faction.enabled ? "Enabled" : "Disabled"}
+												</StatusBadge>
+											</TableCell>
+											<TableCell className="text-right">
+												<Button
+													type="button"
+													variant="ghost"
+													size="xs"
+													disabled={busy}
+													onClick={() =>
+														updateFaction(faction, {
+															enabled: !faction.enabled,
+														})
+													}
+												>
+													{faction.enabled ? "Disable" : "Enable"}
+												</Button>
+											</TableCell>
+										</TableRow>
+									))}
+								</TableBody>
+							</Table>
+						</ScrollX>
+						<Pagination
+							page={currentPage}
+							pageCount={pageCount}
+							onPageChange={setPage}
+							label={`Showing ${(currentPage - 1) * PAGE_SIZE + 1}–${Math.min(currentPage * PAGE_SIZE, factions.length)} of ${factions.length}`}
+						/>
+					</>
+				)}
 			</SectionCard>
 
-			<SectionCard
-				title="Collector & rankings"
-				description="Force a collection pass or rebuild the ranking snapshots."
-			>
-				<div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-					<div className="flex w-full flex-col gap-1.5 sm:max-w-48">
-						<Label>Collection kind</Label>
-						<Select
-							value={collectKind}
-							onValueChange={(value) =>
-								setCollectKind(value === "backfill" ? "backfill" : "nightly")
-							}
+			{isOwner ? (
+				<SectionCard
+					title="Collector & rankings"
+					description="Force a collection pass or rebuild the ranking snapshots."
+				>
+					<div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+						<div className="flex w-full flex-col gap-1.5 sm:max-w-48">
+							<Label>Collection kind</Label>
+							<Select
+								value={collectKind}
+								onValueChange={(value) =>
+									setCollectKind(value === "backfill" ? "backfill" : "nightly")
+								}
+							>
+								<SelectTrigger className="w-full">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="nightly">Nightly</SelectItem>
+									<SelectItem value="backfill">Backfill</SelectItem>
+								</SelectContent>
+							</Select>
+						</div>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={busy}
+							onClick={() => setPendingCollect(true)}
 						>
-							<SelectTrigger className="w-full">
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectItem value="nightly">Nightly</SelectItem>
-								<SelectItem value="backfill">Backfill</SelectItem>
-							</SelectContent>
-						</Select>
+							Run collection
+						</Button>
+						<Button type="button" disabled={busy} onClick={recompute}>
+							Recompute rankings
+						</Button>
 					</div>
-					<Button
-						type="button"
-						variant="outline"
-						disabled={busy}
-						onClick={() => setPendingCollect(true)}
-					>
-						Run collection
-					</Button>
-					<Button type="button" disabled={busy} onClick={recompute}>
-						Recompute rankings
-					</Button>
-				</div>
-			</SectionCard>
+				</SectionCard>
+			) : null}
 
 			<SectionCard
 				title="Chart channels"
-				description="Discord channel IDs that receive the faction and player charts."
+				description="Discord channels that receive the faction and player charts."
 			>
 				<div className="flex flex-col gap-4">
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 						<div className="flex w-full flex-col gap-1.5">
-							<Label htmlFor="faction-channel">Faction chart channel ID</Label>
-							<Input
-								id="faction-channel"
-								className="font-mono"
-								value={factionChannelId}
-								onChange={(event) => setFactionChannelId(event.target.value)}
-							/>
+							<Label htmlFor="faction-channel">Faction chart channel</Label>
+							<Select
+								value={factionChannelId || "none"}
+								onValueChange={(value) =>
+									setFactionChannelId(value === "none" ? "" : value)
+								}
+							>
+								<SelectTrigger id="faction-channel" className="w-full">
+									<SelectValue placeholder="No channel" />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="none">No channel</SelectItem>
+									{channelOptions.map((channel) => (
+										<SelectItem key={channel.id} value={channel.id}>
+											#{channel.name}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
 						</div>
 						<div className="flex w-full flex-col gap-1.5">
-							<Label htmlFor="player-channel">Player chart channel ID</Label>
-							<Input
-								id="player-channel"
-								className="font-mono"
-								value={playerChannelId}
-								onChange={(event) => setPlayerChannelId(event.target.value)}
-							/>
+							<Label htmlFor="player-channel">Player chart channel</Label>
+							<Select
+								value={playerChannelId || "none"}
+								onValueChange={(value) =>
+									setPlayerChannelId(value === "none" ? "" : value)
+								}
+							>
+								<SelectTrigger id="player-channel" className="w-full">
+									<SelectValue placeholder="No channel" />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="none">No channel</SelectItem>
+									{channelOptions.map((channel) => (
+										<SelectItem key={channel.id} value={channel.id}>
+											#{channel.name}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
 						</div>
 					</div>
 					<Button type="button" disabled={busy} onClick={saveChannels}>

@@ -41,11 +41,12 @@ export type FactionType = "combat" | "revive";
 
 /** Metrics from the original activity sheet; secondary signals are opt-in. */
 export const DEFAULT_METRICS: Record<FactionType, string[]> = {
-	combat: ["xanax", "activity", "hits", "battle"],
+	combat: ["xanax", "activity", "battle"],
 	revive: ["xanax", "activity", "revives", "battle"],
 };
 
 export const SECONDARY_METRICS = [
+	"hits",
 	"winRate",
 	"damagePerHit",
 	"critRate",

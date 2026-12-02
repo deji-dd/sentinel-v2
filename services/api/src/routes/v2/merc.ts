@@ -174,20 +174,23 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 				tornUrl.searchParams.set("comment", "SentinelMerc");
 
 				const response = await fetch(tornUrl.toString(), {
-					headers: { Authorization: `ApiKey ${apiKey}` },
+					headers: {
+						Authorization: `ApiKey ${apiKey}`,
+						"X-Http-Status-Codes": "true",
+					},
 					signal: AbortSignal.timeout(10_000),
 				});
 
-				if (!response.ok) {
-					return {
-						valid: false,
-						error: `Torn API request failed with status ${response.status}`,
-					};
-				}
+				const payload: unknown = await response.json().catch(() => null);
+				const data =
+					payload !== null && typeof payload === "object"
+						? (payload as Record<string, unknown>)
+						: null;
 
-				const data = (await response.json()) as Record<string, unknown>;
-
-				if (data.error && typeof data.error === "object") {
+				// Torn v2 keeps the same error body but now also sends a real HTTP
+				// status. Parse the body first so key-health bookkeeping still sees
+				// the Torn error code instead of only the status.
+				if (data?.error && typeof data.error === "object") {
 					const err = data.error as { code?: number; error?: string };
 					if (
 						keyObj &&
@@ -199,6 +202,20 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 						valid: false,
 						error:
 							err.error ?? "Failed to fetch faction information from Torn.",
+					};
+				}
+
+				if (!response.ok) {
+					return {
+						valid: false,
+						error: `Torn API request failed with status ${response.status}`,
+					};
+				}
+
+				if (!data) {
+					return {
+						valid: false,
+						error: "Torn API returned an invalid response.",
 					};
 				}
 
@@ -330,7 +347,10 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 					memUrl.searchParams.set("key", apiKey);
 					memUrl.searchParams.set("comment", "SentinelMerc");
 					const memRes = await fetch(memUrl.toString(), {
-						headers: { Authorization: `ApiKey ${apiKey}` },
+						headers: {
+							Authorization: `ApiKey ${apiKey}`,
+							"X-Http-Status-Codes": "true",
+						},
 						signal: AbortSignal.timeout(10_000),
 					});
 					if (memRes.ok) {
@@ -435,9 +455,26 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 				memUrl.searchParams.set("key", apiKey);
 				memUrl.searchParams.set("comment", "SentinelMerc");
 				const memRes = await fetch(memUrl.toString(), {
-					headers: { Authorization: `ApiKey ${apiKey}` },
+					headers: {
+						Authorization: `ApiKey ${apiKey}`,
+						"X-Http-Status-Codes": "true",
+					},
 					signal: AbortSignal.timeout(10_000),
 				});
+
+				const memPayload: unknown = await memRes.json().catch(() => null);
+				const memData =
+					memPayload !== null && typeof memPayload === "object"
+						? (memPayload as Record<string, unknown>)
+						: null;
+
+				if (memData?.error && typeof memData.error === "object") {
+					const err = memData.error as { error?: string };
+					return {
+						members: [],
+						error: err.error ?? "Failed to fetch members from Torn.",
+					};
+				}
 
 				if (!memRes.ok) {
 					return {
@@ -446,7 +483,13 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 					};
 				}
 
-				const memData = (await memRes.json()) as Record<string, unknown>;
+				if (!memData) {
+					return {
+						members: [],
+						error: "Torn API returned an invalid response.",
+					};
+				}
+
 				let members: Array<{ id: number; name: string; level: number }> = [];
 				if (Array.isArray(memData.members)) {
 					members = memData.members.map((m: unknown) => {

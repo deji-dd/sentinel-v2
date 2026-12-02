@@ -27,6 +27,31 @@ function coverageTone(coverage: number): "success" | "warning" | "danger" {
 	return "danger";
 }
 
+function memberHref(tornId: number): string {
+	return `https://www.torn.com/profiles.php?XID=${tornId}`;
+}
+
+function factionHref(factionId: number): string {
+	return `https://www.torn.com/factions.php?step=profile&ID=${factionId}`;
+}
+
+function profileLink(
+	href: string,
+	label: string,
+	className = "underline-offset-4 hover:underline",
+) {
+	return (
+		<a
+			href={href}
+			target="_blank"
+			rel="noopener noreferrer"
+			className={className}
+		>
+			{label}
+		</a>
+	);
+}
+
 export function RankingTable({
 	rows,
 	metricKeys,
@@ -49,7 +74,7 @@ export function RankingTable({
 				<TableHeader>
 					<TableRow>
 						<TableHead className="w-14">#</TableHead>
-						<TableHead>Entity</TableHead>
+						<TableHead>Name</TableHead>
 						{showFaction ? <TableHead>Faction</TableHead> : null}
 						<TableHead className="text-right">Score</TableHead>
 						{metricKeys.map((key) => (
@@ -57,8 +82,12 @@ export function RankingTable({
 								{metricLabels[key] ?? key}
 							</TableHead>
 						))}
-						<TableHead className="text-right">Coverage</TableHead>
-						<TableHead className="text-right">Samples</TableHead>
+						<TableHead
+							className="text-right"
+							title="Share of the selected scoring metrics that had data for this entity."
+						>
+							Coverage
+						</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -68,13 +97,19 @@ export function RankingTable({
 								{row.rank || index + 1}
 							</TableCell>
 							<TableCell className="max-w-[220px] truncate font-medium">
-								{row.name}
+								{showFaction
+									? profileLink(memberHref(row.id), `${row.name} [${row.id}]`)
+									: profileLink(factionHref(row.id), `[${row.id}] ${row.name}`)}
 							</TableCell>
 							{showFaction ? (
 								<TableCell className="max-w-[180px] truncate text-muted-foreground">
 									{row.factionId === null
 										? "--"
-										: (factionNames[row.factionId] ?? row.factionId)}
+										: profileLink(
+												factionHref(row.factionId),
+												`[${row.factionId}]${factionNames[row.factionId] ? ` ${factionNames[row.factionId]}` : ""}`,
+												"text-muted-foreground underline-offset-4 hover:text-foreground hover:underline",
+											)}
 								</TableCell>
 							) : null}
 							<TableCell className="text-right font-mono font-semibold tabular-nums text-primary">
@@ -92,9 +127,6 @@ export function RankingTable({
 								<StatusBadge tone={coverageTone(row.coverage)} size="sm">
 									{formatCoverage(row.coverage)}
 								</StatusBadge>
-							</TableCell>
-							<TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-								{formatNumber(row.sampleSize)}
 							</TableCell>
 						</TableRow>
 					))}

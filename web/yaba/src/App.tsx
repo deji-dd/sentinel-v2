@@ -53,7 +53,7 @@ function Report() {
 			>
 				{renderPage(route)}
 				<footer className="border-t border-border/60 pt-4 text-xs text-muted-foreground">
-					YABA faction activity report - Blasted Labs
+					Made with {"<3"} by Blasted.
 				</footer>
 			</PageShell>
 		</div>

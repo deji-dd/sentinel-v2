@@ -1,5 +1,6 @@
 import {
 	boolean,
+	doublePrecision,
 	index,
 	integer,
 	jsonb,
@@ -129,7 +130,10 @@ export const yabaBattleEstimates = pgTable(
 	{
 		tornId: integer("torn_id").notNull(),
 		provider: text("provider").default("ffscouter").notNull(),
-		score: integer("score"),
+		// FFScouter battle estimates run into the quadrillions (1e15), which
+		// overflows a 32-bit integer. Double precision stores them exactly up
+		// to JavaScript's safe-integer limit (~9e15) and approximately beyond.
+		score: doublePrecision("score"),
 		fairFight: integer("fair_fight"),
 		source: text("source"),
 		capturedAt: timestamp("captured_at", {

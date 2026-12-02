@@ -1,11 +1,10 @@
-import { Building2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import { FetchError } from "@/components/FetchError";
 import { PageHeader } from "@/components/PageHeader";
 import { PageLoader } from "@/components/PageLoader";
-import { ScrollX } from "@/components/ScrollX";
+import { Pagination, ScrollX } from "@/components/ScrollX";
 import { SectionCard } from "@/components/SectionCard";
 import { StatCard, StatGrid } from "@/components/StatCard";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -19,14 +18,17 @@ import {
 	TableRow,
 } from "@/components/ui/table";
 import { api } from "@/lib/api";
-import { describeError, formatDateTime, formatNumber } from "@/lib/format";
+import { describeError, formatNumber } from "@/lib/format";
 import type { FactionRow, StatusResponse } from "@/lib/types";
+
+const PAGE_SIZE = 25;
 
 export function FactionsPage() {
 	const [status, setStatus] = useState<StatusResponse | null>(null);
 	const [factions, setFactions] = useState<FactionRow[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	const [page, setPage] = useState(1);
 
 	useEffect(() => {
 		let active = true;
@@ -66,36 +68,24 @@ export function FactionsPage() {
 		};
 	}, []);
 
-	const lastRun = status && "lastRun" in status ? status.lastRun : null;
+	const pageCount = Math.max(1, Math.ceil(factions.length / PAGE_SIZE));
+	const currentPage = Math.min(page, pageCount);
+	const visibleFactions = useMemo(
+		() =>
+			factions.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+		[factions, currentPage],
+	);
+	const hasLeaderNames = factions.some((faction) =>
+		Boolean(faction.leaderName),
+	);
 
 	return (
 		<>
-			<PageHeader
-				title="Tracked factions"
-				description="Activity reports for the factions monitored by the YABA collector."
-				icon={Building2}
-				badge={
-					<StatusBadge
-						tone={lastRun?.status === "success" ? "success" : "neutral"}
-					>
-						{lastRun ? lastRun.status : "No collection yet"}
-					</StatusBadge>
-				}
-			/>
+			<PageHeader title="Tracked factions" />
 
 			{error ? <FetchError message={error} /> : null}
 
 			<StatGrid>
-				<StatCard
-					label="Last collection"
-					value={formatDateTime(lastRun?.startedAt)}
-					hint={lastRun?.kind ?? "--"}
-				/>
-				<StatCard
-					label="Keys used"
-					value={formatNumber(lastRun?.keyCount)}
-					tone="info"
-				/>
 				<StatCard
 					label="Factions"
 					value={formatNumber(
@@ -129,56 +119,72 @@ export function FactionsPage() {
 						/>
 					</div>
 				) : (
-					<ScrollX>
-						<Table className="min-w-[680px]">
-							<TableHeader>
-								<TableRow>
-									<TableHead>Faction</TableHead>
-									<TableHead>Tag</TableHead>
-									<TableHead>Type</TableHead>
-									<TableHead className="text-right">Members</TableHead>
-									<TableHead>Leader ID</TableHead>
-									<TableHead>Source</TableHead>
-									<TableHead className="text-right">Report</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{factions.map((faction) => (
-									<TableRow key={faction.factionId}>
-										<TableCell className="min-w-0 max-w-[240px] truncate font-medium">
-											{faction.name}
-										</TableCell>
-										<TableCell className="font-mono text-muted-foreground">
-											{faction.tag ?? "--"}
-										</TableCell>
-										<TableCell>
-											<StatusBadge
-												tone={faction.type === "combat" ? "primary" : "info"}
-											>
-												{faction.type}
-											</StatusBadge>
-										</TableCell>
-										<TableCell className="text-right font-mono tabular-nums">
-											{formatNumber(faction.membersCount)}
-										</TableCell>
-										<TableCell className="font-mono text-muted-foreground">
-											{faction.leaderId === null ? "--" : faction.leaderId}
-										</TableCell>
-										<TableCell className="text-xs text-muted-foreground">
-											{faction.source}
-										</TableCell>
-										<TableCell className="text-right">
-											<Button asChild variant="ghost" size="xs">
-												<a href={`#/members?factionId=${faction.factionId}`}>
-													Members
-												</a>
-											</Button>
-										</TableCell>
+					<>
+						<ScrollX>
+							<Table className="min-w-170">
+								<TableHeader>
+									<TableRow>
+										<TableHead>Faction</TableHead>
+										<TableHead>Type</TableHead>
+										<TableHead className="text-right">Members</TableHead>
+										{hasLeaderNames ? <TableHead>Leader</TableHead> : null}
+										<TableHead className="text-right">Report</TableHead>
 									</TableRow>
-								))}
-							</TableBody>
-						</Table>
-					</ScrollX>
+								</TableHeader>
+								<TableBody>
+									{visibleFactions.map((faction) => (
+										<TableRow key={faction.factionId}>
+											<TableCell className="min-w-0 max-w-60 truncate font-medium">
+												{faction.tag ? `[${faction.tag}] ` : ""}
+												{faction.name}
+											</TableCell>
+											<TableCell>
+												<StatusBadge
+													tone={faction.type === "combat" ? "primary" : "info"}
+												>
+													{faction.type.charAt(0).toUpperCase() +
+														faction.type.slice(1)}
+												</StatusBadge>
+											</TableCell>
+											<TableCell className="text-right font-mono tabular-nums">
+												{formatNumber(faction.membersCount)}
+											</TableCell>
+											{hasLeaderNames ? (
+												<TableCell>
+													{faction.leaderId === null ||
+													faction.leaderName === null ? (
+														"--"
+													) : (
+														<a
+															href={`https://www.torn.com/profiles.php?XID=${faction.leaderId}`}
+															target="_blank"
+															rel="noopener noreferrer"
+															className="font-medium text-primary underline-offset-4 hover:underline"
+														>
+															{faction.leaderName} [{faction.leaderId}]
+														</a>
+													)}
+												</TableCell>
+											) : null}
+											<TableCell className="text-right">
+												<Button asChild variant="ghost" size="xs">
+													<a href={`#/members?factionId=${faction.factionId}`}>
+														Members
+													</a>
+												</Button>
+											</TableCell>
+										</TableRow>
+									))}
+								</TableBody>
+							</Table>
+						</ScrollX>
+						<Pagination
+							page={currentPage}
+							pageCount={pageCount}
+							onPageChange={setPage}
+							label={`Showing ${(currentPage - 1) * PAGE_SIZE + 1}–${Math.min(currentPage * PAGE_SIZE, factions.length)} of ${factions.length}`}
+						/>
+					</>
 				)}
 			</SectionCard>
 		</>

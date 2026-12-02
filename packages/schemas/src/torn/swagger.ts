@@ -4363,7 +4363,7 @@ export interface paths {
 		};
 		/**
 		 * Get Halloween basket upgrades
-		 * @description Requires minimal access key. <br>Returns the list of available Halloween basket upgrades with their benefits, treats cost and unlock requirement.
+		 * @description Requires public access key. <br>Returns the list of available Halloween basket upgrades with their benefits, treats cost and unlock requirement.
 		 */
 		get: operations["getTornHalloween"];
 		put?: never;
@@ -4766,6 +4766,26 @@ export interface paths {
 		 * @description Requires public access key. <br>
 		 */
 		get: operations["getTornProperties"];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
+	"/torn/rankedwartemplates": {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/**
+		 * Get all ranked war modes and rules
+		 * @description Requires public access key. <br>Lists every mode and special rule a ranked war can have. The names match the 'mode' and 'rules' values of the 'template' object returned by the faction ranked war selections.
+		 */
+		get: operations["getTornRankedWarTemplates"];
 		put?: never;
 		post?: never;
 		delete?: never;
@@ -9710,7 +9730,7 @@ export interface components {
 		/** @enum {string} */
 		FactionRankedWarsCategoryEnum: "all" | "ongoing";
 		/** @enum {string} */
-		FactionTerritoryWarsCategoryEnum: "finsihed" | "ongoing";
+		FactionTerritoryWarsCategoryEnum: "finished" | "ongoing";
 		/**
 		 * @default ongoing
 		 * @enum {string}
@@ -11636,8 +11656,6 @@ export interface components {
 		};
 		UserPropertyDetailsExtendedWithRent: components["schemas"]["UserPropertyBasicDetails"] & {
 			used_by: components["schemas"]["BasicUser"][];
-			/** @enum {string} */
-			status: "none" | "in_use";
 			rented_by?: components["schemas"]["BasicUser"];
 		};
 		UserPropertyDetails: components["schemas"]["UserPropertyBasicDetails"] & {
@@ -11748,7 +11766,7 @@ export interface components {
 				earnings: number;
 			};
 			/** Format: int32 */
-			dvds_copied?: number;
+			dvds_copied: number;
 		};
 		UserCrimeDetailsGraffiti: {
 			/** Format: int32 */
@@ -14612,9 +14630,11 @@ export interface components {
 					| "chains"
 					| "contributors"
 					| "crime"
+					| "crimeexp"
 					| "crimes"
 					| "dirtybombs"
 					| "headlines"
+					| "hof"
 					| "inventory"
 					| "members"
 					| "news"
@@ -14642,8 +14662,6 @@ export interface components {
 					| "wars"
 					| "lookup"
 					| "timestamp"
-					| "crimeexp"
-					| "hof"
 			  )
 			| string;
 		FactionLookupResponse: {
@@ -16120,6 +16138,18 @@ export interface components {
 			points: number;
 			items: components["schemas"]["ItemId"][];
 		};
+		TornRankedWarTemplateEntry: {
+			name: string;
+			/** @description 'description' is null when the mode or rule has no description. */
+			description: string | null;
+		};
+		TornRankedWarTemplates: {
+			modes: components["schemas"]["TornRankedWarTemplateEntry"][];
+			rules: components["schemas"]["TornRankedWarTemplateEntry"][];
+		};
+		TornRankedWarTemplatesResponse: {
+			rankedwartemplates: components["schemas"]["TornRankedWarTemplates"];
+		};
 		TornMuseumResponse: {
 			museum: components["schemas"]["TornMuseumSet"][];
 		};
@@ -16729,6 +16759,7 @@ export interface components {
 					| "organizedcrimes"
 					| "pokertables"
 					| "properties"
+					| "rankedwartemplates"
 					| "rockpaperscissors"
 					| "searchforcash"
 					| "shoplifting"
@@ -16777,8 +16808,139 @@ export interface components {
 		TornHeadlinesResponse: {
 			headlines: components["schemas"]["TornHeadline"][];
 		};
+		ApiError400:
+			| components["schemas"]["ErrorWrongFields"]
+			| components["schemas"]["ErrorIncorrectCategory"]
+			| components["schemas"]["ErrorOnlyAvailableInApiV1"]
+			| components["schemas"]["ErrorOnlyAvailableInApiV2"]
+			| components["schemas"]["ErrorInvalidStatRequested"]
+			| components["schemas"]["ErrorOnlyCategoryOrStatsAllowed"]
+			| components["schemas"]["ErrorIncorrectLogId"]
+			| components["schemas"]["ErrorCategorySelectionUnavailableForInteractionLogs"];
+		ApiError401:
+			| components["schemas"]["ErrorKeyEmpty"]
+			| components["schemas"]["ErrorIncorrectKey"];
+		ApiError403:
+			| components["schemas"]["ErrorIncorrectIdEntityRelation"]
+			| components["schemas"]["ErrorIpBlocked"]
+			| components["schemas"]["ErrorKeyOwnerInFederalJail"]
+			| components["schemas"]["ErrorKeyTemporaryDisabled"]
+			| components["schemas"]["ErrorLogUnavailable"]
+			| components["schemas"]["ErrorAccessLevelTooLow"]
+			| components["schemas"]["ErrorApiKeyPaused"];
+		ApiError404:
+			| components["schemas"]["ErrorWrongType"]
+			| components["schemas"]["ErrorIncorrectId"]
+			| components["schemas"]["ErrorFileDoesNotExist"]
+			| components["schemas"]["ErrorCityStatsCronFailed"]
+			| components["schemas"]["ErrorNoCompetitionAvailable"];
+		ApiError409:
+			| components["schemas"]["ErrorMustMigrateToCrimesV2"]
+			| components["schemas"]["ErrorRaceNotFinished"]
+			| components["schemas"]["ErrorMustMigrateToOrganizedCrimesV2"]
+			| components["schemas"]["ErrorEndpointClosedUntilAttackingPeriod"];
+		ApiError429:
+			| components["schemas"]["ErrorTooManyRequests"]
+			| components["schemas"]["ErrorKeyChangeCooldown"]
+			| components["schemas"]["ErrorDailyReadLimitReached"];
+		ApiError500:
+			| components["schemas"]["ErrorUnknown"]
+			| components["schemas"]["ErrorKeyReadError"]
+			| components["schemas"]["ErrorBackendError"];
+		ApiError503:
+			| components["schemas"]["ErrorApiDisabled"]
+			| components["schemas"]["ErrorClosedTemporarily"];
 	};
-	responses: never;
+	responses: {
+		/** @description Bad request. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error400: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError400"];
+				};
+			};
+		};
+		/** @description Missing or incorrect API key. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error401: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError401"];
+				};
+			};
+		};
+		/** @description Access denied. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error403: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError403"];
+				};
+			};
+		};
+		/** @description Not found. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error404: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError404"];
+				};
+			};
+		};
+		/** @description Not available in the current state. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error409: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError409"];
+				};
+			};
+		};
+		/** @description Too many requests. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error429: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError429"];
+				};
+			};
+		};
+		/** @description Server error. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error500: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError500"];
+				};
+			};
+		};
+		/** @description Temporarily unavailable. Returned with this status only when the request includes the 'X-Http-Status-Codes: true' header. Without the header the same body is returned with status 200. */
+		Error503: {
+			headers: {
+				[name: string]: unknown;
+			};
+			content: {
+				"application/json": {
+					error: components["schemas"]["ApiError503"];
+				};
+			};
+		};
+	};
 	parameters: {
 		/**
 		 * @description A filtering query parameter allowing a comma-separated list of filters. <br>
@@ -16861,7 +17023,7 @@ export interface components {
 		ApiFiltersIncomingOutgoing: components["schemas"]["ApiFiltersAttacksRevivesEnum"][];
 		/** @description It's possible to use this query parameter to only get incoming or outgoing attacks / revives. If not specified, this selection will return both incoming and outgoing attacks / revives. */
 		ApiFiltersUser: "incoming" | "outgoing" | "ownedByUser" | "ownedBySpouse";
-		/** @description It's possible to use this query parameter to filter properties by the key owner or their spouse. */
+		/** @description It's possible to use this query parameter to filter properties to those owned by the requested user or by their spouse. */
 		ApiFiltersUserProperties: "ownedByUser" | "ownedBySpouse";
 		/**
 		 * @description A filtering query parameter allowing a comma-separated list of filters. <br>
@@ -16952,6 +17114,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserAmmoResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyAttacks: {
@@ -16991,6 +17161,14 @@ export interface operations {
 					"application/json": components["schemas"]["AttacksResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyAttacksSimplified: {
@@ -17030,6 +17208,14 @@ export interface operations {
 					"application/json": components["schemas"]["AttacksFullResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyAuctionHouseListings: {
@@ -17066,6 +17252,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserAuctionHouseResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyBars: {
@@ -17093,6 +17287,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserBarsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyBazaar: {
@@ -17126,6 +17328,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserBazaarResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyBasicInformation: {
@@ -17155,6 +17365,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserBasicResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserBasicInformation: {
@@ -17187,6 +17405,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserBasicResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyBattlestats: {
@@ -17214,6 +17440,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserBattleStatsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyBounties: {
@@ -17241,6 +17475,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserBountiesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserBounties: {
@@ -17271,6 +17513,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserBountiesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCalendarTime: {
@@ -17298,6 +17548,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCalendarResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCasinoStreak: {
@@ -17325,6 +17583,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCasinoResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCompetitionInfo: {
@@ -17352,6 +17618,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCompetitionResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserCompetitionInfo: {
@@ -17382,6 +17656,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCompetitionResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCooldowns: {
@@ -17409,6 +17691,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCooldownsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCrimes: {
@@ -17439,6 +17729,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCrimesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCriminalRecord: {
@@ -17466,6 +17764,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCriminalRecordResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserCriminalRecord: {
@@ -17496,6 +17802,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserCriminalRecordResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyDiscord: {
@@ -17523,6 +17837,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserDiscordResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserDiscord: {
@@ -17553,6 +17875,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserDiscordResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyDisplayCase: {
@@ -17586,6 +17916,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserDisplayResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserDisplayCase: {
@@ -17606,8 +17944,8 @@ export interface operations {
 			};
 			header?: never;
 			path: {
-				/** @description User id */
-				id: components["schemas"]["UserId"];
+				/** @description User id or user discord id */
+				id: components["schemas"]["UserDiscordPathId"];
 			};
 			cookie?: never;
 		};
@@ -17622,6 +17960,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserDisplayResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyEducation: {
@@ -17649,6 +17995,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserEducationResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyEnlistedCars: {
@@ -17676,6 +18030,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserEnlistedCarsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyEquipment: {
@@ -17703,6 +18065,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserEquipmentResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyEvents: {
@@ -17737,6 +18107,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserEventsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFaction: {
@@ -17764,6 +18142,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserFactionResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserFaction: {
@@ -17794,6 +18180,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserFactionResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyForumFeed: {
@@ -17821,6 +18215,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserForumFeedResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyForumFriendsUpdates: {
@@ -17848,6 +18250,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserForumFriendsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyForumPosts: {
@@ -17884,6 +18294,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserForumPostsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserForumPosts: {
@@ -17923,6 +18341,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserForumPostsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyForumSubscribedThreads: {
@@ -17950,6 +18376,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserForumSubscribedThreadsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyForumThreads: {
@@ -17984,6 +18418,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserForumThreadsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserForumThreads: {
@@ -18021,6 +18463,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserForumThreadsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyGym: {
@@ -18030,8 +18480,8 @@ export interface operations {
 				timestamp?: components["parameters"]["ApiTimestamp"];
 				/** @description Comment for your tool/service/bot/website to be visible in the logs. */
 				comment?: components["parameters"]["ApiComment"];
-				/** @description API key (Public).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
-				key?: components["parameters"]["ApiKeyPublic"];
+				/** @description API key (Minimal).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
+				key?: components["parameters"]["ApiKeyMinimal"];
 			};
 			header?: never;
 			path?: never;
@@ -18048,6 +18498,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserGymResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyHalloween: {
@@ -18075,6 +18533,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserHalloweenResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyHoF: {
@@ -18102,6 +18568,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserHofResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserHoF: {
@@ -18132,6 +18606,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserHofResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyHonors: {
@@ -18163,6 +18645,14 @@ export interface operations {
 						| components["schemas"]["UserHonorsDetailedResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyIcons: {
@@ -18190,6 +18680,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserIconsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserIcons: {
@@ -18220,13 +18718,21 @@ export interface operations {
 					"application/json": components["schemas"]["UserIconsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyInventory: {
 		parameters: {
-			query?: {
+			query: {
 				/** @description Items category */
-				cat?: components["schemas"]["TornInventoryItemType"];
+				cat: components["schemas"]["TornInventoryItemType"];
 				offset?: components["parameters"]["ApiOffset"];
 				limit?: components["parameters"]["ApiLimit250Default20"];
 				/** @description Timestamp to bypass cache */
@@ -18251,6 +18757,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserInventoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyItemMarketListings: {
@@ -18279,6 +18793,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserItemMarketResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyItemModsInformation: {
@@ -18288,8 +18810,8 @@ export interface operations {
 				timestamp?: components["parameters"]["ApiTimestamp"];
 				/** @description Comment for your tool/service/bot/website to be visible in the logs. */
 				comment?: components["parameters"]["ApiComment"];
-				/** @description API key (Public).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
-				key?: components["parameters"]["ApiKeyPublic"];
+				/** @description API key (Minimal).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
+				key?: components["parameters"]["ApiKeyMinimal"];
 			};
 			header?: never;
 			path?: never;
@@ -18306,6 +18828,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserItemModsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyJob: {
@@ -18333,6 +18863,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserJobResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserJob: {
@@ -18363,6 +18901,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserJobResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyJobPoints: {
@@ -18390,6 +18936,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserJobPointsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyJobRanks: {
@@ -18417,6 +18971,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserJobRanksResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyContactsList: {
@@ -18452,6 +19014,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserListResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyLogs: {
@@ -18492,6 +19062,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserLogsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyMedals: {
@@ -18523,6 +19101,14 @@ export interface operations {
 						| components["schemas"]["UserMedalsDetailedResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserMedals: {
@@ -18553,6 +19139,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserMedalsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyMerits: {
@@ -18580,6 +19174,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserMeritsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyMessages: {
@@ -18614,6 +19216,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserMessagesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyMissions: {
@@ -18641,6 +19251,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserMissionsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyMoney: {
@@ -18668,6 +19286,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserMoneyResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyNewEvents: {
@@ -18697,6 +19323,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserNewEventsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyNetworth: {
@@ -18724,6 +19358,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserNetworthResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyNewMessages: {
@@ -18751,6 +19393,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserNewMessagesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyNotifications: {
@@ -18778,6 +19428,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserNotificationsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyOrganizedCrime: {
@@ -18805,6 +19463,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserOrganizedCrimeResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyAvailableOrganizedCrimes: {
@@ -18832,6 +19498,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserOrganizedCrimesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyPerks: {
@@ -18841,8 +19515,8 @@ export interface operations {
 				timestamp?: components["parameters"]["ApiTimestamp"];
 				/** @description Comment for your tool/service/bot/website to be visible in the logs. */
 				comment?: components["parameters"]["ApiComment"];
-				/** @description API key (Public).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
-				key?: components["parameters"]["ApiKeyPublic"];
+				/** @description API key (Minimal).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
+				key?: components["parameters"]["ApiKeyMinimal"];
 			};
 			header?: never;
 			path?: never;
@@ -18859,6 +19533,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserPerksResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyPersonalStats: {
@@ -18890,6 +19572,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserPersonalStatsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserPersonalStats: {
@@ -18923,6 +19613,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserPersonalStatsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyProfile: {
@@ -18952,6 +19650,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserProfileResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserProfile: {
@@ -18984,12 +19690,20 @@ export interface operations {
 					"application/json": components["schemas"]["UserProfileResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyProperties: {
 		parameters: {
 			query?: {
-				/** @description It's possible to use this query parameter to filter properties by the key owner or their spouse. */
+				/** @description It's possible to use this query parameter to filter properties to those owned by the requested user or by their spouse. */
 				filters?: components["parameters"]["ApiFiltersUserProperties"];
 				offset?: components["parameters"]["ApiOffset"];
 				limit?: components["parameters"]["ApiLimit100Default20"];
@@ -19015,12 +19729,20 @@ export interface operations {
 					"application/json": components["schemas"]["UserPropertiesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserProperties: {
 		parameters: {
 			query?: {
-				/** @description It's possible to use this query parameter to filter properties by the key owner or their spouse. */
+				/** @description It's possible to use this query parameter to filter properties to those owned by the requested user or by their spouse. */
 				filters?: components["parameters"]["ApiFiltersUserProperties"];
 				offset?: components["parameters"]["ApiOffset"];
 				limit?: components["parameters"]["ApiLimit100Default20"];
@@ -19049,6 +19771,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserPropertiesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyProperty: {
@@ -19076,6 +19806,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserPropertyResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserProperty: {
@@ -19106,6 +19844,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserPropertyResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyRaces: {
@@ -19142,6 +19888,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserRacesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyRacingRecords: {
@@ -19169,6 +19923,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserRacingRecordsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyRefills: {
@@ -19196,6 +19958,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserRefillsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyReports: {
@@ -19231,6 +20001,14 @@ export interface operations {
 					"application/json": components["schemas"]["ReportsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyRevives: {
@@ -19272,6 +20050,14 @@ export interface operations {
 					"application/json": components["schemas"]["RevivesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyRevivesSimplified: {
@@ -19313,6 +20099,14 @@ export interface operations {
 					"application/json": components["schemas"]["RevivesFullResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMySkills: {
@@ -19340,6 +20134,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserSkillsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUsersSearch: {
@@ -19392,6 +20194,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserSearchResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUsersSnapshot: {
@@ -19419,6 +20229,14 @@ export interface operations {
 					"text/csv": string;
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyStocks: {
@@ -19446,6 +20264,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserStocksResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyTrades: {
@@ -19482,6 +20308,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserTradesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyDetailedTrade: {
@@ -19512,6 +20346,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserTradeResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyTravelInformation: {
@@ -19539,6 +20381,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserTravelResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyTravelInventory: {
@@ -19566,6 +20416,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserTravelInventoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyVirusCodingInformation: {
@@ -19593,6 +20451,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserVirusResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyWeaponExp: {
@@ -19620,6 +20486,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserWeaponExpResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyWorkstats: {
@@ -19647,6 +20521,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserWorkStatsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserLookup: {
@@ -19674,6 +20556,14 @@ export interface operations {
 					"application/json": components["schemas"]["UserLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserTimestamp: {
@@ -19701,6 +20591,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getUserGeneric: {
@@ -19833,6 +20731,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionApplications: {
@@ -19860,6 +20766,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionApplicationsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionAttacks: {
@@ -19899,6 +20813,14 @@ export interface operations {
 					"application/json": components["schemas"]["AttacksResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionAttacksSimplified: {
@@ -19938,6 +20860,14 @@ export interface operations {
 					"application/json": components["schemas"]["AttacksFullResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionBalance: {
@@ -19967,6 +20897,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionBalanceResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionBasicInformation: {
@@ -19994,6 +20932,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionBasicResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionBasicInformation: {
@@ -20024,6 +20970,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionBasicResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionChain: {
@@ -20051,6 +21005,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionOngoingChainResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionChain: {
@@ -20081,6 +21043,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionOngoingChainResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionCompletedChains: {
@@ -20115,6 +21085,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionChainsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionCompletedChains: {
@@ -20152,6 +21130,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionChainsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionLatestChainReport: {
@@ -20179,6 +21165,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionChainReportResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getChainReport: {
@@ -20209,6 +21203,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionChainReportResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionContributors: {
@@ -20240,6 +21242,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionContributorsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionCrimeExp: {
@@ -20267,6 +21277,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionCrimeExpResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionOrganizedCrimes: {
@@ -20314,6 +21332,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionCrimesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionOrganizedCrime: {
@@ -20344,6 +21370,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionCrimeResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getWarfareDirtyBombs: {
@@ -20371,6 +21405,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarfareDirtyBombsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionHeadlines: {
@@ -20400,6 +21442,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionHeadlinesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionHoF: {
@@ -20427,6 +21477,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionHofResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionHoF: {
@@ -20457,6 +21515,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionHofResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionInventory: {
@@ -20488,6 +21554,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionInventoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionMembers: {
@@ -20517,6 +21591,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionMembersResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionMembers: {
@@ -20549,6 +21631,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionMembersResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionNews: {
@@ -20587,6 +21677,14 @@ export interface operations {
 					"application/json": components["schemas"]["NewsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionOrganizedCrimeHistory: {
@@ -20619,6 +21717,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionOcHistoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionPositions: {
@@ -20646,6 +21752,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionPositionsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionRackets: {
@@ -20673,6 +21787,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionRacketsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRaidReport: {
@@ -20703,6 +21825,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionRaidWarReportResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionRaidsHistory: {
@@ -20737,6 +21867,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionRaidsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionRaidsHistory: {
@@ -20774,6 +21912,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionRaidsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionRankedWarsHistory: {
@@ -20809,6 +21955,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionRankedWarResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionRankedWarsHistory: {
@@ -20841,6 +21995,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionRankedWarResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRankedWarReport: {
@@ -20871,6 +22033,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionRankedWarReportResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionReports: {
@@ -20906,6 +22076,14 @@ export interface operations {
 					"application/json": components["schemas"]["ReportsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionRevives: {
@@ -20947,6 +22125,14 @@ export interface operations {
 					"application/json": components["schemas"]["RevivesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionRevivesSimplified: {
@@ -20988,6 +22174,14 @@ export interface operations {
 					"application/json": components["schemas"]["RevivesFullResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionSearch: {
@@ -21033,6 +22227,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionSearchResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionsSnapshot: {
@@ -21060,6 +22262,14 @@ export interface operations {
 					"text/csv": string;
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionStats: {
@@ -21087,6 +22297,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionStatsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionTerritory: {
@@ -21114,6 +22332,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionTerritoriesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionTerritory: {
@@ -21144,6 +22370,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionTerritoriesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTerritoryOwnership: {
@@ -21173,6 +22407,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionTerritoriesOwnershipResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionTerritoryWarsHistory: {
@@ -21207,6 +22449,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionTerritoryWarsHistoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionTerritoryWarsHistory: {
@@ -21244,6 +22494,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionTerritoryWarsHistoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTerritoryWarReport: {
@@ -21274,6 +22532,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionTerritoryWarReportResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionUpgrades: {
@@ -21301,6 +22567,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionUpgradesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getWarfareChains: {
@@ -21336,6 +22610,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarfareChainsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getWarfareRaids: {
@@ -21370,6 +22652,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarfareRaidsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getWarfareRankedWars: {
@@ -21404,6 +22694,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarfareRankedResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getWarfareTerritoryWars: {
@@ -21438,6 +22736,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarfareTerritoryWarsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getWarfare: {
@@ -21473,6 +22779,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarfareResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyFactionWars: {
@@ -21500,6 +22814,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionWars: {
@@ -21530,6 +22852,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionWarsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionLookup: {
@@ -21557,6 +22887,14 @@ export interface operations {
 					"application/json": components["schemas"]["FactionLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionTimestamp: {
@@ -21584,6 +22922,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getFactionGeneric: {
@@ -21702,6 +23048,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCompanyApplications: {
@@ -21729,6 +23083,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompanyApplicationsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCompanyEmployees: {
@@ -21758,6 +23120,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompanyEmployeesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompanyEmployees: {
@@ -21790,6 +23160,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompanyEmployeesResponseBasic"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCompanyNews: {
@@ -21828,6 +23206,14 @@ export interface operations {
 					"application/json": components["schemas"]["NewsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompaniesList: {
@@ -21862,6 +23248,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompaniesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCompanyProfile: {
@@ -21891,6 +23285,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompanyProfileResponseMixed"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompanyProfile: {
@@ -21923,6 +23325,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompanyProfileResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompaniesSearch: {
@@ -21968,6 +23378,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompaniesSearchResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompaniesSnapshot: {
@@ -21995,6 +23413,14 @@ export interface operations {
 					"text/csv": string;
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMyCompanyStock: {
@@ -22022,6 +23448,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompanyStockResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompanyLookup: {
@@ -22049,6 +23483,14 @@ export interface operations {
 					"application/json": components["schemas"]["CompanyLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompanyTimestamp: {
@@ -22076,6 +23518,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getCompanyGeneric: {
@@ -22124,6 +23574,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumCategories: {
@@ -22151,6 +23609,14 @@ export interface operations {
 					"application/json": components["schemas"]["ForumCategoriesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumThreadPosts: {
@@ -22190,6 +23656,14 @@ export interface operations {
 					"application/json": components["schemas"]["ForumPostsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumThread: {
@@ -22220,6 +23694,14 @@ export interface operations {
 					"application/json": components["schemas"]["ForumThreadResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumAllThreads: {
@@ -22254,6 +23736,14 @@ export interface operations {
 					"application/json": components["schemas"]["ForumThreadsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumThreads: {
@@ -22291,6 +23781,14 @@ export interface operations {
 					"application/json": components["schemas"]["ForumThreadsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumLookup: {
@@ -22318,6 +23816,14 @@ export interface operations {
 					"application/json": components["schemas"]["ForumLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumTimestamp: {
@@ -22345,6 +23851,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getForumGeneric: {
@@ -22394,6 +23908,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getKeyLog: {
@@ -22423,6 +23945,14 @@ export interface operations {
 					"application/json": components["schemas"]["KeyLogResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getKeyInfo: {
@@ -22450,6 +23980,14 @@ export interface operations {
 					"application/json": components["schemas"]["KeyInfoResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getKeyGeneric: {
@@ -22483,6 +24021,14 @@ export interface operations {
 						| components["schemas"]["KeyLogResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketAuctionHouseListing: {
@@ -22513,6 +24059,14 @@ export interface operations {
 					"application/json": components["schemas"]["AuctionHouseListingResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketAuctionHouseItem: {
@@ -22552,6 +24106,14 @@ export interface operations {
 					"application/json": components["schemas"]["AuctionHouseResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketAuctionHouse: {
@@ -22588,6 +24150,14 @@ export interface operations {
 					"application/json": components["schemas"]["AuctionHouseResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketBazaar: {
@@ -22617,6 +24187,14 @@ export interface operations {
 					"application/json": components["schemas"]["BazaarResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketBazaarItem: {
@@ -22647,6 +24225,14 @@ export interface operations {
 					"application/json": components["schemas"]["BazaarResponseSpecialized"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketItemMarketItem: {
@@ -22681,6 +24267,14 @@ export interface operations {
 					"application/json": components["schemas"]["MarketItemMarketResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketItemHistory: {
@@ -22718,6 +24312,14 @@ export interface operations {
 					"application/json": components["schemas"]["MarketItemHistoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketProperties: {
@@ -22752,6 +24354,14 @@ export interface operations {
 					"application/json": components["schemas"]["MarketPropertiesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketPoints: {
@@ -22779,6 +24389,14 @@ export interface operations {
 					"application/json": components["schemas"]["PointsMarketResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketPointsHistory: {
@@ -22813,6 +24431,14 @@ export interface operations {
 					"application/json": components["schemas"]["MarketPointsHistoryResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketPropertiesRental: {
@@ -22847,6 +24473,14 @@ export interface operations {
 					"application/json": components["schemas"]["MarketRentalsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketLookup: {
@@ -22874,6 +24508,14 @@ export interface operations {
 					"application/json": components["schemas"]["MarketLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketTimestamp: {
@@ -22901,6 +24543,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getMarketGeneric: {
@@ -22957,6 +24607,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingCars: {
@@ -22984,6 +24642,14 @@ export interface operations {
 					"application/json": components["schemas"]["RacingCarsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingCarUpgrades: {
@@ -23011,6 +24677,14 @@ export interface operations {
 					"application/json": components["schemas"]["RacingCarUpgradesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingRaces: {
@@ -23047,6 +24721,14 @@ export interface operations {
 					"application/json": components["schemas"]["RacingRacesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingRaceDetails: {
@@ -23077,6 +24759,14 @@ export interface operations {
 					"application/json": components["schemas"]["RacingRaceDetailsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingTrackRecords: {
@@ -23109,6 +24799,14 @@ export interface operations {
 					"application/json": components["schemas"]["RacingTrackRecordsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingTracks: {
@@ -23136,6 +24834,14 @@ export interface operations {
 					"application/json": components["schemas"]["RacingTracksResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingLookup: {
@@ -23163,6 +24869,14 @@ export interface operations {
 					"application/json": components["schemas"]["RacingLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingTimestamp: {
@@ -23190,6 +24904,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getRacingGeneric: {
@@ -23243,6 +24965,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getProperty: {
@@ -23273,6 +25003,14 @@ export interface operations {
 					"application/json": components["schemas"]["PropertyPropertyResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getPropertyLookup: {
@@ -23300,6 +25038,14 @@ export interface operations {
 					"application/json": components["schemas"]["PropertyLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getPropertyTimestamp: {
@@ -23327,6 +25073,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getPropertyGeneric: {
@@ -23361,6 +25115,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornAttackLog: {
@@ -23395,6 +25157,14 @@ export interface operations {
 					"application/json": components["schemas"]["AttackLogResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornBank: {
@@ -23422,6 +25192,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornBankResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornBounties: {
@@ -23451,6 +25229,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornBountiesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCalendar: {
@@ -23478,6 +25264,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCalendarResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCards: {
@@ -23505,6 +25299,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCardsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCityShops: {
@@ -23532,6 +25334,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCityShopsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCityShopSpecific: {
@@ -23562,6 +25372,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCityShopsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCompanies: {
@@ -23589,6 +25407,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCompaniesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCompaniesSpecific: {
@@ -23619,6 +25445,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCompaniesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCrimes: {
@@ -23646,6 +25480,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCrimesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornEducation: {
@@ -23673,6 +25515,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornEducationResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornElimination: {
@@ -23700,6 +25550,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornEliminationTeamsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornEliminationTeam: {
@@ -23732,6 +25590,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornEliminationTeamPlayersResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornFactionHoF: {
@@ -23763,6 +25629,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornFactionHofResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornFactionTree: {
@@ -23790,6 +25664,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornFactionTreeResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornGyms: {
@@ -23817,6 +25699,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornGymsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornHalloween: {
@@ -23826,8 +25716,8 @@ export interface operations {
 				timestamp?: components["parameters"]["ApiTimestamp"];
 				/** @description Comment for your tool/service/bot/website to be visible in the logs. */
 				comment?: components["parameters"]["ApiComment"];
-				/** @description API key (Minimal).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
-				key?: components["parameters"]["ApiKeyMinimal"];
+				/** @description API key (Public).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
+				key?: components["parameters"]["ApiKeyPublic"];
 			};
 			header?: never;
 			path?: never;
@@ -23844,6 +25734,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornHalloweenResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornHeadlines: {
@@ -23873,6 +25771,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornHeadlinesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornHonors: {
@@ -23904,6 +25810,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornHonorsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornHonorsSpecific: {
@@ -23934,6 +25848,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornHonorsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornHoF: {
@@ -23965,6 +25887,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornHofResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornItemAmmo: {
@@ -23992,6 +25922,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornItemAmmoResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornItemDetails: {
@@ -24022,6 +25960,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornItemDetailsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornItemMods: {
@@ -24049,6 +25995,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornItemModsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornItemStats: {
@@ -24079,6 +26033,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornItemStatsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornItems: {
@@ -24110,6 +26072,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornItemsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornItemsSpecific: {
@@ -24142,6 +26112,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornItemsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornLogCategories: {
@@ -24169,6 +26147,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornLogCategoriesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornLogTypes: {
@@ -24196,6 +26182,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornLogTypesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornLogTypesSpecific: {
@@ -24226,6 +26220,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornLogTypesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornMedals: {
@@ -24253,6 +26255,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornMedalsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornMedalsSpecific: {
@@ -24283,6 +26293,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornMedalsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornMerits: {
@@ -24310,6 +26328,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornMeritsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornMuseum: {
@@ -24337,6 +26363,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornMuseumResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornOrganizedCrimes: {
@@ -24364,6 +26398,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornOrganizedCrimeResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornPokerTables: {
@@ -24391,6 +26433,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornPokerTablesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornProperties: {
@@ -24418,6 +26468,49 @@ export interface operations {
 					"application/json": components["schemas"]["TornProperties"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
+		};
+	};
+	getTornRankedWarTemplates: {
+		parameters: {
+			query?: {
+				/** @description Timestamp to bypass cache */
+				timestamp?: components["parameters"]["ApiTimestamp"];
+				/** @description Comment for your tool/service/bot/website to be visible in the logs. */
+				comment?: components["parameters"]["ApiComment"];
+				/** @description API key (Public).<br>It's not required to use this parameter when passing the API key via the Authorization header. */
+				key?: components["parameters"]["ApiKeyPublic"];
+			};
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Successful operation */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["TornRankedWarTemplatesResponse"];
+				};
+			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornRps: {
@@ -24445,6 +26538,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornRockPaperScissorsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornSearchForCash: {
@@ -24472,6 +26573,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornSearchForCashResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornShoplifting: {
@@ -24499,6 +26608,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornShopliftingResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornCityStats: {
@@ -24526,6 +26643,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornCityStatsResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornStocks: {
@@ -24553,6 +26678,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornStocksResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getSpecificTornStock: {
@@ -24583,6 +26716,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornStockDetailedResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornSubcrimes: {
@@ -24613,6 +26754,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornSubcrimesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornTerritory: {
@@ -24644,6 +26793,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornTerritoriesResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornLookup: {
@@ -24671,6 +26828,14 @@ export interface operations {
 					"application/json": components["schemas"]["TornLookupResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornTimestamp: {
@@ -24698,6 +26863,14 @@ export interface operations {
 					"application/json": components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 	getTornGeneric: {
@@ -24786,6 +26959,7 @@ export interface operations {
 						| components["schemas"]["TornFactionTreeResponse"]
 						| components["schemas"]["AttackLogResponse"]
 						| components["schemas"]["TornMuseumResponse"]
+						| components["schemas"]["TornRankedWarTemplatesResponse"]
 						| components["schemas"]["TornStockDetailedResponse"]
 						| components["schemas"]["TornStocksResponse"]
 						| components["schemas"]["TornTerritoriesResponse"]
@@ -24795,6 +26969,14 @@ export interface operations {
 						| components["schemas"]["TimestampResponse"];
 				};
 			};
+			400: components["responses"]["Error400"];
+			401: components["responses"]["Error401"];
+			403: components["responses"]["Error403"];
+			404: components["responses"]["Error404"];
+			409: components["responses"]["Error409"];
+			429: components["responses"]["Error429"];
+			500: components["responses"]["Error500"];
+			503: components["responses"]["Error503"];
 		};
 	};
 }

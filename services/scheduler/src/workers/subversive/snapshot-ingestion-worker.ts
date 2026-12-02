@@ -51,6 +51,7 @@ export async function ingestDailyUserSnapshot(): Promise<number> {
 			headers: {
 				Accept: "text/csv, text/plain, */*",
 				"User-Agent": "Sentinel/2.0 (Target Ingestion)",
+				"X-Http-Status-Codes": "true",
 			},
 		});
 

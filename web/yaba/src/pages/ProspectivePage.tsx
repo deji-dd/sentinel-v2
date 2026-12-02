@@ -1,4 +1,4 @@
-import { Search, UserRoundSearch } from "lucide-react";
+import { Search } from "lucide-react";
 import { useState } from "react";
 
 import { FetchError } from "@/components/FetchError";
@@ -67,7 +67,6 @@ export function ProspectivePage() {
 			<PageHeader
 				title="Prospective faction"
 				description="Look up a faction that is not tracked yet and compare its size with the tracked field."
-				icon={UserRoundSearch}
 			/>
 
 			<SectionCard

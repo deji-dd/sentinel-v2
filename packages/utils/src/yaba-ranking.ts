@@ -53,11 +53,15 @@ export function isYabaWindow(value: string): value is YabaWindow {
 	return (YABA_WINDOWS as readonly string[]).includes(value);
 }
 
-/** The four metrics used by the original Google Sheet. */
+/**
+ * The metrics used by the original Google Sheet. Ranked war hits is a
+ * secondary, opt-in signal and is deliberately excluded from the default
+ * combat scoring set.
+ */
 export function defaultYabaMetrics(type: "combat" | "revive"): YabaMetric[] {
 	return type === "revive"
 		? ["xanax", "activity", "revives", "battle"]
-		: ["xanax", "activity", "hits", "battle"];
+		: ["xanax", "activity", "battle"];
 }
 
 export type YabaAnchor = {
