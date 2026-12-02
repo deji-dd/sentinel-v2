@@ -59,7 +59,7 @@ function DialogContent({
 			<DialogPrimitive.Content
 				data-slot="dialog-content"
 				className={cn(
-					"fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-4 shadow-lg duration-200 outline-none sm:max-w-lg sm:p-6",
+					"fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-4 duration-200 outline-none sm:max-w-lg sm:p-6",
 					// Dialogs must never exceed the phone viewport: cap the height
 					// against the *dynamic* viewport unit and scroll the body.
 					"max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain",

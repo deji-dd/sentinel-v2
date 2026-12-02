@@ -776,7 +776,7 @@ function DeskBook({ book }: { book: Book }) {
 												) : null}
 											</div>
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{compactMoney(row.principal)}
 										</TableCell>
 										<TableCell>
@@ -861,28 +861,28 @@ function DeskBook({ book }: { book: Book }) {
 								{data.positions.map((position) => (
 									<TableRow key={position.stockId}>
 										<TableCell className="truncate">
-											<span className="font-mono text-xs text-muted-foreground">
+											<span className="tabular text-[11px] text-muted-foreground">
 												{position.acronym}
 											</span>{" "}
 											{position.stockName}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{position.shares.toLocaleString()}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{money(position.averageCost)}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{money(position.price)}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{compactMoney(position.marketValue)}
 										</TableCell>
 										<TableCell
 											className={
 												Number(position.unrealizedPnl) >= 0
-													? "font-mono text-xs text-success"
-													: "font-mono text-xs text-destructive"
+													? "tabular text-[11px] text-success"
+													: "tabular text-[11px] text-destructive"
 											}
 										>
 											<span className="block">
@@ -894,16 +894,16 @@ function DeskBook({ book }: { book: Book }) {
 												</span>
 											) : null}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{pct(position.weightPct, 1)}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{position.stopPrice ? money(position.stopPrice) : "—"}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{position.targetPrice ? money(position.targetPrice) : "—"}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{position.peakPrice ? money(position.peakPrice) : "—"}
 										</TableCell>
 									</TableRow>
@@ -953,16 +953,16 @@ function DeskBook({ book }: { book: Book }) {
 												{order.side}
 											</StatusBadge>
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{order.recommendedShares.toLocaleString()}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{money(order.priceGuide)}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{order.stopPrice ? money(order.stopPrice) : "—"}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{order.targetPrice ? money(order.targetPrice) : "—"}
 										</TableCell>
 										<TableCell className="text-xs">{order.status}</TableCell>
@@ -1041,13 +1041,13 @@ function DeskBook({ book }: { book: Book }) {
 												{trade.side}
 											</StatusBadge>
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{trade.shares.toLocaleString()}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{money(trade.price)}
 										</TableCell>
-										<TableCell className="font-mono text-xs">
+										<TableCell className="tabular text-[11px]">
 											{compactMoney(trade.notional)}
 										</TableCell>
 										<TableCell className="text-xs text-muted-foreground">
@@ -1148,7 +1148,7 @@ function DeskBook({ book }: { book: Book }) {
 					>
 						<div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
 							<div className="space-y-2">
-								<p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+								<p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
 									Fees (% of distributed profit)
 								</p>
 								<div className="grid grid-cols-3 gap-2">
@@ -1189,7 +1189,7 @@ function DeskBook({ book }: { book: Book }) {
 								</p>
 							</div>
 							<div className="space-y-2">
-								<p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+								<p className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
 									Engine
 									<HelpTip>
 										"Live recommendations enabled" makes the engine score and

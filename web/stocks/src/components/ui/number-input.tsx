@@ -115,7 +115,7 @@ export function NumberInput({
 				setDraft(null);
 				onBlur?.(event);
 			}}
-			className={cn("font-mono tabular-nums", className)}
+			className={cn("tabular", className)}
 			{...props}
 		/>
 	);

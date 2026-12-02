@@ -309,28 +309,28 @@ function BookOverview({ book }: { book: Book }) {
 										{data.positions.map((position) => (
 											<TableRow key={position.stockId}>
 												<TableCell>
-													<span className="font-mono text-xs text-muted-foreground">
+													<span className="tabular text-[11px] text-muted-foreground">
 														{position.acronym}
 													</span>{" "}
 													{position.stockName}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{position.shares.toLocaleString()}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{money(position.averageCost)}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{money(position.price)}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{compactMoney(position.marketValue)}
 												</TableCell>
 												<TableCell
 													className={
 														Number(position.unrealizedPnl) >= 0
-															? "font-mono text-xs text-success"
-															: "font-mono text-xs text-destructive"
+															? "tabular text-[11px] text-success"
+															: "tabular text-[11px] text-destructive"
 													}
 												>
 													<span className="block">
@@ -345,8 +345,8 @@ function BookOverview({ book }: { book: Book }) {
 												<TableCell
 													className={
 														Number(position.realizedPnl) >= 0
-															? "font-mono text-xs text-success"
-															: "font-mono text-xs text-destructive"
+															? "tabular text-[11px] text-success"
+															: "tabular text-[11px] text-destructive"
 													}
 												>
 													{compactMoney(position.realizedPnl)}
@@ -383,22 +383,22 @@ function BookOverview({ book }: { book: Book }) {
 												<TableCell className="truncate">
 													Investor {index + 1}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{compactMoney(investor.principal)}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{compactMoney(investor.currentValue)}
 												</TableCell>
 												<TableCell
 													className={
 														Number(investor.totalProfit) >= 0
-															? "font-mono text-xs text-success"
-															: "font-mono text-xs text-destructive"
+															? "tabular text-[11px] text-success"
+															: "tabular text-[11px] text-destructive"
 													}
 												>
 													{compactMoney(investor.totalProfit)}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{pct(investor.aprPct)}
 												</TableCell>
 											</TableRow>
@@ -432,7 +432,7 @@ function BookOverview({ book }: { book: Book }) {
 										{trades.map((trade) => (
 											<TableRow key={trade.id}>
 												<TableCell>
-													<span className="font-mono text-xs text-muted-foreground">
+													<span className="tabular text-[11px] text-muted-foreground">
 														{trade.acronym}
 													</span>{" "}
 													{trade.name}
@@ -444,20 +444,20 @@ function BookOverview({ book }: { book: Book }) {
 														{trade.side}
 													</StatusBadge>
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{trade.shares.toLocaleString()}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{money(trade.price)}
 												</TableCell>
-												<TableCell className="font-mono text-xs">
+												<TableCell className="tabular text-[11px]">
 													{compactMoney(trade.notional)}
 												</TableCell>
 												<TableCell className="text-xs text-muted-foreground">
 													<span className="block">
 														{tctDate(trade.occurredAtIso)}
 													</span>
-													<span className="block font-mono text-[11px]">
+													<span className="block tabular text-[11px]">
 														{tctTime(trade.occurredAtIso)}
 													</span>
 												</TableCell>
@@ -492,7 +492,7 @@ function BookOverview({ book }: { book: Book }) {
 												<p className="text-xs text-muted-foreground">
 													{fee.label} payout
 												</p>
-												<p className="font-mono text-sm font-semibold">
+												<p className="tabular text-sm font-semibold">
 													{(fee.feeBps / 100).toFixed(0)}% of profit
 												</p>
 											</div>
