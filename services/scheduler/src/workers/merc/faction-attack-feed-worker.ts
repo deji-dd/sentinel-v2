@@ -59,6 +59,12 @@ export interface FactionAttackEvent {
 	startedAt: number | null;
 	/** Unix seconds, null while the attack is still in progress. */
 	endedAt: number | null;
+	/**
+	 * Where the event came from. Absent on faction-feed records (the historical
+	 * default); `personal` marks an attack read from the owner's own key while
+	 * they are between family factions.
+	 */
+	source?: "faction" | "personal";
 }
 
 interface RawAttackFaction {

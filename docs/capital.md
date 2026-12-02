@@ -255,7 +255,7 @@ uncertainty checks.
 
 No new slash commands. The bot receives `capital_alert` and `capital_paper_alert` IPC messages. Every capital alert is delivered to the owner's Discord DMs — there is no channel-ID setting.
 
-Paper trade and risk alerts **are** sent, deliberately: they are the only way to watch the strategy work without risking capital. **Simulation alerts** can be switched off from one click on the Simulation tab of `/desk` (`alertsEnabled = false` on the paper book): the bot drops every paper alert while trading, fills and accounting keep running. The **Send test alert** button still works while muted — kind `test` bypasses the gate so the scheduler → IPC → bot → DM path stays verifiable. Trade alerts are titled `[ACRONYM] Buy/Sell N shares` and carry Mode (`Simulation`/`Live`), Stock, Fill, Score, Size, Stop and Target fields; buy alerts also state the generic reason in the message body (`Buy the dip: 1.6σ below its 20-day mean; 7-day shares +1.2% (net inflow)` in reversal mode, `Trending up: …` in momentum mode) and sell alerts carry the exit reason. Neither the title nor the fields include a numeric stock id. Unmatched stock buys expose **Personal — ignore** / **Record as fund trade** buttons; payment issues expose Ignore + desk link.
+Paper trade and risk alerts **are** sent, deliberately: they are the only way to watch the strategy work without risking capital. **Simulation alerts** can be switched off from one click on the Simulation tab of `/desk` (`alertsEnabled = false` on the paper book): the bot drops every paper alert while trading, fills and accounting keep running. The **Send test alert** button still works while muted — kind `test` bypasses the gate so the scheduler → IPC → bot → DM path stays verifiable. Owner alerts record their DM result in `capital_alert_delivery`, so the desk can show a closed-DM warning and the test button verifies the full path end to end. Trade alerts are titled `[ACRONYM] Buy/Sell N shares` and carry Mode (`Simulation`/`Live`), Stock, Fill, Score, Size, Stop and Target fields; buy alerts also state the generic reason in the message body (`Buy the dip: 1.6σ below its 20-day mean; 7-day shares +1.2% (net inflow)` in reversal mode, `Trending up: …` in momentum mode) and sell alerts carry the exit reason. Neither the title nor the fields include a numeric stock id. Unmatched stock buys expose **Personal — ignore** / **Record as fund trade** buttons; payment issues expose Ignore + desk link.
 
 Both buy and sell alerts now attach a generated PNG chart, rendered in the bot from the scheduler's own daily candles with the same `@resvg/resvg-js` SVG→PNG path the map commands use. The top panel shows the daily close, SMA20 and the ±1σ band; the lower panel shows the 20-day z-score with the −1.25σ entry and +1σ exit thresholds. Buy charts mark the fill and the frozen stop/target; sell charts also mark the original entry, shade the holding window, and annotate R and P/L. A missing candle series or a renderer failure only drops the image — the embed and its fields are still delivered.
 
@@ -282,15 +282,53 @@ a funded book to exercise a full cycle.
 ## Enabling live
 
 The live book is **disabled** (`capital_book_configs.live_enabled = false`) as of
-14 Nov 2026. Do not re-enable it until the simulation book has 30–50 closed
-trades and the realized R distribution, `exit_reason` mix and the share of
-winners that stop out first have been reviewed.
+14 Nov 2026. The original 30–50 closed-trade gate is a proxy for coverage, not a
+hard blocker: ten or more closed paper trades are useful evidence, but they do
+not exercise payouts, withdrawals, stop exits or live execution. Use the
+coverage gate below instead, then run a small live canary before scaling.
+
+**Coverage gate (must pass):**
+
+1. **Forced payout** on the isolated test DB — a due lot compounds a
+   `reinvest` payout (fee to the operator fee lot, unchanged NAV) and a `cash`
+   payout (obligation paid, cash and units redeemed, fee retained).
+   `bun test --parallel=1 services/api/tests/capital-money-paths.test.ts`.
+2. **Forced withdrawal** — quote → request → approve → pay with performance and
+   exit fees, units redemption and unchanged unit price; a request larger than
+   cash queues `liquidity` and the engine queues/executes a liquidity sale. Same
+   suite plus `services/scheduler/tests/capital-liquidity-engine.test.ts`.
+3. **Exit branches** — stop, trailing, +1R scale-out, target, tightened trail,
+   time stop and reversal each map to their own `exit_reason`.
+   `packages/utils/tests/capital-signals.test.ts`.
+4. **Alert delivery** — a personal DM records success/closed-DM state, and an
+   owner desk test alert records its delivery.
+   `services/bot/tests/capital-alert-delivery.test.ts`.
+5. **Restart/idempotency** — an open order is re-read from the DB, reminders are
+   derived from it, and a duplicate Torn log id cannot book a second fill.
+   `services/api/tests/capital-money-paths.test.ts`.
+6. Keep the paper book running through the canary; review realized R, exit mix
+   and stop-outs as the trade count grows (30–50 remains the useful review
+   sample, not a prerequisite).
+
+**Live canary (small, operator-only):**
 
 1. Apply migrations (`bun run db:migrate`).
-2. Exercise the simulation book until NAV, fills, and accounting behave. The Simulation tab is simulation-only and hides live settings; the `POST /v2/capital/admin/paper/smoke-test` endpoint remains available for scripted checks.
-3. Set `capital_book_configs.live_enabled = true` from the live desk settings.
-4. Seed operator cash (recorded deposit/seed) and onboard investors.
-5. Keep `/desk` open for unfunded payouts, reconciliation issues, and withdrawal quotes.
+2. Set `capital_book_configs.live_enabled = true` from the live desk settings.
+3. Seed a small operator deposit (e.g. 1–2B), not full size.
+4. Execute one buy and one sell manually from the live desk; fills come from
+   Torn stock logs or the manual fill endpoint.
+5. Verify the Torn log matched `capital_fills` exactly once, reconciliation sees
+   the cash/position, P&L and fees are correct, and the alert arrived in DM.
+6. Compare the fill with the recommendation and record `slippage_bps` and
+   `delay_seconds`.
+7. Restart the scheduler with the position open; confirm no duplicate order or
+   fill and that reminders resume.
+8. Scale in January only if the canary is clean and the coverage gate stays
+   green. Roll back by setting `live_enabled = false`; reconcile open orders and
+   positions before changing anything else.
+
+Keep `/desk` open during the canary for unfunded payouts, reconciliation issues,
+and withdrawal quotes.
 
 ## Known limits / next steps
 

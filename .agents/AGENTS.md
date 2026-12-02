@@ -3,6 +3,8 @@
 ## Production Access
 
 - **Production server**: `ssh root@dejis-cloud` (deployment lives at `/opt/sentinel-v2`).
+- **Never run a bare stdin-reading command through `docker exec`.** `docker exec … cat` with no path reads stdin; when the exec's stdin and stdout share one pipe it echoes its own output in a tight loop (~90% CPU per process, hundreds of millions of syscalls) and survives as an orphan reparented to container PID 1. Always pass an explicit path (`docker exec … cat /app/some/file`) or use a command that reads from a file, not stdin.
+- **Clean up every process you start on prod.** Bound remote work with `timeout`, and after any debugging session check `ps --ppid <container-pid> -o pid,stat,pcpu,etime,comm` and kill/reap leftover children instead of leaving them for the next deploy.
 
 ## Technical Stack & Runtime
 

@@ -1,0 +1,137 @@
+/**
+ * The investor DM path is the only place a failed payout notice is recorded.
+ * These tests exercise the real `capital_alert_delivery` table with a fake
+ * Discord client, so the desk's self-healing "DM closed" hint is proven without
+ * sending a message to a real user.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+
+import {
+	capitalAlertDelivery,
+	db,
+	eq,
+	getCapitalAlertDelivery,
+	updateCapitalConfig,
+} from "@sentinel/database";
+import type {
+	CapitalAlertPayload,
+	CapitalPersonalAlertPayload,
+} from "@sentinel/schemas";
+
+import { handleCapitalAlert } from "../src/lib/capital-alert-distributor";
+import { handleCapitalPersonalAlert } from "../src/lib/capital-personal-alert-distributor";
+
+const RECIPIENT = `capital-alert-test-${crypto.randomUUID()}`;
+const OWNER = `capital-owner-test-${crypto.randomUUID()}`;
+
+function payload(): CapitalPersonalAlertPayload {
+	return {
+		recipientDiscordId: RECIPIENT,
+		investorId: "test-investor",
+		book: "paper",
+		kind: "payout_paid",
+		title: "Payout paid",
+		body: "Net 95,000 was compounded into your lot.",
+		link: "https://stocks.blasted-labs.tech/portfolio",
+	};
+}
+
+function fakeClient(send: () => Promise<unknown>) {
+	const sent: unknown[] = [];
+	return {
+		sent,
+		client: {
+			users: {
+				fetch: async () => ({
+					send: async (message: unknown) => {
+						sent.push(message);
+						return send();
+					},
+				}),
+			},
+		} as never,
+	};
+}
+
+beforeAll(async () => {
+	await updateCapitalConfig("paper", { alertsEnabled: true }, null);
+	await db
+		.delete(capitalAlertDelivery)
+		.where(eq(capitalAlertDelivery.discordUserId, RECIPIENT));
+	await db
+		.delete(capitalAlertDelivery)
+		.where(eq(capitalAlertDelivery.discordUserId, OWNER));
+});
+
+afterAll(async () => {
+	await db
+		.delete(capitalAlertDelivery)
+		.where(eq(capitalAlertDelivery.discordUserId, RECIPIENT));
+	await db
+		.delete(capitalAlertDelivery)
+		.where(eq(capitalAlertDelivery.discordUserId, OWNER));
+	await updateCapitalConfig("paper", { alertsEnabled: true }, null);
+});
+
+describe("capital personal alert delivery", () => {
+	test("records a successful DM", async () => {
+		const fake = fakeClient(async () => ({ id: "message-1" }));
+		await handleCapitalPersonalAlert(fake.client, payload());
+		expect(fake.sent).toHaveLength(1);
+
+		const delivery = await getCapitalAlertDelivery(RECIPIENT);
+		expect(delivery).not.toBeNull();
+		expect(delivery?.dmClosed).toBe(false);
+		expect(delivery?.dmClosedAtIso).toBeNull();
+		expect(delivery?.lastSuccessAtIso).not.toBeNull();
+	});
+
+	test("records a closed DM and clears the flag after a later success", async () => {
+		const closed = new Error("Cannot send messages to this user");
+		(closed as { code?: number }).code = 50007;
+		const fake = fakeClient(async () => {
+			throw closed;
+		});
+		await handleCapitalPersonalAlert(fake.client, payload());
+
+		let delivery = await getCapitalAlertDelivery(RECIPIENT);
+		expect(delivery?.dmClosed).toBe(true);
+		expect(delivery?.dmClosedAtIso).not.toBeNull();
+
+		const reopened = fakeClient(async () => ({ id: "message-2" }));
+		await handleCapitalPersonalAlert(reopened.client, payload());
+
+		delivery = await getCapitalAlertDelivery(RECIPIENT);
+		expect(delivery?.dmClosed).toBe(false);
+		expect(delivery?.dmClosedAtIso).toBeNull();
+		expect(delivery?.lastSuccessAtIso).not.toBeNull();
+	});
+
+	test("records the owner desk test-alert DM", async () => {
+		const previous = process.env.DISCORD_USER_ID;
+		process.env.DISCORD_USER_ID = OWNER;
+		try {
+			const payload: CapitalAlertPayload = {
+				kind: "test",
+				book: "paper",
+				title: "TEST ALERT — routing works",
+				body: "No order was created and no book was changed.",
+				link: "https://stocks.blasted-labs.tech/desk/paper",
+			};
+			const fake = fakeClient(async () => ({ id: "owner-message" }));
+			await handleCapitalAlert(fake.client, payload);
+			expect(fake.sent).toHaveLength(1);
+
+			const delivery = await getCapitalAlertDelivery(OWNER);
+			expect(delivery).not.toBeNull();
+			expect(delivery?.dmClosed).toBe(false);
+			expect(delivery?.lastSuccessAtIso).not.toBeNull();
+		} finally {
+			if (previous === undefined) {
+				delete process.env.DISCORD_USER_ID;
+			} else {
+				process.env.DISCORD_USER_ID = previous;
+			}
+		}
+	});
+});

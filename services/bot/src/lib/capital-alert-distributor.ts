@@ -5,6 +5,7 @@ import {
 	db,
 	eq,
 	getCapitalConfig,
+	recordCapitalAlertDelivery,
 	resolveCapitalIssue,
 	withCapitalTransaction,
 } from "@sentinel/database";
@@ -114,6 +115,13 @@ function buildDecisionRow(
 	return row;
 }
 
+/** Discord's code for a user whose DMs are closed or who blocked the bot. */
+function isDmClosedError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null) return false;
+	const code = (error as { code?: unknown }).code;
+	return code === 50007 || code === 50278;
+}
+
 async function sendToDestination(
 	client: Client,
 	_payload: CapitalAlertPayload,
@@ -133,8 +141,28 @@ async function sendToDestination(
 		logger.warn(`Could not fetch capital alert DM recipient ${ownerId}.`);
 		return { channelId: null, messageId: null };
 	}
-	const message = await owner.send({ embeds: [embed], components, files });
-	return { channelId: null, messageId: message.id };
+	try {
+		const message = await owner.send({ embeds: [embed], components, files });
+		// Record the owner's DM result so the desk can explain a closed DM and
+		// clear the warning on the next successful alert. The test-alert path
+		// uses this too, which makes `/desk` → bot → DM verifiable end to end.
+		await recordCapitalAlertDelivery(ownerId, {
+			ok: true,
+			dmClosed: false,
+		}).catch((error) => {
+			logger.error("Could not record capital DM delivery result:", error);
+		});
+		return { channelId: null, messageId: message.id };
+	} catch (error) {
+		const dmClosed = isDmClosedError(error);
+		await recordCapitalAlertDelivery(ownerId, {
+			ok: false,
+			dmClosed,
+		}).catch((dbError) => {
+			logger.error("Could not record capital DM delivery result:", dbError);
+		});
+		throw error;
+	}
 }
 
 /** Delivers one live capital alert (live only). */

@@ -26,7 +26,7 @@ const FALLBACK_LABELS: Record<string, string> = {
 	activity: "Hours active",
 	hits: "Ranked war hits",
 	revives: "Revives given",
-	battle: "Battle score (FFScouter)",
+	battle: "Battlestats",
 	winRate: "Attack win rate",
 	damagePerHit: "Damage per hit",
 	critRate: "Critical hit rate",
@@ -197,7 +197,7 @@ export function RankingBuilderPage() {
 
 			<SectionCard
 				title="Metric selection"
-				description="The sheet default uses Xanax, activity and battle score (revives replaces the combat primary for revive factions). Ranked war hits is opt-in."
+				description="The sheet default uses Xanax, activity and battlestats (revives replaces the combat primary for revive factions). Ranked war hits is opt-in."
 			>
 				<div className="flex flex-col gap-6">
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

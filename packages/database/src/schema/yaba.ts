@@ -1,4 +1,5 @@
 import {
+	bigint,
 	boolean,
 	doublePrecision,
 	index,
@@ -90,7 +91,9 @@ export const yabaStatAnchors = pgTable(
 		attacksLost: integer("attacks_lost"),
 		hitsSuccess: integer("hits_success"),
 		hitsCritical: integer("hits_critical"),
-		damageTotal: integer("damage_total"),
+		// Lifetime attack damage already exceeds 1.4B and will cross the 32-bit
+		// integer limit; `mode: "number"` keeps the JS-facing value a number.
+		damageTotal: bigint("damage_total", { mode: "number" }),
 		reviveSkill: integer("revive_skill"),
 		rankedWarWins: integer("ranked_war_wins"),
 		createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
@@ -124,17 +127,18 @@ export const yabaFactionDaily = pgTable(
 	],
 );
 
-/** Provider-agnostic battle score estimates (FFScouter). */
+/** Provider-agnostic battlestats estimates (FFScouter). */
 export const yabaBattleEstimates = pgTable(
 	"yaba_battle_estimates",
 	{
 		tornId: integer("torn_id").notNull(),
 		provider: text("provider").default("ffscouter").notNull(),
-		// FFScouter battle estimates run into the quadrillions (1e15), which
-		// overflows a 32-bit integer. Double precision stores them exactly up
-		// to JavaScript's safe-integer limit (~9e15) and approximately beyond.
+		// FFScouter battle estimates exceed a 32-bit integer. Double precision
+		// stores them exactly up to JavaScript's safe-integer limit (~9e15) and
+		// approximately beyond. FFScouter also returns fair fight as a decimal
+		// (e.g. 1.02), so that column must not be an integer either.
 		score: doublePrecision("score"),
-		fairFight: integer("fair_fight"),
+		fairFight: doublePrecision("fair_fight"),
 		source: text("source"),
 		capturedAt: timestamp("captured_at", {
 			withTimezone: true,
