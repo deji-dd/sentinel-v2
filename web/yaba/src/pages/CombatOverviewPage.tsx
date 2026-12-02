@@ -1,5 +1,3 @@
-import { Swords } from "lucide-react";
-
 import { RankingOverview } from "@/components/RankingOverview";
 
 export function CombatOverviewPage() {
@@ -7,10 +5,9 @@ export function CombatOverviewPage() {
 		<RankingOverview
 			scope="faction"
 			factionType="combat"
-			title="Combat overview"
-			description="Top 20 combat factions across the selected window, scored from weekly activity signals."
-			icon={Swords}
-			limit={20}
+			title="Combat factions"
+			description="Combat factions ranked across the selected window from the selected activity signals."
+			statCards={[]}
 		/>
 	);
 }

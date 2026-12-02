@@ -1,4 +1,4 @@
-import { and, gt, inArray } from "drizzle-orm";
+import { and, gt, inArray, sql } from "drizzle-orm";
 
 import { db } from "../../index";
 import { playerStatCache } from "../schema/ffscouter";
@@ -63,10 +63,10 @@ export async function upsertPlayerStatCacheRaw(
 		.onConflictDoUpdate({
 			target: playerStatCache.playerId,
 			set: {
-				data: playerStatCache.data,
-				source: playerStatCache.source,
-				fetchedAt: playerStatCache.fetchedAt,
-				expiresAt: playerStatCache.expiresAt,
+				data: sql`excluded.data`,
+				source: sql`excluded.source`,
+				fetchedAt: sql`excluded.fetched_at`,
+				expiresAt: sql`excluded.expires_at`,
 			},
 		});
 }

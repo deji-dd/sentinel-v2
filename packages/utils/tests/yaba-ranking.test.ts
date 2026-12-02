@@ -46,7 +46,6 @@ describe("YABA ranking", () => {
 		expect(defaultYabaMetrics("combat")).toEqual([
 			"xanax",
 			"activity",
-			"hits",
 			"battle",
 		]);
 		expect(defaultYabaMetrics("revive")).toEqual([

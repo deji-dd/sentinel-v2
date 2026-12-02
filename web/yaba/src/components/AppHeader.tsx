@@ -39,9 +39,6 @@ export function AppHeader({ route }: AppHeaderProps) {
 						href="#/"
 						className="flex min-w-0 items-center gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						<span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-primary">
-							<BarChart3 className="size-4" />
-						</span>
 						<span className="flex min-w-0 flex-col">
 							<span className="truncate text-sm font-bold tracking-widest uppercase">
 								YABA

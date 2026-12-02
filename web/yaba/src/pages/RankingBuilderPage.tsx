@@ -1,4 +1,3 @@
-import { SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { FetchError } from "@/components/FetchError";
@@ -191,12 +190,6 @@ export function RankingBuilderPage() {
 			<PageHeader
 				title="Ranking builder"
 				description="Choose the metrics and weights used by the report, then preview the public ranking snapshot."
-				icon={SlidersHorizontal}
-				badge={
-					<StatusBadge tone={isAdmin ? "primary" : "neutral"}>
-						{isAdmin ? "Admin controls" : "Preview only"}
-					</StatusBadge>
-				}
 			/>
 
 			{error ? <FetchError message={error} /> : null}
@@ -204,7 +197,7 @@ export function RankingBuilderPage() {
 
 			<SectionCard
 				title="Metric selection"
-				description="The sheet default uses Xanax, activity, hits or revives, and battle score."
+				description="The sheet default uses Xanax, activity and battle score (revives replaces the combat primary for revive factions). Ranked war hits is opt-in."
 			>
 				<div className="flex flex-col gap-6">
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

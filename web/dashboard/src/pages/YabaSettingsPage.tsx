@@ -143,14 +143,12 @@ export function YabaSettingsPage() {
 			<PageHeader
 				title="YABA Stats"
 				description="Choose the two channels where the bot posts the daily YABA top-10 charts."
-				icon={BarChart3}
 				actions={headerActions}
 			/>
 
 			<SectionCard
 				title="Daily chart channels"
 				description="These are the two channels where the bot posts the daily top-10 charts. Select “none” to disable a chart."
-				icon={Hash}
 				action={
 					<StatusBadge
 						tone={isDirty ? "warning" : isDisabled ? "neutral" : "success"}
@@ -244,7 +242,7 @@ export function YabaSettingsPage() {
 				</SectionCardFooter>
 			</SectionCard>
 
-			<SectionCard title="How the daily report works" icon={BarChart3}>
+			<SectionCard title="How the daily report works">
 				<div className="flex flex-col gap-3 text-sm text-muted-foreground">
 					<p>
 						Each day the bot posts a top 10 factions chart and a top 10 players

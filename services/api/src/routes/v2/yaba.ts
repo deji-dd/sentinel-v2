@@ -5,6 +5,8 @@ import {
 	eq,
 	getAllianceGuildId,
 	guildConfigs,
+	inArray,
+	verifiedUsers,
 	yabaCollectionRuns,
 	yabaFactionDaily,
 	yabaFactions,
@@ -24,10 +26,12 @@ import {
 } from "@sentinel/utils";
 import { Elysia, t } from "elysia";
 
+import { env } from "../../config/env";
 import {
 	requestSchedulerAction,
 	syncYabaChannelsViaIpc,
 } from "../../lib/bot-ipc";
+import { fetchDiscordApi } from "../../lib/discord-auth";
 import { authPlugin } from "../../middleware/auth";
 import { verifyGuildAdmin } from "./guilds";
 
@@ -57,6 +61,19 @@ async function requireAllianceAdmin(
 		return null;
 	}
 	return guildId;
+}
+
+/**
+ * The collector and ranking recompute jobs are owner-only: they consume the
+ * shared Torn key pool and rewrite every published snapshot, so plain guild
+ * administrators should not be able to trigger them.
+ */
+function isOwnerUser(
+	user: { role?: string; discordId?: string | null } | null | undefined,
+): boolean {
+	if (!user) return false;
+	if (user.role === "owner") return true;
+	return Boolean(env.DISCORD_USER_ID) && user.discordId === env.DISCORD_USER_ID;
 }
 
 async function loadLatestRanking(
@@ -109,6 +126,41 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 					latestDaily.set(row.factionId, row.membersCount);
 				}
 			}
+
+			// Leaders are players, so resolve their names from the tracked roster,
+			// falling back to the verified-user table when the roster is incomplete.
+			const leaderIds = [
+				...new Set(
+					factions
+						.map((faction) => faction.leaderId)
+						.filter((id): id is number => id !== null),
+				),
+			];
+			const leaderNames = new Map<number, string>();
+			if (leaderIds.length > 0) {
+				const [leaderMembers, verifiedLeaders] = await Promise.all([
+					db
+						.select({ tornId: yabaMembers.tornId, name: yabaMembers.name })
+						.from(yabaMembers)
+						.where(inArray(yabaMembers.tornId, leaderIds)),
+					db
+						.select({
+							tornId: verifiedUsers.tornId,
+							name: verifiedUsers.tornName,
+						})
+						.from(verifiedUsers)
+						.where(inArray(verifiedUsers.tornId, leaderIds)),
+				]);
+				for (const member of leaderMembers) {
+					leaderNames.set(member.tornId, member.name);
+				}
+				for (const user of verifiedLeaders) {
+					if (!leaderNames.has(user.tornId)) {
+						leaderNames.set(user.tornId, user.name);
+					}
+				}
+			}
+
 			return {
 				factions: factions.map((faction) => ({
 					factionId: faction.factionId,
@@ -116,6 +168,10 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 					tag: faction.tag,
 					type: faction.type,
 					leaderId: faction.leaderId,
+					leaderName:
+						faction.leaderId === null
+							? null
+							: (leaderNames.get(faction.leaderId) ?? null),
 					membersCount: latestDaily.get(faction.factionId) ?? 0,
 					source: faction.source,
 				})),
@@ -307,19 +363,50 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 			if (!(await requireAllianceAdmin(user, set))) {
 				return { error: "Forbidden" };
 			}
+
+			// The faction's name, tag and leader come from Torn so admins only
+			// need to supply the ID. A manual name is still accepted for
+			// backwards compatibility, but the live value wins when available.
+			let name = body.name?.trim() || "";
+			let tag: string | null = null;
+			let leaderId: number | null = null;
+			try {
+				const basicResponse = await tornApi.get("/faction/{id}/basic", {
+					pathParams: { id: body.factionId },
+					pool: "alliance",
+				});
+				const root = basicResponse as TornSchema<"FactionBasicResponse">;
+				const basic = root.basic;
+				if (basic?.name?.trim()) name = basic.name.trim();
+				tag = basic?.tag ?? null;
+				leaderId = basic?.leader_id ?? null;
+			} catch {
+				if (!name) {
+					set.status = 502;
+					return {
+						error:
+							"Unable to look up that faction from Torn. Check the ID and try again.",
+					};
+				}
+			}
+
 			const type = body.type === "revive" ? "revive" : "combat";
 			const [row] = await db
 				.insert(yabaFactions)
 				.values({
 					factionId: body.factionId,
-					name: body.name?.trim() || `Faction ${body.factionId}`,
+					name: name || `Faction ${body.factionId}`,
+					tag,
+					leaderId,
 					type,
 					source: "manual",
 				})
 				.onConflictDoUpdate({
 					target: yabaFactions.factionId,
 					set: {
-						name: body.name?.trim() || `Faction ${body.factionId}`,
+						name: name || `Faction ${body.factionId}`,
+						tag,
+						leaderId,
 						type,
 						enabled: true,
 						updatedAt: new Date(),
@@ -388,6 +475,10 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 			if (!(await requireAllianceAdmin(user, set))) {
 				return { error: "Forbidden" };
 			}
+			if (!isOwnerUser(user)) {
+				set.status = 403;
+				return { error: "Only the owner can run collections." };
+			}
 			const workerName =
 				body.kind === "backfill" ? "yaba:backfill" : "yaba:nightly";
 			const result = await requestSchedulerAction("force_run_worker", {
@@ -405,6 +496,10 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 		async ({ user, set }) => {
 			if (!(await requireAllianceAdmin(user, set))) {
 				return { error: "Forbidden" };
+			}
+			if (!isOwnerUser(user)) {
+				set.status = 403;
+				return { error: "Only the owner can recompute rankings." };
 			}
 			await requestSchedulerAction("force_run_worker", {
 				workerName: "yaba:nightly",
@@ -517,9 +612,34 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 				.from(guildConfigs)
 				.where(eq(guildConfigs.guildId, guildId))
 				.limit(1);
+
+			// Return the guild's text channels so the admin UI can pick by name
+			// instead of asking for a raw Discord snowflake.
+			let channels: Array<{ id: string; name: string }> = [];
+			const botToken = env.DISCORD_TOKEN;
+			if (botToken) {
+				try {
+					const all = await fetchDiscordApi<
+						Array<{
+							id: string;
+							name: string;
+							type: number;
+							position: number;
+						}>
+					>(`/guilds/${guildId}/channels`, `Bot ${botToken}`);
+					channels = (all ?? [])
+						.filter((channel) => channel.type === 0 || channel.type === 5)
+						.sort((a, b) => a.position - b.position)
+						.map((channel) => ({ id: channel.id, name: channel.name }));
+				} catch {
+					// The select simply falls back to the stored values.
+				}
+			}
+
 			return {
 				factionChannelId: config?.yabaFactionChartChannelId ?? null,
 				playerChannelId: config?.yabaPlayerChartChannelId ?? null,
+				channels,
 			};
 		},
 		{ detail: { summary: "Get YABA Chart Channels" } },

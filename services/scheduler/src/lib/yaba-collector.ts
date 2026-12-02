@@ -477,36 +477,43 @@ export async function refreshBattleEstimates(): Promise<number> {
 	try {
 		const results = await getPlayerStats(ids);
 		const now = new Date();
+		let stored = 0;
 		for (const result of results) {
 			const source =
 				result.source ?? result.available_estimates?.bss?.source ?? null;
-			await db
-				.insert(yabaBattleEstimates)
-				.values({
-					tornId: result.player_id,
-					provider: "ffscouter",
-					score:
-						result.bs_estimate ??
-						result.available_estimates?.bss?.bs_estimate ??
-						null,
-					fairFight: result.fair_fight ?? null,
-					source,
-					capturedAt: now,
-				})
-				.onConflictDoUpdate({
-					target: [yabaBattleEstimates.tornId, yabaBattleEstimates.provider],
-					set: {
-						score:
-							result.bs_estimate ??
-							result.available_estimates?.bss?.bs_estimate ??
-							null,
+			const score =
+				result.bs_estimate ??
+				result.available_estimates?.bss?.bs_estimate ??
+				null;
+			try {
+				await db
+					.insert(yabaBattleEstimates)
+					.values({
+						tornId: result.player_id,
+						provider: "ffscouter",
+						score,
 						fairFight: result.fair_fight ?? null,
 						source,
 						capturedAt: now,
-					},
-				});
+					})
+					.onConflictDoUpdate({
+						target: [yabaBattleEstimates.tornId, yabaBattleEstimates.provider],
+						set: {
+							score,
+							fairFight: result.fair_fight ?? null,
+							source,
+							capturedAt: now,
+						},
+					});
+				stored++;
+			} catch (error) {
+				// One bad row must not discard every estimate for the run.
+				logger.warn(
+					`YABA battle estimate upsert failed for ${result.player_id}: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
 		}
-		return results.length;
+		return stored;
 	} catch (error) {
 		logger.warn(
 			`YABA battle estimate refresh failed: ${error instanceof Error ? error.message : String(error)}`,

@@ -58,6 +58,10 @@
   - **Name the table you added in the change description**, so a reviewer can see that a feature persisted data somewhere deliberate.
   - **Tests must never touch the service database.** `bun test` is pinned to an isolated database by `scripts/test-preload.ts`; refresh it with `bun run test:db:setup`. Never write a suite that mutates a fixed configuration key in place — two existing suites did, and one of them overwrote the live `elims:item_requests_config` row with its own fixture.
 
+## Torn API Notes
+
+- **Testing with a live key:** Torn API calls can be exercised locally by setting `TORN_API_KEY` in the environment (or a `.env` file). Manual probe scripts such as `scripts/yaba-probe.ts` use this env key rather than a pooled key — run with `bun run scripts/yaba-probe.ts`.
+
 ## Torn Terms of Service & Scripting Rules Compliance
 
 The use of scripts, extensions, applications, or any other software is permitted only when they rely on data from our API or from a page that you have manually loaded and are actively viewing. Such software must not make additional non-API requests to Torn, scrape pages that are not currently being viewed, attempt to bypass CAPTCHA protections, or extract data from unfocused pages to send elsewhere, generate alerts, or draw attention to itself or another window.

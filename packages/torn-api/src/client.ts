@@ -127,10 +127,28 @@ export class TornApiClient {
 			try {
 				const response = await fetch(url.toString(), {
 					signal: AbortSignal.timeout(this.timeout),
-					headers: { Accept: "application/json" },
+					headers: {
+						Accept: "application/json",
+						// Torn v2 only sends real HTTP status codes when this header is
+						// present. It becomes the default on 2027-06-01; opting in now
+						// means one parsing path for both modes.
+						"X-Http-Status-Codes": "true",
+					},
 				});
 
-				const data: unknown = await response.json();
+				let data: unknown;
+				try {
+					data = await response.json();
+				} catch {
+					if (!response.ok) {
+						// A proxy/gateway error page is rarely JSON. Keep the status in
+						// the message so the retry classifier below treats it as transient.
+						throw new Error(
+							`Torn API returned status ${response.status} with a non-JSON body`,
+						);
+					}
+					throw new Error("Torn API returned a non-JSON body");
+				}
 
 				if (data && typeof data === "object" && "error" in data) {
 					const error = (data as { error: { code: number; error: string } })

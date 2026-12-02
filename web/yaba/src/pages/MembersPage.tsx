@@ -1,5 +1,3 @@
-import { UsersRound } from "lucide-react";
-
 import { RankingOverview } from "@/components/RankingOverview";
 
 function initialFactionFromHash(): number | null {
@@ -16,9 +14,8 @@ export function MembersPage() {
 			scope="member"
 			factionType="combat"
 			title="Member overview"
-			description="Top 50 players with a faction filter and the same window controls as the faction reports."
-			icon={UsersRound}
-			limit={50}
+			description="Every ranked player with a faction filter and the same window controls as the faction reports."
+			statCards={["ranked", "unranked"]}
 			allowTypeSwitch
 			initialFactionId={initialFactionFromHash()}
 		/>

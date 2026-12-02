@@ -1,4 +1,3 @@
-import { BookOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { FetchError } from "@/components/FetchError";
@@ -45,7 +44,6 @@ export function MethodologyPage() {
 			<PageHeader
 				title="Methodology"
 				description="How the YABA percentile scores are calculated."
-				icon={BookOpen}
 			/>
 
 			{error ? <FetchError message={error} /> : null}

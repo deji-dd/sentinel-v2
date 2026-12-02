@@ -99,21 +99,58 @@ export function pastDeadline(deadlineMs?: number): boolean {
 	return deadlineMs !== undefined && Date.now() >= deadlineMs;
 }
 
-async function fetchJson<T>(url: string, attempts = 4): Promise<T> {
+/** Torn v2 only sends real HTTP statuses when explicitly opted in. */
+const TORN_REQUEST_HEADERS: Record<string, string> = {
+	"X-Http-Status-Codes": "true",
+};
+
+async function fetchJson<T>(
+	url: string,
+	options: { attempts?: number; headers?: Record<string, string> } = {},
+): Promise<T> {
+	const attempts = options.attempts ?? 4;
 	let lastError: unknown = null;
 	for (let attempt = 1; attempt <= attempts; attempt++) {
 		try {
 			const response = await fetch(url, {
-				headers: { accept: "application/json" },
+				headers: { accept: "application/json", ...options.headers },
 				signal: AbortSignal.timeout(30_000),
 			});
-			if (response.ok) return (await response.json()) as T;
-			if (response.status === 429 || response.status >= 500) {
-				lastError = new Error(`${url} -> HTTP ${response.status}`);
-				await sleep(1_000 * 2 ** (attempt - 1));
-				continue;
+			let payload: unknown;
+			try {
+				payload = await response.json();
+			} catch {
+				if (!response.ok) {
+					throw new Error(`${url} -> HTTP ${response.status} (non-JSON body)`);
+				}
+				throw new Error(`${url} -> non-JSON body`);
 			}
-			throw new Error(`${url} -> HTTP ${response.status}`);
+
+			// Torn's error body is unchanged when real status codes are enabled, so
+			// read it first: a structured message is more useful than a bare status.
+			if (
+				payload !== null &&
+				typeof payload === "object" &&
+				"error" in payload
+			) {
+				const err = (payload as { error: unknown }).error;
+				if (err !== null && typeof err === "object" && "error" in err) {
+					const message = (err as { error: unknown }).error;
+					throw new Error(
+						`${url} -> ${typeof message === "string" ? message : "API error"}`,
+					);
+				}
+			}
+
+			if (!response.ok) {
+				if (response.status === 429 || response.status >= 500) {
+					lastError = new Error(`${url} -> HTTP ${response.status}`);
+					await sleep(1_000 * 2 ** (attempt - 1));
+					continue;
+				}
+				throw new Error(`${url} -> HTTP ${response.status}`);
+			}
+			return payload as T;
 		} catch (error) {
 			lastError = error;
 			if (attempt === attempts) break;
@@ -129,6 +166,7 @@ export async function fetchTornStocks(apiKey: string): Promise<StockRef[]> {
 		error?: { error: string };
 	}>(
 		`${TORN_BASE}/torn/stocks?key=${encodeURIComponent(apiKey)}&comment=SentinelBackfill`,
+		{ headers: TORN_REQUEST_HEADERS },
 	);
 	if (payload.error) throw new Error(`Torn: ${payload.error.error}`);
 	const stocks = payload.stocks ?? [];
@@ -157,6 +195,7 @@ async function fetchPerformance(
 		error?: { error: string };
 	}>(
 		`${TORN_BASE}/torn/${stockId}/stocks?key=${encodeURIComponent(apiKey)}&comment=SentinelBackfill`,
+		{ headers: TORN_REQUEST_HEADERS },
 	);
 	const performance = payload.stocks?.chart?.performance?.all_time;
 	if (!performance) return null;

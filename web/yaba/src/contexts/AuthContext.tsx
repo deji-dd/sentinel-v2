@@ -14,6 +14,7 @@ interface AuthContextValue {
 	user: AuthUser | null;
 	authenticated: boolean;
 	isAdmin: boolean;
+	isOwner: boolean;
 	loading: boolean;
 	loginUrl: string;
 	refresh: () => Promise<void>;
@@ -24,6 +25,7 @@ const AuthContext = createContext<AuthContextValue>({
 	user: null,
 	authenticated: false,
 	isAdmin: false,
+	isOwner: false,
 	loading: true,
 	loginUrl: "#",
 	refresh: async () => {},
@@ -71,6 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 				user,
 				authenticated: Boolean(user),
 				isAdmin: role === "admin" || role === "owner",
+				isOwner: role === "owner",
 				loading,
 				loginUrl,
 				refresh,

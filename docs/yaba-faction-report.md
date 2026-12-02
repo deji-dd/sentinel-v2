@@ -27,14 +27,18 @@ Pure implementation: `packages/utils/src/yaba-ranking.ts`.
 - Percentile (0–100) per metric → weighted average → rank 1 is highest.
 - Factions use the **median** of their members' values per metric; members use
   their own values.
-- Default preset matches the sheet: 3-month Xanax, hours active, ranked-war
-  hits (combat) or revives (revive), and FFScouter battle score, equal weights.
-- Selectable secondary signals: attack win rate, damage per hit, critical hit
-  rate, revive skill. Custom combos use the same formula.
+- Default preset matches the sheet minus ranked-war hits: 3-month Xanax, hours
+  active, and FFScouter battle score (revives replaces the combat primary for
+  revive factions), equal weights. Ranked-war hits is a secondary, opt-in
+  signal.
+- Selectable secondary signals: ranked-war hits, attack win rate, damage per
+  hit, critical hit rate, revive skill. Custom combos use the same formula.
 - Windows: 1d / 7d / 30d / 90d. Values are cumulative-stat deltas between the
   latest anchor and the anchor at or before the window boundary.
 - Missing data is `null`, never zero; entities without data are reported as
   `unrankedCount` instead of receiving a zero score.
+- `coverage` is the share of the selected metrics that had data. `sampleSize`
+  is the number of members behind a faction row (always 1 for members).
 - Snapshots are immutable and versioned by scope, faction type, window, preset
   hash and generation time.
 
