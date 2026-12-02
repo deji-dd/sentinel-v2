@@ -123,6 +123,75 @@ describe("YABA ranking", () => {
 		expect(faction?.components.hits).toBe(30);
 		expect(faction?.sampleSize).toBe(2);
 		expect(faction?.membersCount).toBe(2);
+		// Only Alice has a battle estimate, so the faction is not fully covered.
+		expect(faction?.coverage).toBe(0.88);
+	});
+
+	test("factions tied on score are ranked by battlestats", () => {
+		const result = computeYabaRanking({
+			scope: "faction",
+			factionType: "combat",
+			window: "7d",
+			metrics: ["xanax", "battle"],
+			now: NOW,
+			members: [members[0] as YabaMemberInput, members[2] as YabaMemberInput],
+			anchors: [
+				anchor(1, NOW - 8 * DAY),
+				anchor(1, NOW, { xanax: 100 }),
+				anchor(3, NOW - 8 * DAY),
+				anchor(3, NOW, { xanax: 50 }),
+			],
+			estimates: [
+				{ tornId: 1, score: 50 },
+				{ tornId: 3, score: 100 },
+			],
+		});
+
+		const faction100 = result.rows.find((row) => row.id === 100);
+		const faction200 = result.rows.find((row) => row.id === 200);
+		// Equal weighted percentiles: A (100 xanax, 50 bs) and B (50 xanax, 100 bs).
+		expect(faction100?.score).toBe(50);
+		expect(faction200?.score).toBe(50);
+		// The battlestats tie-break ranks the stronger faction first.
+		expect(faction200?.rank).toBe(1);
+		expect(faction100?.rank).toBe(2);
+	});
+
+	test("factions tied once the stored score is rounded use battlestats", () => {
+		const tiedMembers: YabaMemberInput[] = [
+			{ tornId: 1, name: "A", factionId: 100 },
+			{ tornId: 2, name: "B", factionId: 200 },
+			{ tornId: 3, name: "C", factionId: 300 },
+		];
+		const result = computeYabaRanking({
+			scope: "faction",
+			factionType: "combat",
+			window: "7d",
+			metrics: ["xanax", "battle"],
+			// Just below equal weighting so the raw scores straddle 50 by a
+			// fraction of a point, while every stored score rounds to 50.
+			weights: { xanax: 1, battle: 0.9999 },
+			now: NOW,
+			members: tiedMembers,
+			anchors: [
+				anchor(1, NOW - 8 * DAY),
+				anchor(1, NOW, { xanax: 100 }),
+				anchor(2, NOW - 8 * DAY),
+				anchor(2, NOW, { xanax: 50 }),
+				anchor(3, NOW - 8 * DAY),
+				anchor(3, NOW, { xanax: 0 }),
+			],
+			estimates: [
+				{ tornId: 1, score: 10 },
+				{ tornId: 2, score: 20 },
+				{ tornId: 3, score: 30 },
+			],
+		});
+
+		expect(result.rows.map((row) => row.score)).toEqual([50, 50, 50]);
+		// Higher battlestats wins the tie: C (30) > B (20) > A (10).
+		expect(result.rows.map((row) => row.id)).toEqual([300, 200, 100]);
+		expect(result.rows.map((row) => row.rank)).toEqual([1, 2, 3]);
 	});
 
 	test("missing data is never scored as zero", () => {

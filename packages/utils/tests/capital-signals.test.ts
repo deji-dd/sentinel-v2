@@ -339,6 +339,111 @@ describe("capital signals", () => {
 		});
 		expect(time.action).toBe("sell");
 	});
+
+	test("every exit branch reports its own reason code", () => {
+		// The engine maps `reasonCode` straight onto the order/fill `exit_reason`
+		// that the desk and the outcome review read. A branch that silently
+		// changes code would corrupt the realized-R mix after live starts.
+		const base = {
+			entryPrice: 100,
+			stopPrice: 90,
+			atr: 2,
+			ema20: 101,
+			ema50: 100,
+			score: 70,
+			daysHeld: 5,
+			scaledOut: false,
+		};
+		const config = {
+			trailingTriggerR: 1,
+			trailingAtrMultiplier: 2,
+			trailingPct: 2,
+			tightenTrailPct: 1.5,
+			scaleOutR: 1,
+			scaleOutFraction: 0.3333,
+			timeStopDays: 20,
+		};
+
+		const stop = evaluateExit({
+			...base,
+			price: 90,
+			peakPrice: 100,
+			config,
+		});
+		expect(stop.reasonCode).toBe("stop");
+		expect(stop.fraction).toBe(1);
+
+		// +1R, then a 4-point giveback from the 120 peak.
+		const trail = evaluateExit({
+			...base,
+			price: 110,
+			peakPrice: 120,
+			config,
+		});
+		expect(trail.reasonCode).toBe("trail");
+		expect(trail.fraction).toBe(1);
+
+		const scale = evaluateExit({
+			...base,
+			price: 110,
+			peakPrice: 110,
+			config,
+		});
+		expect(scale.reasonCode).toBe("scale_out");
+		expect(scale.action).toBe("scale_out");
+		expect(scale.fraction).toBeCloseTo(config.scaleOutFraction, 4);
+
+		const target = evaluateExit({
+			...base,
+			price: 125,
+			peakPrice: 125,
+			targetPrice: 125,
+			config: { ...config, scaleOutR: 5 },
+		});
+		expect(target.reasonCode).toBe("target");
+
+		const tightened = evaluateExit({
+			...base,
+			price: 115,
+			peakPrice: 120,
+			scaledOut: true,
+			config: {
+				...config,
+				trailingTriggerR: 5,
+				tightenTrailPct: 1.5,
+			},
+		});
+		expect(tightened.reasonCode).toBe("tighten_trail");
+
+		const time = evaluateExit({
+			...base,
+			price: 105,
+			peakPrice: 105,
+			daysHeld: 20,
+			config,
+		});
+		expect(time.reasonCode).toBe("time");
+
+		const reversal = evaluateExit({
+			...base,
+			price: 105,
+			peakPrice: 105,
+			mode: "reversal",
+			meanPrice: 100,
+			zscore20: 1,
+			config,
+		});
+		expect(reversal.reasonCode).toBe("reversal");
+
+		const hold = evaluateExit({
+			...base,
+			price: 101,
+			peakPrice: 101,
+			config,
+		});
+		expect(hold.reasonCode).toBe("none");
+		expect(hold.action).toBe("hold");
+	});
 });
 
 describe("frozen stop and exit ladder", () => {

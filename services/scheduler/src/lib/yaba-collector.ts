@@ -5,7 +5,10 @@ import {
 	eq,
 	factionRoleMappings,
 	getAllianceGuildId,
+	gte,
 	guildConfigs,
+	isNotNull,
+	lte,
 	upsertWorkerState,
 	verifiedUsers,
 	WORKER_STATE_IDS,
@@ -79,6 +82,25 @@ const HISTORICAL_STAT_NAMES: Partial<Record<PopularStatKey, string>> = {
 	reviveSkill: "reviveskill",
 };
 
+/**
+ * Torn omits a historical stat from the response when its value was zero (for
+ * example a member who had not taken Xanax yet 90 days ago). Those counters can
+ * only increase, so a missing value is a real zero rather than unknown data.
+ * Revive skill is a current level, not a counter, and stays null when absent.
+ */
+const CUMULATIVE_STAT_KEYS: ReadonlySet<PopularStatKey> = new Set([
+	"xanax",
+	"activitySeconds",
+	"rankedWarHits",
+	"factionRespect",
+	"attacksWon",
+	"attacksLost",
+	"hitsSuccess",
+	"hitsCritical",
+	"damageTotal",
+	"revives",
+]);
+
 function asRecord(value: unknown): Record<string, unknown> | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	return value as Record<string, unknown>;
@@ -105,14 +127,16 @@ function parsePopularStats(
 	return result;
 }
 
+function historicalEntries(payload: unknown): Array<unknown> {
+	const personalstats = asRecord(payload)?.personalstats;
+	if (Array.isArray(personalstats)) return personalstats;
+	return Array.isArray(payload) ? payload : [];
+}
+
 function parseHistoricalStats(
 	payload: unknown,
 ): Record<PopularStatKey, number | null> {
-	const list = Array.isArray(asRecord(payload)?.personalstats)
-		? (asRecord(payload)?.personalstats as Array<unknown>)
-		: Array.isArray(payload)
-			? payload
-			: [];
+	const list = historicalEntries(payload);
 	const values = new Map<string, number>();
 	for (const entry of list) {
 		const record = asRecord(entry);
@@ -159,9 +183,25 @@ async function fetchHistoricalStats(
 			},
 			pool: "alliance",
 		});
+		const hasEntries = historicalEntries(response).length > 0;
 		const parsed = parseHistoricalStats(response);
 		for (const [key, value] of Object.entries(parsed)) {
-			if (value !== null) merged[key as PopularStatKey] = value;
+			if (value !== null) {
+				merged[key as PopularStatKey] = value;
+				continue;
+			}
+			const statKey = key as PopularStatKey;
+			const statName = HISTORICAL_STAT_NAMES[statKey];
+			// Only infer zero for counters that were actually part of this chunk
+			// and only when Torn returned a history payload for the account.
+			if (
+				hasEntries &&
+				statName &&
+				chunk.includes(statName) &&
+				CUMULATIVE_STAT_KEYS.has(statKey)
+			) {
+				merged[statKey] = 0;
+			}
 		}
 	}
 	return merged;
@@ -393,14 +433,29 @@ function anchorValues(
 	};
 }
 
+/**
+ * Stops a long collection loop when the runner times the worker out. Without
+ * this, the timed-out handler keeps consuming Torn API budget and the next
+ * retry overlaps it, which compounds the slowdown.
+ */
+function throwIfAborted(signal?: AbortSignal): void {
+	if (!signal?.aborted) return;
+	throw signal.reason instanceof Error
+		? signal.reason
+		: new Error("YABA collection aborted");
+}
+
 /** Nightly cumulative personal-stat snapshot for every tracked member. */
-export async function collectMemberAnchors(): Promise<number> {
+export async function collectMemberAnchors(
+	signal?: AbortSignal,
+): Promise<number> {
 	const members = await db
 		.select({ tornId: yabaMembers.tornId })
 		.from(yabaMembers);
 	const now = new Date();
 	let stored = 0;
 	for (const member of members) {
+		throwIfAborted(signal);
 		try {
 			const values = await fetchPopularStats(member.tornId);
 			await db
@@ -425,11 +480,27 @@ export async function collectMemberAnchors(): Promise<number> {
 	return stored;
 }
 
-/** One-off backfill of 90/30/7/1-day anchors using historical stat values. */
-export async function backfillMemberAnchors(): Promise<number> {
+/**
+ * A baseline anchor younger than this relative to the window boundary is good
+ * enough; refreshing it every day would re-fetch ~43k historical values for no
+ * meaningful change in the window.
+ */
+const BACKFILL_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Historical 90/30/7/1-day anchors using Torn's historical stat values.
+ *
+ * Only missing/stale windows are fetched. The old implementation always started
+ * from the first member, so a timeout meant the same members were re-fetched
+ * while the rest never got a baseline.
+ */
+export async function backfillMemberAnchors(
+	signal?: AbortSignal,
+): Promise<number> {
 	const members = await db
 		.select({ tornId: yabaMembers.tornId })
 		.from(yabaMembers);
+	if (members.length === 0) return 0;
 	const now = Date.now();
 	const offsets = [
 		{ window: "90d" as const, ms: 90 * 24 * 60 * 60 * 1000 },
@@ -438,12 +509,28 @@ export async function backfillMemberAnchors(): Promise<number> {
 		{ window: "1d" as const, ms: 24 * 60 * 60 * 1000 },
 	];
 	let stored = 0;
-	for (const member of members) {
-		for (const offset of offsets) {
-			const at = new Date(now - offset.ms);
+	for (const offset of offsets) {
+		throwIfAborted(signal);
+		const at = new Date(now - offset.ms);
+		const coveredRows = await db
+			.selectDistinct({ tornId: yabaStatAnchors.tornId })
+			.from(yabaStatAnchors)
+			.where(
+				and(
+					gte(yabaStatAnchors.at, new Date(at.getTime() - BACKFILL_REFRESH_MS)),
+					lte(yabaStatAnchors.at, at),
+					isNotNull(yabaStatAnchors.xanax),
+					isNotNull(yabaStatAnchors.activitySeconds),
+				),
+			);
+		const covered = new Set(coveredRows.map((row) => row.tornId));
+		for (const member of members) {
+			if (covered.has(member.tornId)) continue;
+			throwIfAborted(signal);
 			try {
 				const values = await fetchHistoricalStats(member.tornId, at.getTime());
 				if (Object.values(values).every((value) => value === null)) continue;
+				const anchor = anchorValues(values);
 				await db
 					.insert(yabaStatAnchors)
 					.values({
@@ -451,10 +538,18 @@ export async function backfillMemberAnchors(): Promise<number> {
 						at,
 						source: "historical",
 						partial: true,
-						...anchorValues(values),
+						...anchor,
 					})
-					.onConflictDoNothing({
+					// Older rows may exist at this exact boundary with null
+					// counters (Torn omits zero-valued history), so refresh them
+					// rather than leaving the gap in place.
+					.onConflictDoUpdate({
 						target: [yabaStatAnchors.tornId, yabaStatAnchors.at],
+						set: {
+							source: "historical",
+							partial: true,
+							...anchor,
+						},
 					});
 				stored++;
 			} catch (error) {
@@ -465,6 +560,16 @@ export async function backfillMemberAnchors(): Promise<number> {
 		}
 	}
 	return stored;
+}
+
+/** Unwraps Drizzle's wrapper so the underlying PostgreSQL error is visible. */
+function errorDetail(error: unknown): string {
+	if (!(error instanceof Error)) return String(error);
+	const cause = (error as { cause?: unknown }).cause;
+	if (cause instanceof Error && cause.message) {
+		return `${error.message} (${cause.message})`;
+	}
+	return error.message;
 }
 
 /** Refreshes FFScouter battle-score estimates (batched by the shared client). */
@@ -509,15 +614,13 @@ export async function refreshBattleEstimates(): Promise<number> {
 			} catch (error) {
 				// One bad row must not discard every estimate for the run.
 				logger.warn(
-					`YABA battle estimate upsert failed for ${result.player_id}: ${error instanceof Error ? error.message : String(error)}`,
+					`YABA battle estimate upsert failed for ${result.player_id}: ${errorDetail(error)}`,
 				);
 			}
 		}
 		return stored;
 	} catch (error) {
-		logger.warn(
-			`YABA battle estimate refresh failed: ${error instanceof Error ? error.message : String(error)}`,
-		);
+		logger.warn(`YABA battle estimate refresh failed: ${errorDetail(error)}`);
 		return 0;
 	}
 }
@@ -735,7 +838,10 @@ export async function dispatchYabaCharts(latest: {
 }
 
 /** Shared orchestration used by both the nightly worker and manual triggers. */
-export async function runYabaCollection(kind: "nightly" | "backfill"): Promise<{
+export async function runYabaCollection(
+	kind: "nightly" | "backfill",
+	signal?: AbortSignal,
+): Promise<{
 	counters: Record<string, number>;
 	keyCount: number;
 }> {
@@ -752,9 +858,9 @@ export async function runYabaCollection(kind: "nightly" | "backfill"): Promise<{
 		counters.members = roster.members;
 
 		if (kind === "backfill") {
-			counters.historicalAnchors = await backfillMemberAnchors();
+			counters.historicalAnchors = await backfillMemberAnchors(signal);
 		}
-		counters.anchors = await collectMemberAnchors();
+		counters.anchors = await collectMemberAnchors(signal);
 		counters.estimates = await refreshBattleEstimates();
 		const { snapshots, latest } = await computeAndStoreRankings();
 		counters.snapshots = snapshots;

@@ -17,6 +17,7 @@ import {
 import { startFactionAttackFeedWorker } from "./merc/faction-attack-feed-worker";
 import { startMercAttackValidatorWorker } from "./merc/merc-attack-validator-worker";
 import { startMercContractWorker } from "./merc/merc-contract-worker";
+import { startPersonalAttackFeedWorker } from "./merc/personal-attack-feed-worker";
 import { startLogManager } from "./personal/log-manager";
 import { startPersonalReferenceSync } from "./personal/references";
 import { startPersonalStateSync } from "./personal/states";
@@ -256,6 +257,12 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 		description:
 			"10-second shared /v2/faction/attacks ingester for the Subversive family factions (single source of truth for merc hit validation and Retal tracking)",
 		start: startFactionAttackFeedWorker,
+	},
+	{
+		id: "subversive:personal_attack_feed",
+		description:
+			"Owner personal-key /v2/user/attacks feed that records mercenary hits while the owner is between Subversive family factions",
+		start: startPersonalAttackFeedWorker,
 	},
 	{
 		id: "subversive:retal_tracker",

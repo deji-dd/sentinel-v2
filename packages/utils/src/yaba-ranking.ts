@@ -38,7 +38,7 @@ export const YABA_METRIC_LABELS: Record<YabaMetric, string> = {
 	activity: "Hours active",
 	hits: "Ranked war hits",
 	revives: "Revives given",
-	battle: "Battle score (FFScouter)",
+	battle: "Battlestats",
 	winRate: "Attack win rate",
 	damagePerHit: "Damage per hit",
 	critRate: "Critical hit rate",
@@ -224,22 +224,28 @@ function percentile(value: number, all: number[]): number {
 	return ((below + equal / 2) / all.length) * 100;
 }
 
-function averageRanked(values: number[]): number[] {
-	const order = values
-		.map((value, index) => ({ value, index }))
-		.sort((a, b) => b.value - a.value);
-	const ranks = new Array<number>(values.length).fill(0);
+/**
+ * Assigns average ranks to an already-sorted list. Items are only considered
+ * tied when `isTie` says so; a tie-break on battlestats therefore produces
+ * distinct ranks even when two entities share the same score.
+ */
+function averageRankedBy<T>(
+	items: T[],
+	isTie: (a: T, b: T) => boolean,
+): number[] {
+	const ranks = new Array<number>(items.length).fill(0);
 	let position = 0;
-	while (position < order.length) {
+	while (position < items.length) {
+		const anchor = items[position];
+		if (anchor === undefined) break;
 		let end = position + 1;
-		while (end < order.length && order[end]?.value === order[position]?.value) {
+		while (end < items.length) {
+			const candidate = items[end];
+			if (candidate === undefined || !isTie(anchor, candidate)) break;
 			end++;
 		}
 		const rank = (position + 1 + end) / 2;
-		for (let cursor = position; cursor < end; cursor++) {
-			const entry = order[cursor];
-			if (entry) ranks[entry.index] = rank;
-		}
+		for (let cursor = position; cursor < end; cursor++) ranks[cursor] = rank;
 		position = end;
 	}
 	return ranks;
@@ -270,6 +276,10 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 		number,
 		Partial<Record<YabaMetric, number[]>>
 	>();
+	// Battlestats are also tracked outside the selected metrics so ties can be
+	// broken by them even when the preset does not score battlestats.
+	const memberBattlestats = new Map<number, number>();
+	const factionBattlestats = new Map<number, number[]>();
 	const entitySizes = new Map<number, number>();
 	const entityLabels = new Map<
 		number,
@@ -301,6 +311,8 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 			);
 		}
 
+		const battlestats = estimate?.score ?? null;
+
 		if (input.scope === "member") {
 			entityValues.set(member.tornId, components);
 			entityLabels.set(member.tornId, {
@@ -308,6 +320,9 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 				factionId: member.factionId,
 			});
 			entitySizes.set(member.tornId, 1);
+			if (battlestats !== null) {
+				memberBattlestats.set(member.tornId, battlestats);
+			}
 		} else {
 			const existing = factionMemberValues.get(member.factionId) ?? {};
 			for (const metric of input.metrics) {
@@ -324,6 +339,24 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 				member.factionId,
 				(entitySizes.get(member.factionId) ?? 0) + 1,
 			);
+			if (battlestats !== null) {
+				const values = factionBattlestats.get(member.factionId) ?? [];
+				values.push(battlestats);
+				factionBattlestats.set(member.factionId, values);
+			}
+		}
+	}
+
+	// Battlestats used only for tie-breaking: the member estimate itself, or the
+	// same per-faction median used by the scoring component.
+	const battlestatsById = new Map<number, number | null>();
+	if (input.scope === "member") {
+		for (const [id, value] of memberBattlestats) {
+			battlestatsById.set(id, value);
+		}
+	} else {
+		for (const [id, values] of factionBattlestats) {
+			battlestatsById.set(id, median(values));
 		}
 	}
 
@@ -377,13 +410,30 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 			unrankedCount++;
 			continue;
 		}
-		scoreById.set(entityId, weighted / totalWeight);
+		// Round here, not just when building the row: the persisted score is the
+		// tie-break boundary, so two factions that display the same 2-decimal
+		// score must be ranked by battlestats rather than by sub-0.01 noise.
+		scoreById.set(entityId, Number((weighted / totalWeight).toFixed(2)));
 	}
 
-	const sortedIds = [...scoreById.keys()].sort(
-		(a, b) => (scoreById.get(b) ?? 0) - (scoreById.get(a) ?? 0),
-	);
-	const ranks = averageRanked(sortedIds.map((id) => scoreById.get(id) ?? 0));
+	// Score decides the order; ties fall back to battlestats (higher first,
+	// missing values last) so a tie never leaves the ranking ambiguous.
+	const sortedIds = [...scoreById.keys()].sort((a, b) => {
+		const scoreDifference = (scoreById.get(b) ?? 0) - (scoreById.get(a) ?? 0);
+		if (scoreDifference !== 0) return scoreDifference;
+		const left = battlestatsById.get(a) ?? null;
+		const right = battlestatsById.get(b) ?? null;
+		if (left === null && right === null) return 0;
+		if (left === null) return 1;
+		if (right === null) return -1;
+		return right - left;
+	});
+	const ranks = averageRankedBy(sortedIds, (a, b) => {
+		if ((scoreById.get(a) ?? 0) !== (scoreById.get(b) ?? 0)) return false;
+		return (
+			(battlestatsById.get(a) ?? null) === (battlestatsById.get(b) ?? null)
+		);
+	});
 	const rows: YabaRankingRow[] = sortedIds.map((id, index) => {
 		const components = entityValues.get(id) ?? {};
 		const available = input.metrics.filter(
@@ -391,19 +441,29 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 				components[metric] !== null && components[metric] !== undefined,
 		).length;
 		const label = entityLabels.get(id);
+		const sampleSize = entitySizes.get(id) ?? 1;
+		// For factions the median can be non-null while only a fraction of the
+		// roster has data. Reporting member coverage here makes a faction that
+		// is scored from 63/98 members visibly less reliable than one scored
+		// from 87/89.
+		const coverage =
+			input.scope === "faction"
+				? input.metrics.reduce((total, metric) => {
+						const withData = factionMemberValues.get(id)?.[metric]?.length ?? 0;
+						return total + withData / Math.max(1, sampleSize);
+					}, 0) / Math.max(1, input.metrics.length)
+				: available / Math.max(1, input.metrics.length);
 		return {
 			id,
 			name: label?.name ?? `${input.scope} ${id}`,
 			factionId: label?.factionId ?? null,
-			score: Number((scoreById.get(id) ?? 0).toFixed(2)),
+			score: scoreById.get(id) ?? 0,
 			rank: ranks[index] ?? index + 1,
 			components: Object.fromEntries(
 				input.metrics.map((metric) => [metric, components[metric] ?? null]),
 			) as Partial<Record<YabaMetric, number | null>>,
-			sampleSize: entitySizes.get(id) ?? 1,
-			coverage: Number(
-				(available / Math.max(1, input.metrics.length)).toFixed(2),
-			),
+			sampleSize,
+			coverage: Number(coverage.toFixed(2)),
 			...(input.scope === "faction"
 				? { membersCount: entitySizes.get(id) ?? 0 }
 				: {}),

@@ -1,0 +1,1 @@
+ALTER TABLE "yaba_battle_estimates" ALTER COLUMN "fair_fight" SET DATA TYPE double precision;

@@ -1,0 +1,1 @@
+ALTER TABLE "yaba_stat_anchors" ALTER COLUMN "damage_total" SET DATA TYPE bigint;

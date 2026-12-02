@@ -218,7 +218,7 @@ async function creditAttackAgainstContracts(
 				: Date.now();
 		const hitDate = new Date(hitTimestampMs);
 
-		await recordMercContractHit({
+		const recorded = await recordMercContractHit({
 			contractId: contract.id,
 			guildId: contract.guildId,
 			attackId: attack.attackId,
@@ -233,6 +233,17 @@ async function creditAttackAgainstContracts(
 			payoutValue,
 			timestamp: hitDate,
 		});
+
+		// The personal-key feed and the faction feed can both surface the same
+		// attack. `isAttackProcessed` above is only a read, so the insert's unique
+		// (contract, attack) constraint is the real authority: if it did not insert,
+		// this is a duplicate and must not log, down the target or count again.
+		if (!recorded) {
+			logger.debug(
+				`Skipped duplicate merc attack ${attack.attackId} for contract ${contract.id}.`,
+			);
+			continue;
+		}
 
 		logger.info(
 			`Validated merc hit: ${attack.attackerName} [${attack.attackerId}] ${attack.result} ${attack.defenderName} [${attack.defenderId}] ($${payoutValue.toLocaleString()}${attack.isStricken ? " STRICKEN" : ""}${unpaidReason ? ` [${unpaidReason.toUpperCase()}]` : ""})`,

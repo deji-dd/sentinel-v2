@@ -53,6 +53,11 @@ export const WORKER_STATE_IDS = {
 	capitalAlerts: "capital:alerts",
 	/** YABA faction report collector cursor and last successful run. */
 	yabaCollector: "yaba:collector",
+	/**
+	 * Owner personal-key attack feed cursor, used to credit mercenary hits while
+	 * the owner is outside a Subversive family faction.
+	 */
+	personalAttackFeed: "subversive:personal_attack_feed",
 } as const;
 
 export type WorkerStateId =

@@ -274,7 +274,7 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 			metrics: YABA_METRIC_LABELS,
 			windows: YABA_WINDOWS,
 			notes: [
-				"Battle scores are FFScouter estimates with provider/source metadata.",
+				"Battlestats are FFScouter estimates with provider/source metadata.",
 				"Activity hours come from Torn's cumulative time-played stat.",
 				"Ranked-war hits, revives and Xanax come from public personal-stat deltas.",
 				"Missing data is excluded rather than scored as zero.",

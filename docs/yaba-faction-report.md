@@ -15,7 +15,7 @@ collected or stored for this feature.
 | Faction details    | `/faction/{id}/basic`                            | Name, tag, leader, size, respect                                                                                    |
 | Roster             | `/faction/{id}/members`                          | Members, `days_in_faction`, last action                                                                             |
 | Faction list       | `faction_role_mappings` for `ALLIANCE_GUILD_ID`  | The alliance verification faction map                                                                               |
-| Battle score       | FFScouter via `getPlayerStats()`                 | `bs_estimate` with provider/source metadata                                                                         |
+| Battlestats        | FFScouter via `getPlayerStats()`                 | `bs_estimate` with provider/source metadata                                                                         |
 
 `data/faction-alliances.snapshot.json` is deliberately **not** used: it only
 powers the `/alliance-map` territory PNG.
@@ -28,9 +28,11 @@ Pure implementation: `packages/utils/src/yaba-ranking.ts`.
 - Factions use the **median** of their members' values per metric; members use
   their own values.
 - Default preset matches the sheet minus ranked-war hits: 3-month Xanax, hours
-  active, and FFScouter battle score (revives replaces the combat primary for
+  active, and FFScouter battlestats (revives replaces the combat primary for
   revive factions), equal weights. Ranked-war hits is a secondary, opt-in
   signal.
+- Ties are broken by battlestats, so two factions with the same score are ranked
+  by their battlestats value rather than sharing a rank.
 - Selectable secondary signals: ranked-war hits, attack win rate, damage per
   hit, critical hit rate, revive skill. Custom combos use the same formula.
 - Windows: 1d / 7d / 30d / 90d. Values are cumulative-stat deltas between the
