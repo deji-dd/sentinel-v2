@@ -44,6 +44,10 @@ export interface MercContractRule {
 	mode: MercContractMode;
 	hitPrice: number;
 	strickenHitPrice: number | null;
+	/** Optional start offset for this rule (minutes before war start).
+	 *  When set, targets matching this rule only become eligible after this offset.
+	 *  Null means use contract-level startMinutesBeforeWar default. */
+	startMinutesBeforeWar?: number | null;
 }
 
 /** The target facts a rule is evaluated against. */
@@ -81,6 +85,7 @@ export function createDefaultMercRule(
 				: overrides.strickenHitPrice === null
 					? null
 					: Math.max(0, Number(overrides.strickenHitPrice)),
+		startMinutesBeforeWar: overrides.startMinutesBeforeWar ?? null,
 	};
 }
 
@@ -124,6 +129,7 @@ export function normalizeMercRule(value: unknown): MercContractRule | null {
 	const offlineDurationRaw = value.offlineDurationMinutes;
 	const hitPriceRaw = value.hitPrice;
 	const strickenHitPriceRaw = value.strickenHitPrice;
+	const startMinutesBeforeWarRaw = value.startMinutesBeforeWar;
 
 	return {
 		id:
@@ -152,6 +158,11 @@ export function normalizeMercRule(value: unknown): MercContractRule | null {
 			strickenHitPriceRaw === null || strickenHitPriceRaw === undefined
 				? null
 				: Math.max(0, Number(strickenHitPriceRaw)),
+		startMinutesBeforeWar:
+			startMinutesBeforeWarRaw === null ||
+			startMinutesBeforeWarRaw === undefined
+				? null
+				: Math.max(0, Number(startMinutesBeforeWarRaw)),
 	};
 }
 
@@ -194,6 +205,7 @@ export function synthesizeMercRuleFromLegacy(input: {
 		mode: input.mode,
 		hitPrice: input.hitPrice ?? 0,
 		strickenHitPrice: input.strickenHitPrice ?? null,
+		startMinutesBeforeWar: null, // Legacy rules use contract-level default
 	});
 }
 
@@ -359,3 +371,56 @@ export {
 	isMuggedResult,
 	isMercModePrimaryResult,
 };
+
+/**
+ * Checks if a contract is an upcoming war contract (has warStart timestamp and is upcoming/active).
+ */
+export function isUpcomingWarContract(contract: {
+	warStart: number | null;
+	warStatusAtCreation: "no_war" | "upcoming" | "active";
+}): boolean {
+	return (
+		contract.warStart !== null &&
+		(contract.warStatusAtCreation === "upcoming" ||
+			contract.warStatusAtCreation === "active")
+	);
+}
+
+/**
+ * Gets the effective start minutes before war for a rule.
+ * If the rule has its own startMinutesBeforeWar, use that.
+ * Otherwise fall back to the contract-level startMinutesBeforeWar.
+ */
+export function getEffectiveStartMinutesBeforeWar(
+	rule: MercContractRule,
+	contractStartMinutesBeforeWar: number | null,
+): number | null {
+	return rule.startMinutesBeforeWar ?? contractStartMinutesBeforeWar;
+}
+
+/**
+ * Checks if a target matching a rule is eligible for alerting based on war start time.
+ * Returns true if the rule's start offset has elapsed (or if no war/offset).
+ */
+export function isRuleStartOffsetElapsed(
+	rule: MercContractRule,
+	contract: {
+		warStart: number | null;
+		startMinutesBeforeWar: number | null;
+		warStatusAtCreation: "no_war" | "upcoming" | "active";
+	},
+	nowSec: number,
+): boolean {
+	// Not a war contract or no war start time = always eligible
+	if (!isUpcomingWarContract(contract)) return true;
+	if (contract.warStart === null) return true;
+
+	const effectiveOffset = getEffectiveStartMinutesBeforeWar(
+		rule,
+		contract.startMinutesBeforeWar,
+	);
+	if (effectiveOffset === null) return true; // No offset = eligible immediately at contract start
+
+	const eligibleAtSec = contract.warStart - effectiveOffset * 60;
+	return nowSec >= eligibleAtSec;
+}

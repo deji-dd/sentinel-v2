@@ -182,12 +182,10 @@ function ContractModeSelector({
 	value,
 	onChange,
 	disabled = false,
-	allowMug = false,
 }: {
 	value: "hospitalize" | "assist" | "mug";
 	onChange: (mode: "hospitalize" | "assist" | "mug") => void;
 	disabled?: boolean;
-	allowMug?: boolean;
 }) {
 	return (
 		<div className="space-y-2">
@@ -222,24 +220,22 @@ function ContractModeSelector({
 				>
 					Assist
 				</Button>
-				{allowMug ? (
-					<Button
-						type="button"
-						size="sm"
-						variant={value === "mug" ? "default" : "outline"}
-						disabled={disabled}
-						onClick={() => onChange("mug")}
-						className="h-auto py-2 text-xs rounded-xl col-span-2"
-					>
-						Mug — finishing hit must be a Mugged result
-					</Button>
-				) : null}
+				<Button
+					type="button"
+					size="sm"
+					variant={value === "mug" ? "default" : "outline"}
+					disabled={disabled}
+					onClick={() => onChange("mug")}
+					className="h-auto py-2 text-xs rounded-xl col-span-2"
+				>
+					Mug — finishing hit must be a Mugged result
+				</Button>
 			</div>
 			<p className="text-[11px] text-muted-foreground leading-relaxed">
 				{value === "assist"
 					? 'Mercenaries chip the target\'s life down and do NOT finish it. A Torn "Assist" result is paid at the standard hit value; a mercenary who finishes the target themselves is recorded but not paid. Stricken pricing does not apply in this mode.'
 					: value === "mug"
-						? 'Offensive mercing: only a Torn "Mugged" finishing hit is paid. A hospitalization is recorded but not paid.'
+						? 'Only a Torn "Mugged" finishing hit is paid. A hospitalization is recorded but not paid.'
 						: "Mercenaries land the finishing hit. Only a hospitalization is paid."}
 			</p>
 		</div>
@@ -521,46 +517,12 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		"hospitalize",
 	);
 	const [levelRange, setLevelRange] = useState<[number, number]>([1, 100]);
-	const [offensiveMercing, setOffensiveMercing] = useState(false);
 	const [rules, setRules] = useState<MercRuleDraft[]>([]);
-	const allowMug =
-		offensiveMercing && (validatedFaction?.warStatus ?? "no_war") !== "no_war";
-
-	useEffect(() => {
-		if (allowMug) return;
-		if (mode === "mug") setMode("hospitalize");
-		if (rules.some((rule) => rule.mode === "mug")) {
-			setRules((prev) =>
-				prev.map((rule) =>
-					rule.mode === "mug" ? { ...rule, mode: "hospitalize" } : rule,
-				),
-			);
-		}
-	}, [allowMug, mode, rules]);
-
-	// Form: Terms on War Start (Upcoming War with startMinutesBeforeWar > 0)
-	const [changeTermsOnWarStart, setChangeTermsOnWarStart] = useState(false);
-	const [warStartOnline, setWarStartOnline] = useState(true);
-	const [warStartIdle, setWarStartIdle] = useState(false);
-	const [warStartOffline, setWarStartOffline] = useState(false);
-	const [warStartIdleDuration, setWarStartIdleDuration] = useState<number>(15);
-	const [warStartOfflineMinEnabled, setWarStartOfflineMinEnabled] =
-		useState(false);
-	const [warStartOfflineMinDuration, setWarStartOfflineMinDuration] =
-		useState<number>(15);
-	const [warStartStrickenMode, setWarStartStrickenMode] =
-		useState<MercStrickenMode>("none");
-	const [warStartLevelRange, setWarStartLevelRange] = useState<
-		[number, number]
-	>([1, 100]);
 
 	// Form: Hit Payouts
 	const [hitPrice, setHitPrice] = useState<string>("3000000");
 	const [strickenHitPrice, setStrickenHitPrice] = useState<string>("4000000");
 	const [autoStopPrice, setAutoStopPrice] = useState<string>("");
-	const [warStartHitPrice, setWarStartHitPrice] = useState<string>("3000000");
-	const [warStartStrickenHitPrice, setWarStartStrickenHitPrice] =
-		useState<string>("4000000");
 
 	// Target Exclusions (Add Modal)
 	const [factionMembers, setFactionMembers] = useState<FactionMember[]>([]);
@@ -609,23 +571,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	const [editMode, setEditMode] = useState<"hospitalize" | "assist" | "mug">(
 		"hospitalize",
 	);
-	const [editOffensiveMercing, setEditOffensiveMercing] = useState(false);
 	const [editRules, setEditRules] = useState<MercRuleDraft[]>([]);
-	const editAllowMug =
-		editOffensiveMercing &&
-		(editingContract?.warStatusAtCreation ?? "no_war") !== "no_war";
-
-	useEffect(() => {
-		if (editAllowMug) return;
-		if (editMode === "mug") setEditMode("hospitalize");
-		if (editRules.some((rule) => rule.mode === "mug")) {
-			setEditRules((prev) =>
-				prev.map((rule) =>
-					rule.mode === "mug" ? { ...rule, mode: "hospitalize" } : rule,
-				),
-			);
-		}
-	}, [editAllowMug, editMode, editRules]);
 
 	const [editLevelRange, setEditLevelRange] = useState<[number, number]>([
 		1, 100,
@@ -634,26 +580,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	const [editStrickenHitPrice, setEditStrickenHitPrice] =
 		useState<string>("4000000");
 	const [editAutoStopPrice, setEditAutoStopPrice] = useState<string>("");
-	const [editChangeTermsOnWarStart, setEditChangeTermsOnWarStart] =
-		useState(false);
-	const [editWarStartOnline, setEditWarStartOnline] = useState(true);
-	const [editWarStartIdle, setEditWarStartIdle] = useState(false);
-	const [editWarStartOffline, setEditWarStartOffline] = useState(false);
-	const [editWarStartIdleDuration, setEditWarStartIdleDuration] =
-		useState<number>(15);
-	const [editWarStartOfflineMinEnabled, setEditWarStartOfflineMinEnabled] =
-		useState(false);
-	const [editWarStartOfflineMinDuration, setEditWarStartOfflineMinDuration] =
-		useState<number>(15);
-	const [editWarStartStrickenMode, setEditWarStartStrickenMode] =
-		useState<MercStrickenMode>("none");
-	const [editWarStartLevelRange, setEditWarStartLevelRange] = useState<
-		[number, number]
-	>([1, 100]);
-	const [editWarStartHitPrice, setEditWarStartHitPrice] =
-		useState<string>("3000000");
-	const [editWarStartStrickenHitPrice, setEditWarStartStrickenHitPrice] =
-		useState<string>("4000000");
 	const [editFactionMembers, setEditFactionMembers] = useState<FactionMember[]>(
 		[],
 	);
@@ -711,23 +637,12 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setIdleDuration(15);
 		setStrickenMode("none");
 		setMode("hospitalize");
-		setOffensiveMercing(false);
 		setRules([]);
 		setLevelRange([1, 100]);
 
 		setHitPrice("3000000");
 		setStrickenHitPrice("4000000");
 		setAutoStopPrice("");
-		setWarStartHitPrice("3000000");
-		setWarStartStrickenHitPrice("4000000");
-
-		setChangeTermsOnWarStart(false);
-		setWarStartOnline(true);
-		setWarStartIdle(false);
-		setWarStartOffline(false);
-		setWarStartIdleDuration(15);
-		setWarStartStrickenMode("none");
-		setWarStartLevelRange([1, 100]);
 
 		setFactionMembers([]);
 		setExcludedMembers([]);
@@ -838,45 +753,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 			return;
 		}
 
-		if (
-			changeTermsOnWarStart &&
-			!warStartOnline &&
-			!warStartIdle &&
-			!warStartOffline
-		) {
-			toast(
-				"Please select at least one war-start status (Online, Idle, or Offline).",
-				"error",
-			);
-			return;
-		}
-
-		if (offensiveMercing && validatedFaction.warStatus === "no_war") {
-			toast(
-				"Offensive mercing is only available for an active or upcoming war.",
-				"error",
-			);
-			return;
-		}
-		if (
-			(mode === "mug" || rules.some((rule) => rule.mode === "mug")) &&
-			!allowMug
-		) {
-			toast("Mug mode requires offensive mercing on a war contract.", "error");
-			return;
-		}
-		if (
-			offensiveMercing &&
-			mode !== "mug" &&
-			!rules.some((rule) => rule.mode === "mug")
-		) {
-			toast(
-				"Offensive mercing requires Mug mode or at least one Mug rule.",
-				"error",
-			);
-			return;
-		}
-
 		setIsSubmitting(true);
 
 		try {
@@ -953,7 +829,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					levelRange,
 				},
 				mode,
-				offensiveMercing,
 				rules,
 				hitPrice: Math.max(0, Number(hitPrice) || 0),
 				strickenHitPrice:
@@ -963,43 +838,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 				autoStopPrice: autoStopPrice
 					? Math.max(0, Number(autoStopPrice))
 					: null,
-				changeTermsOnWarStart:
-					validatedFaction.warStatus === "upcoming" &&
-					startMinutesBeforeWar > 0 &&
-					changeTermsOnWarStart,
-				warStartTerms:
-					validatedFaction.warStatus === "upcoming" &&
-					startMinutesBeforeWar > 0 &&
-					changeTermsOnWarStart
-						? {
-								statuses: {
-									online: warStartOnline,
-									idle: warStartIdle,
-									offline: warStartOffline,
-								},
-								idleDurationMinutes: warStartIdle ? warStartIdleDuration : null,
-								offlineDurationMinutes:
-									warStartOffline && warStartOfflineMinEnabled
-										? warStartOfflineMinDuration
-										: null,
-								strickenMode: mode === "assist" ? "none" : warStartStrickenMode,
-								levelRange: warStartLevelRange,
-							}
-						: null,
-				warStartHitPrice:
-					validatedFaction.warStatus === "upcoming" &&
-					startMinutesBeforeWar > 0 &&
-					changeTermsOnWarStart
-						? Math.max(0, Number(warStartHitPrice) || 0)
-						: null,
-				warStartStrickenHitPrice:
-					validatedFaction.warStatus === "upcoming" &&
-					startMinutesBeforeWar > 0 &&
-					changeTermsOnWarStart &&
-					mode !== "assist" &&
-					warStartStrickenMode !== "none"
-						? Math.max(0, Number(warStartStrickenHitPrice) || 0)
-						: null,
 				excludedMembers,
 			};
 
@@ -1226,7 +1064,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setEditOfflineMinDuration(contract.terms.offlineDurationMinutes ?? 15);
 		setEditStrickenMode(contract.terms.strickenMode ?? "none");
 		setEditMode(contract.mode ?? "hospitalize");
-		setEditOffensiveMercing(Boolean(contract.offensiveMercing));
 		setEditRules(
 			(contract.rules ?? []).map((rule) => createMercRuleDraft(rule)),
 		);
@@ -1238,36 +1075,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		);
 		setEditAutoStopPrice(
 			contract.autoStopPrice ? String(contract.autoStopPrice) : "",
-		);
-
-		setEditChangeTermsOnWarStart(Boolean(contract.changeTermsOnWarStart));
-		setEditWarStartOnline(
-			Boolean(contract.warStartTerms?.statuses?.online ?? true),
-		);
-		setEditWarStartIdle(
-			Boolean(contract.warStartTerms?.statuses?.idle ?? false),
-		);
-		setEditWarStartOffline(
-			Boolean(contract.warStartTerms?.statuses?.offline ?? false),
-		);
-		setEditWarStartIdleDuration(
-			contract.warStartTerms?.idleDurationMinutes ?? 15,
-		);
-		setEditWarStartOfflineMinEnabled(
-			contract.warStartTerms?.offlineDurationMinutes != null,
-		);
-		setEditWarStartOfflineMinDuration(
-			contract.warStartTerms?.offlineDurationMinutes ?? 15,
-		);
-		setEditWarStartStrickenMode(contract.warStartTerms?.strickenMode ?? "none");
-		setEditWarStartLevelRange(contract.warStartTerms?.levelRange ?? [1, 100]);
-		setEditWarStartHitPrice(
-			contract.warStartHitPrice ? String(contract.warStartHitPrice) : "3000000",
-		);
-		setEditWarStartStrickenHitPrice(
-			contract.warStartStrickenHitPrice
-				? String(contract.warStartStrickenHitPrice)
-				: "4000000",
 		);
 
 		setEditExcludedMembers(
@@ -1310,19 +1117,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		if (!editOnlineStatus && !editIdleStatus && !editOfflineStatus) {
 			toast(
 				"Please select at least one status (Online, Idle, or Offline).",
-				"error",
-			);
-			return;
-		}
-
-		if (
-			editChangeTermsOnWarStart &&
-			!editWarStartOnline &&
-			!editWarStartIdle &&
-			!editWarStartOffline
-		) {
-			toast(
-				"Please select at least one war-start status (Online, Idle, or Offline).",
 				"error",
 			);
 			return;
@@ -1379,15 +1173,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 			// decides whether a pre-war window exists at all, so the slider gates it.
 			// Once the contract is live that slider is gone, so the stored contract
 			// and the operator's checkbox are authoritative instead — otherwise a
-			// live contract could never have its override cleared.
-			const warStartTermsEnabled =
-				editingContract.warStatusAtCreation === "upcoming" &&
-				(isLiveEdit
-					? editChangeTermsOnWarStart
-					: calculatedMinutesBeforeWar !== null &&
-						calculatedMinutesBeforeWar > 0 &&
-						editChangeTermsOnWarStart);
-
 			const payload = {
 				startTime: finalStartTime,
 				startImmediately: isLiveEdit
@@ -1419,7 +1204,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					levelRange: editLevelRange,
 				},
 				mode: editMode,
-				offensiveMercing: editOffensiveMercing,
 				rules: editRules,
 				hitPrice: isLiveEdit
 					? editingContract.hitPrice
@@ -1428,35 +1212,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					? editingContract.strickenHitPrice
 					: editMode !== "assist" && editStrickenMode !== "none"
 						? Math.max(0, Number(editStrickenHitPrice) || 0)
-						: null,
-				changeTermsOnWarStart: warStartTermsEnabled,
-				warStartTerms: warStartTermsEnabled
-					? {
-							statuses: {
-								online: editWarStartOnline,
-								idle: editWarStartIdle,
-								offline: editWarStartOffline,
-							},
-							idleDurationMinutes: editWarStartIdle
-								? editWarStartIdleDuration
-								: null,
-							offlineDurationMinutes:
-								editWarStartOffline && editWarStartOfflineMinEnabled
-									? editWarStartOfflineMinDuration
-									: null,
-							strickenMode:
-								editMode === "assist" ? "none" : editWarStartStrickenMode,
-							levelRange: editWarStartLevelRange,
-						}
-					: null,
-				warStartHitPrice: warStartTermsEnabled
-					? Math.max(0, Number(editWarStartHitPrice) || 0)
-					: null,
-				warStartStrickenHitPrice:
-					warStartTermsEnabled &&
-					editMode !== "assist" &&
-					editWarStartStrickenMode !== "none"
-						? Math.max(0, Number(editWarStartStrickenHitPrice) || 0)
 						: null,
 				autoStopPrice: editAutoStopPrice
 					? Math.max(0, Number(editAutoStopPrice))
@@ -2638,33 +2393,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 											</h3>
 										</div>
 
-										{validatedFaction &&
-										validatedFaction.warStatus !== "no_war" ? (
-											<div className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-1">
-												<label className="flex items-center gap-2 text-xs font-semibold text-foreground">
-													<Checkbox
-														checked={offensiveMercing}
-														onCheckedChange={(checked) => {
-															const next = checked === true;
-															setOffensiveMercing(next);
-															if (!next) setRules([]);
-														}}
-													/>
-													Offensive Mercing
-												</label>
-												<p className="text-[11px] text-muted-foreground leading-relaxed">
-													Only available during an active or upcoming war.
-													Unlocks Mug mode and per-target rule sets.
-												</p>
-											</div>
-										) : null}
-
-										<ContractModeSelector
-											value={mode}
-											onChange={setMode}
-											allowMug={allowMug}
-										/>
-
+										<ContractModeSelector value={mode} onChange={setMode} />
 										{/* Status Checkboxes */}
 										<div className="space-y-3">
 											<span className="text-xs font-medium text-foreground block">
@@ -2797,7 +2526,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 										<MercRuleSetEditor
 											rules={rules}
 											onChange={setRules}
-											allowMug={allowMug}
 											defaultHitPrice={Math.max(0, Number(hitPrice) || 0)}
 											defaultStrickenPrice={Math.max(
 												0,
@@ -2907,193 +2635,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 											</div>
 										</div>
 									</div>
-
-									{/* Upcoming War Special: Change Terms on War Start */}
-									{validatedFaction?.warStatus === "upcoming" &&
-										startMinutesBeforeWar > 0 && (
-											<div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-4">
-												<div className="flex items-center gap-2">
-													<Checkbox
-														id="change-terms-war-start"
-														checked={changeTermsOnWarStart}
-														onCheckedChange={(c) =>
-															setChangeTermsOnWarStart(Boolean(c))
-														}
-													/>
-													<label
-														htmlFor="change-terms-war-start"
-														className="text-xs font-semibold text-amber-700 dark:text-amber-300 cursor-pointer flex items-center gap-1.5"
-													>
-														<Sliders className="size-3.5" />
-														Change terms on war start
-													</label>
-												</div>
-
-												{changeTermsOnWarStart && (
-													<div className="space-y-4 pt-3 border-t border-amber-500/20">
-														<span className="text-xs font-semibold text-foreground block">
-															War-Start Terms:
-														</span>
-
-														<div className="flex flex-wrap items-center gap-6">
-															<div className="flex items-center gap-2">
-																<Checkbox
-																	id="war-term-online"
-																	checked={warStartOnline}
-																	onCheckedChange={(c) =>
-																		setWarStartOnline(Boolean(c))
-																	}
-																/>
-																<label
-																	htmlFor="war-term-online"
-																	className="text-xs text-foreground cursor-pointer font-medium"
-																>
-																	Online
-																</label>
-															</div>
-
-															<div className="flex items-center gap-2">
-																<Checkbox
-																	id="war-term-idle"
-																	checked={warStartIdle}
-																	onCheckedChange={(c) =>
-																		setWarStartIdle(Boolean(c))
-																	}
-																/>
-																<label
-																	htmlFor="war-term-idle"
-																	className="text-xs text-foreground cursor-pointer font-medium"
-																>
-																	Idle
-																</label>
-															</div>
-
-															<div className="flex items-center gap-2">
-																<Checkbox
-																	id="war-term-offline"
-																	checked={warStartOffline}
-																	onCheckedChange={(c) =>
-																		setWarStartOffline(Boolean(c))
-																	}
-																/>
-																<label
-																	htmlFor="war-term-offline"
-																	className="text-xs text-foreground cursor-pointer font-medium"
-																>
-																	Offline
-																</label>
-															</div>
-														</div>
-
-														{warStartIdle && (
-															<div className="pt-1 max-w-xs">
-																<label
-																	htmlFor="war-term-idle-minutes"
-																	className="text-xs text-muted-foreground block mb-1"
-																>
-																	Min Idle Duration (minutes)
-																</label>
-																<Input
-																	id="war-term-idle-minutes"
-																	type="number"
-																	min={1}
-																	max={1440}
-																	value={warStartIdleDuration}
-																	onChange={(e) => {
-																		const next = Number(e.target.value) || 15;
-																		setWarStartIdleDuration(next);
-																	}}
-																	className="h-9 text-xs rounded-xl font-mono"
-																	placeholder="15"
-																/>
-															</div>
-														)}
-
-														{/* Min Offline Duration (opt-in; unset by default) */}
-														{warStartOffline && (
-															<div className="pt-1 max-w-xs space-y-2">
-																<div className="flex items-center gap-2">
-																	<Checkbox
-																		id="war-term-offline-min-enabled"
-																		checked={warStartOfflineMinEnabled}
-																		onCheckedChange={(c) =>
-																			setWarStartOfflineMinEnabled(Boolean(c))
-																		}
-																	/>
-																	<label
-																		htmlFor="war-term-offline-min-enabled"
-																		className="text-xs text-muted-foreground cursor-pointer"
-																	>
-																		Require minimum minutes offline
-																	</label>
-																</div>
-																{warStartOfflineMinEnabled ? (
-																	<Input
-																		id="war-term-offline-minutes"
-																		type="number"
-																		min={1}
-																		max={1440}
-																		value={warStartOfflineMinDuration}
-																		onChange={(e) => {
-																			const next = Number(e.target.value) || 15;
-																			setWarStartOfflineMinDuration(next);
-																		}}
-																		className="h-9 text-xs rounded-xl font-mono"
-																		placeholder="15"
-																	/>
-																) : (
-																	<p className="text-[10px] text-muted-foreground">
-																		No minimum — any offline target qualifies.
-																	</p>
-																)}
-															</div>
-														)}
-
-														<div className="pt-2 border-t border-amber-500/20 space-y-2">
-															<div className="text-xs font-semibold text-foreground">
-																War-Start Stricken Hits
-															</div>
-															<StrickenModeSelector
-																value={
-																	mode === "assist"
-																		? "none"
-																		: warStartStrickenMode
-																}
-																onChange={setWarStartStrickenMode}
-																disabled={mode === "assist"}
-															/>
-														</div>
-
-														<div className="pt-2 border-t border-amber-500/20 space-y-2">
-															<div className="flex items-center justify-between text-xs">
-																<span className="font-medium text-foreground">
-																	War-Start Level Range
-																</span>
-																<span className="font-mono text-amber-600 dark:text-amber-400 font-bold">
-																	Levels {warStartLevelRange[0]} –{" "}
-																	{warStartLevelRange[1]}
-																</span>
-															</div>
-															<Slider
-																min={1}
-																max={100}
-																step={1}
-																value={[
-																	warStartLevelRange[0],
-																	warStartLevelRange[1],
-																]}
-																onValueChange={(val) => {
-																	const minVal = val[0] ?? 1;
-																	const maxVal = val[1] ?? 100;
-																	setWarStartLevelRange([minVal, maxVal]);
-																}}
-																className="py-2"
-															/>
-														</div>
-													</div>
-												)}
-											</div>
-										)}
 
 									{/* Target Exclusions (Add Modal) */}
 									{validatedFaction && (
@@ -3462,7 +3003,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 									value={editMode}
 									onChange={setEditMode}
 									disabled={isContractStarted}
-									allowMug={editAllowMug}
 								/>
 
 								{/* Status Checkboxes */}
@@ -3596,7 +3136,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 								<MercRuleSetEditor
 									rules={editRules}
 									onChange={setEditRules}
-									allowMug={editAllowMug}
 									allowPriceEdit={!isContractStarted}
 									defaultHitPrice={Math.max(0, Number(editHitPrice) || 0)}
 									defaultStrickenPrice={Math.max(
@@ -3719,255 +3258,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 									</div>
 								</div>
 							</div>
-
-							{/* 3. Upcoming War Special: Change Terms on War Start */}
-							{editingContract.warStatusAtCreation === "upcoming" &&
-								editStartMinutesBeforeWar > 0 && (
-									<div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-4">
-										<div className="flex items-center gap-2">
-											<Checkbox
-												id="edit-change-terms-war-start"
-												checked={editChangeTermsOnWarStart}
-												onCheckedChange={(c) =>
-													setEditChangeTermsOnWarStart(Boolean(c))
-												}
-											/>
-											<label
-												htmlFor="edit-change-terms-war-start"
-												className="text-xs font-semibold text-amber-700 dark:text-amber-300 cursor-pointer flex items-center gap-1.5"
-											>
-												<Sliders className="size-3.5" />
-												Change terms on war start
-											</label>
-										</div>
-
-										{editChangeTermsOnWarStart && (
-											<div className="space-y-4 pt-3 border-t border-amber-500/20">
-												<span className="text-xs font-semibold text-foreground block">
-													War-Start Terms:
-												</span>
-
-												<div className="flex flex-wrap items-center gap-6">
-													<div className="flex items-center gap-2">
-														<Checkbox
-															id="edit-war-term-online"
-															checked={editWarStartOnline}
-															onCheckedChange={(c) =>
-																setEditWarStartOnline(Boolean(c))
-															}
-														/>
-														<label
-															htmlFor="edit-war-term-online"
-															className="text-xs text-foreground cursor-pointer font-medium"
-														>
-															Online
-														</label>
-													</div>
-
-													<div className="flex items-center gap-2">
-														<Checkbox
-															id="edit-war-term-idle"
-															checked={editWarStartIdle}
-															onCheckedChange={(c) =>
-																setEditWarStartIdle(Boolean(c))
-															}
-														/>
-														<label
-															htmlFor="edit-war-term-idle"
-															className="text-xs text-foreground cursor-pointer font-medium"
-														>
-															Idle
-														</label>
-													</div>
-
-													<div className="flex items-center gap-2">
-														<Checkbox
-															id="edit-war-term-offline"
-															checked={editWarStartOffline}
-															onCheckedChange={(c) =>
-																setEditWarStartOffline(Boolean(c))
-															}
-														/>
-														<label
-															htmlFor="edit-war-term-offline"
-															className="text-xs text-foreground cursor-pointer font-medium"
-														>
-															Offline
-														</label>
-													</div>
-												</div>
-
-												{editWarStartIdle && (
-													<div className="pt-1 max-w-xs">
-														<label
-															htmlFor="edit-war-term-idle-minutes"
-															className="text-xs text-muted-foreground block mb-1"
-														>
-															Min Idle Duration (minutes)
-														</label>
-														<Input
-															id="edit-war-term-idle-minutes"
-															type="number"
-															min={1}
-															max={1440}
-															value={editWarStartIdleDuration}
-															onChange={(e) => {
-																const next = Number(e.target.value) || 15;
-																setEditWarStartIdleDuration(next);
-															}}
-															className="h-9 text-xs rounded-xl font-mono"
-															placeholder="15"
-														/>
-													</div>
-												)}
-
-												{/* Min Offline Duration (opt-in; unset by default) */}
-												{editWarStartOffline && (
-													<div className="pt-1 max-w-xs space-y-2">
-														<div className="flex items-center gap-2">
-															<Checkbox
-																id="edit-war-term-offline-min-enabled"
-																checked={editWarStartOfflineMinEnabled}
-																onCheckedChange={(c) =>
-																	setEditWarStartOfflineMinEnabled(Boolean(c))
-																}
-															/>
-															<label
-																htmlFor="edit-war-term-offline-min-enabled"
-																className="text-xs text-muted-foreground cursor-pointer"
-															>
-																Require minimum minutes offline
-															</label>
-														</div>
-														{editWarStartOfflineMinEnabled ? (
-															<Input
-																id="edit-war-term-offline-minutes"
-																type="number"
-																min={1}
-																max={1440}
-																value={editWarStartOfflineMinDuration}
-																onChange={(e) => {
-																	const next = Number(e.target.value) || 15;
-																	setEditWarStartOfflineMinDuration(next);
-																}}
-																className="h-9 text-xs rounded-xl font-mono"
-																placeholder="15"
-															/>
-														) : (
-															<p className="text-[10px] text-muted-foreground">
-																No minimum — any offline target qualifies.
-															</p>
-														)}
-													</div>
-												)}
-
-												<div className="pt-2 border-t border-amber-500/20 space-y-2">
-													<div className="text-xs font-semibold text-foreground">
-														War-Start Stricken Hits
-													</div>
-													<StrickenModeSelector
-														value={
-															editMode === "assist"
-																? "none"
-																: editWarStartStrickenMode
-														}
-														onChange={setEditWarStartStrickenMode}
-														disabled={editMode === "assist"}
-													/>
-												</div>
-
-												<div className="pt-3 border-t border-amber-500/20 grid grid-cols-1 sm:grid-cols-2 gap-4">
-													<div>
-														<label
-															htmlFor="edit-war-hit-price"
-															className="text-xs font-semibold text-foreground block mb-1"
-														>
-															War-Start Hit Price ($)
-															{isLiveEdit && (
-																<span className="text-[10px] text-muted-foreground font-normal ml-1">
-																	(Locked)
-																</span>
-															)}
-														</label>
-														<Input
-															id="edit-war-hit-price"
-															type="number"
-															min={0}
-															step={1000}
-															value={editWarStartHitPrice}
-															disabled={isLiveEdit}
-															onChange={(e) =>
-																setEditWarStartHitPrice(e.target.value)
-															}
-															className="h-9 text-xs rounded-xl font-mono disabled:opacity-60 disabled:cursor-not-allowed"
-															placeholder="3000000"
-														/>
-													</div>
-
-													{editMode !== "assist" &&
-														editWarStartStrickenMode !== "none" && (
-															<div>
-																<label
-																	htmlFor="edit-war-stricken-price"
-																	className="text-xs font-semibold text-blue-400 block mb-1"
-																>
-																	War-Start Stricken Price ($)
-																	{isLiveEdit && (
-																		<span className="text-[10px] text-muted-foreground font-normal ml-1">
-																			(Locked)
-																		</span>
-																	)}
-																</label>
-																<Input
-																	id="edit-war-stricken-price"
-																	type="number"
-																	min={0}
-																	step={1000}
-																	value={editWarStartStrickenHitPrice}
-																	disabled={isLiveEdit}
-																	onChange={(e) =>
-																		setEditWarStartStrickenHitPrice(
-																			e.target.value,
-																		)
-																	}
-																	className="h-9 text-xs rounded-xl font-mono border-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
-																	placeholder="4000000"
-																/>
-															</div>
-														)}
-												</div>
-
-												<div className="pt-2 border-t border-amber-500/20 space-y-2">
-													<div className="flex items-center justify-between text-xs">
-														<span className="font-medium text-foreground">
-															War-Start Level Range
-														</span>
-														<span className="font-mono text-amber-400 font-bold">
-															Levels {editWarStartLevelRange[0]} –{" "}
-															{editWarStartLevelRange[1]}
-														</span>
-													</div>
-													<Slider
-														min={1}
-														max={100}
-														step={1}
-														value={[
-															editWarStartLevelRange[0],
-															editWarStartLevelRange[1],
-														]}
-														onValueChange={(val) => {
-															const minVal = val[0] ?? 1;
-															const maxVal = val[1] ?? 100;
-															setEditWarStartLevelRange([minVal, maxVal]);
-														}}
-														className="py-2"
-													/>
-												</div>
-											</div>
-										)}
-									</div>
-								)}
-
 							{/* 4. Target Exclusions (Edit Modal) */}
 							<ExcludedTargetsSection
 								members={editFactionMembers}

@@ -65,7 +65,16 @@ export const app = new Elysia()
 	})
 	.use(staticSpaPlugin)
 
-	.onError(({ code, error, set }) => {
+	.onError(({ code, error, set, request }) => {
+		// Ensure CORS headers are set on all error responses
+		const origin = request.headers.get("origin");
+		if (origin) {
+			set.headers["access-control-allow-origin"] = origin;
+			set.headers["access-control-allow-credentials"] = "true";
+			set.headers["access-control-expose-headers"] =
+				"Content-Disposition, Content-Type";
+		}
+
 		if (code === "NOT_FOUND") {
 			set.status = 404;
 			return {

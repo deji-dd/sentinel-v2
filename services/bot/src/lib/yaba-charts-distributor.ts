@@ -2,7 +2,6 @@ import { db, eq, guildConfigs } from "@sentinel/database";
 import type { IpcYabaChartsMessage } from "@sentinel/schemas";
 import {
 	ActionRowBuilder,
-	AttachmentBuilder,
 	ButtonBuilder,
 	ButtonStyle,
 	type Client,
@@ -11,7 +10,6 @@ import {
 
 import { createBaseEmbed } from "./embeds";
 import { logger } from "./logger";
-import { renderYabaTopTenChartPng } from "./yaba-chart";
 
 /**
  * Publishes the scheduler's daily YABA top-10 report to the alliance guild.
@@ -62,11 +60,7 @@ function buildDescription(payload: YabaChartsData, kind: ChartKind): string {
 							`${row.rank}. ${row.name} — ${row.score}${row.factionName ? ` · ${row.factionName}` : ""}`,
 					);
 
-	return [
-		`Generated ${payload.generatedAt} · Window ${payload.window}`,
-		"",
-		...lines,
-	].join("\n");
+	return lines.join("\n");
 }
 
 async function persistMessageId(
@@ -115,11 +109,8 @@ async function publishChart(
 	}
 
 	const title = chartTitle(payload, kind);
-	const png = renderYabaTopTenChartPng(rowsForKind(payload, kind), title);
-	const file = new AttachmentBuilder(png, { name: "yaba-top10.png" });
 
 	const embed = createBaseEmbed(title, buildDescription(payload, kind));
-	embed.setImage("attachment://yaba-top10.png");
 
 	const components = [
 		new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -134,14 +125,13 @@ async function publishChart(
 		? await channel.messages.fetch(messageId).catch(() => null)
 		: null;
 	if (existing) {
-		await existing.edit({ embeds: [embed], components, files: [file] });
+		await existing.edit({ embeds: [embed], components });
 		return;
 	}
 
 	const sent = await channel.send({
 		embeds: [embed],
 		components,
-		files: [file],
 	});
 	await persistMessageId(guildId, kind, sent.id);
 }

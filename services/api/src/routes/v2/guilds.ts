@@ -2044,41 +2044,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			}
 
 			const effectiveMode = body.mode ?? DEFAULT_MERC_CONTRACT_MODE;
-			const offensiveMercing = Boolean(body.offensiveMercing);
 			const rules = normalizeMercRules(body.rules);
-
-			if (offensiveMercing && body.warStatusAtCreation === "no_war") {
-				set.status = 400;
-				return {
-					error:
-						"Offensive mercing is only available on contracts for an active or upcoming war.",
-				};
-			}
-			if (effectiveMode === "mug" && !offensiveMercing) {
-				set.status = 400;
-				return {
-					error:
-						"Mug mode is only available when offensive mercing is enabled.",
-				};
-			}
-			if (rules.some((rule) => rule.mode === "mug") && !offensiveMercing) {
-				set.status = 400;
-				return {
-					error:
-						"A rule cannot use Mug mode unless offensive mercing is enabled.",
-				};
-			}
-			if (
-				offensiveMercing &&
-				effectiveMode !== "mug" &&
-				!rules.some((rule) => rule.mode === "mug")
-			) {
-				set.status = 400;
-				return {
-					error:
-						"Offensive mercing requires Mug mode or at least one Mug rule.",
-				};
-			}
 			if (body.endOnWarStart && body.endOnWarEnd) {
 				set.status = 400;
 				return {
@@ -2126,30 +2092,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					},
 					hitPrice: body.hitPrice ?? 3_000_000,
 					mode: effectiveMode,
-					offensiveMercing,
 					rules,
 					strickenHitPrice:
 						effectiveStrickenMode !== "none"
 							? (body.strickenHitPrice ?? 4_000_000)
 							: null,
-					changeTermsOnWarStart: body.changeTermsOnWarStart ?? false,
-					warStartTerms: body.warStartTerms
-						? {
-								...resolveMercStrickenTerms(body.warStartTerms),
-								strickenMode:
-									effectiveMode === "assist"
-										? "none"
-										: resolveMercStrickenMode(body.warStartTerms),
-								offlineDurationMinutes:
-									body.warStartTerms.offlineDurationMinutes ?? null,
-							}
-						: null,
 					warStartRules: normalizeMercRules(body.warStartRules),
-					warStartHitPrice: body.warStartHitPrice ?? null,
-					warStartStrickenHitPrice:
-						effectiveMode === "assist"
-							? null
-							: (body.warStartStrickenHitPrice ?? null),
 					autoStopPrice: body.autoStopPrice ?? null,
 					excludedMembers: body.excludedMembers ?? [],
 				},
@@ -2247,35 +2195,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				rules: t.Optional(t.Array(mercRuleSchema)),
 				hitPrice: t.Optional(t.Number()),
 				strickenHitPrice: t.Optional(t.Nullable(t.Number())),
-				changeTermsOnWarStart: t.Optional(t.Boolean()),
-				warStartTerms: t.Optional(
-					t.Nullable(
-						t.Object({
-							statuses: t.Object({
-								online: t.Boolean(),
-								idle: t.Boolean(),
-								offline: t.Boolean(),
-							}),
-							idleDurationMinutes: t.Nullable(t.Number()),
-							// Optional floor on minutes offline; null means "no minimum".
-							offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-							strickenMode: t.Optional(
-								t.Union([
-									t.Literal("none"),
-									t.Literal("allowed"),
-									t.Literal("preferred"),
-									t.Literal("only"),
-								]),
-							),
-							// Legacy boolean still accepted from older clients.
-							strickenHits: t.Optional(t.Boolean()),
-							levelRange: t.Tuple([t.Number(), t.Number()]),
-						}),
-					),
-				),
 				warStartRules: t.Optional(t.Array(mercRuleSchema)),
-				warStartHitPrice: t.Optional(t.Nullable(t.Number())),
-				warStartStrickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				autoStopPrice: t.Optional(t.Nullable(t.Number())),
 				excludedMembers: t.Optional(t.Array(t.Number())),
 			}),
@@ -2315,12 +2235,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				body.hitPrice === undefined &&
 				body.strickenHitPrice === undefined &&
 				body.autoStopPrice === undefined &&
-				body.changeTermsOnWarStart === undefined &&
-				body.warStartTerms === undefined &&
-				body.warStartHitPrice === undefined &&
-				body.warStartStrickenHitPrice === undefined &&
 				body.excludedMembers === undefined &&
-				body.offensiveMercing === undefined &&
 				body.rules === undefined &&
 				body.warStartRules === undefined &&
 				body.mode === undefined;
@@ -2354,13 +2269,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				const isRateModified =
 					(body.hitPrice !== undefined && body.hitPrice !== current.hitPrice) ||
 					(body.strickenHitPrice !== undefined &&
-						body.strickenHitPrice !== (current.strickenHitPrice ?? null)) ||
-					(body.warStartHitPrice !== undefined &&
-						body.warStartHitPrice !== (current.warStartHitPrice ?? null)) ||
-					(body.warStartStrickenHitPrice !== undefined &&
-						body.warStartStrickenHitPrice !==
-							(current.warStartStrickenHitPrice ?? null));
-
+						body.strickenHitPrice !== (current.strickenHitPrice ?? null));
 				if (isRateModified) {
 					set.status = 400;
 					return {
@@ -2411,56 +2320,6 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				};
 			}
 
-			const nextOffensiveMercing =
-				body.offensiveMercing ?? current.offensiveMercing;
-
-			if (body.offensiveMercing !== undefined) {
-				if (body.offensiveMercing && current.warStatusAtCreation === "no_war") {
-					set.status = 400;
-					return {
-						error:
-							"Offensive mercing is only available on contracts for an active or upcoming war.",
-					};
-				}
-				if (hasStarted && body.offensiveMercing !== current.offensiveMercing) {
-					set.status = 400;
-					return {
-						error:
-							"Cannot change offensive mercing on an active or ongoing contract.",
-					};
-				}
-			}
-
-			if (body.mode === "mug" && !nextOffensiveMercing) {
-				set.status = 400;
-				return {
-					error:
-						"Mug mode is only available when offensive mercing is enabled.",
-				};
-			}
-			if (
-				body.rules?.some((rule) => rule.mode === "mug") &&
-				!nextOffensiveMercing
-			) {
-				set.status = 400;
-				return {
-					error:
-						"A rule cannot use Mug mode unless offensive mercing is enabled.",
-				};
-			}
-			if (
-				nextOffensiveMercing &&
-				(body.mode ?? current.mode) !== "mug" &&
-				!body.rules?.some((rule) => rule.mode === "mug") &&
-				!current.rules.some((rule) => rule.mode === "mug")
-			) {
-				set.status = 400;
-				return {
-					error:
-						"Offensive mercing requires Mug mode or at least one Mug rule.",
-				};
-			}
-
 			if (
 				hasStarted &&
 				body.rules !== undefined &&
@@ -2497,7 +2356,6 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			// than being typed as possibly-undefined.
 			const {
 				terms: bodyTerms,
-				warStartTerms: bodyWarStartTerms,
 				rules: bodyRules,
 				warStartRules: bodyWarStartRules,
 				...restBody
@@ -2521,17 +2379,6 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 									offlineDurationMinutes:
 										bodyTerms.offlineDurationMinutes ?? null,
 								},
-							}
-						: {}),
-					...(bodyWarStartTerms !== undefined
-						? {
-								warStartTerms: bodyWarStartTerms
-									? {
-											...resolveMercStrickenTerms(bodyWarStartTerms),
-											offlineDurationMinutes:
-												bodyWarStartTerms.offlineDurationMinutes ?? null,
-										}
-									: null,
 							}
 						: {}),
 					...(isEnding ? { endTime: new Date().toISOString() } : {}),
@@ -2661,39 +2508,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						levelRange: t.Tuple([t.Number(), t.Number()]),
 					}),
 				),
-				offensiveMercing: t.Optional(t.Boolean()),
 				rules: t.Optional(t.Array(mercRuleSchema)),
 				hitPrice: t.Optional(t.Number()),
 				strickenHitPrice: t.Optional(t.Nullable(t.Number())),
-				changeTermsOnWarStart: t.Optional(t.Boolean()),
-				warStartTerms: t.Optional(
-					t.Nullable(
-						t.Object({
-							statuses: t.Object({
-								online: t.Boolean(),
-								idle: t.Boolean(),
-								offline: t.Boolean(),
-							}),
-							idleDurationMinutes: t.Nullable(t.Number()),
-							// Optional floor on minutes offline; null means "no minimum".
-							offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
-							strickenMode: t.Optional(
-								t.Union([
-									t.Literal("none"),
-									t.Literal("allowed"),
-									t.Literal("preferred"),
-									t.Literal("only"),
-								]),
-							),
-							// Legacy boolean still accepted from older clients.
-							strickenHits: t.Optional(t.Boolean()),
-							levelRange: t.Tuple([t.Number(), t.Number()]),
-						}),
-					),
-				),
 				warStartRules: t.Optional(t.Array(mercRuleSchema)),
-				warStartHitPrice: t.Optional(t.Nullable(t.Number())),
-				warStartStrickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				autoStopPrice: t.Optional(t.Nullable(t.Number())),
 				excludedMembers: t.Optional(t.Array(t.Number())),
 				// Changing the mode changes what a mercenary is paid for, so it is

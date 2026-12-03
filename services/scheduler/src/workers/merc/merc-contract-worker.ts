@@ -8,6 +8,8 @@ import {
 	getMercContractTotalPayout,
 	guildConfigs,
 	inArray,
+	isRuleStartOffsetElapsed,
+	isUpcomingWarContract,
 	mapRowToMercContract,
 	type MercContract,
 	type MercContractMode,
@@ -627,44 +629,36 @@ export class MercTargetManager {
 		}
 
 		// Determine the rule set in force. War-start rules override the main set
-		// while the war is on; an empty rule set means this is a legacy
+		// once the war starts; an empty rule set means this is a legacy
 		// single-term contract, evaluated as one synthesized rule.
-		const warStartTermsActive = Boolean(
-			contract.changeTermsOnWarStart &&
-			contract.warStart &&
-			nowSec >= contract.warStart,
-		);
-		const effectiveTerms =
-			warStartTermsActive && contract.warStartTerms
-				? contract.warStartTerms
-				: contract.terms;
-		const effectiveHitPrice =
-			warStartTermsActive &&
-			contract.warStartHitPrice !== null &&
-			contract.warStartHitPrice !== undefined
-				? contract.warStartHitPrice
-				: contract.hitPrice;
-		const effectiveStrickenHitPrice =
-			warStartTermsActive &&
-			contract.warStartStrickenHitPrice !== null &&
-			contract.warStartStrickenHitPrice !== undefined
-				? contract.warStartStrickenHitPrice
-				: (contract.strickenHitPrice ?? null);
+		const warStartSec = contract.warStart ?? null;
+		const warStarted = warStartSec !== null && nowSec >= warStartSec;
+		const legacyRule = synthesizeMercRuleFromLegacy({
+			terms: contract.terms,
+			mode: contract.mode,
+			hitPrice: contract.hitPrice,
+			strickenHitPrice: contract.strickenHitPrice ?? null,
+		});
+		const legacyWarStartRule =
+			contract.changeTermsOnWarStart && contract.warStartTerms
+				? synthesizeMercRuleFromLegacy({
+						terms: contract.warStartTerms,
+						mode: contract.mode,
+						hitPrice: contract.warStartHitPrice ?? contract.hitPrice,
+						strickenHitPrice:
+							contract.warStartStrickenHitPrice ??
+							contract.strickenHitPrice ??
+							null,
+					})
+				: null;
 		const effectiveRules: MercContractRule[] =
-			warStartTermsActive &&
-			contract.warStartRules &&
-			contract.warStartRules.length > 0
+			warStarted && contract.warStartRules && contract.warStartRules.length > 0
 				? contract.warStartRules
-				: contract.rules.length > 0
-					? contract.rules
-					: [
-							synthesizeMercRuleFromLegacy({
-								terms: effectiveTerms,
-								mode: contract.mode,
-								hitPrice: effectiveHitPrice,
-								strickenHitPrice: effectiveStrickenHitPrice,
-							}),
-						];
+				: warStarted && legacyWarStartRule
+					? [legacyWarStartRule]
+					: contract.rules.length > 0
+						? contract.rules
+						: [legacyRule];
 
 		// 1/2. Evaluate the target against the rules in list order. The first
 		// rule whose filters match is the one the target is posted and paid
@@ -716,15 +710,29 @@ export class MercTargetManager {
 				(!isRecentActionFlicker && isEstablishedOffline);
 		}
 
-		const matchedRule = effectiveRules.find((rule) =>
-			doesMercRuleMatchTarget(rule, {
+		const matchedRule = effectiveRules.find((rule) => {
+			// Check if rule's start offset has elapsed (for upcoming war contracts)
+			if (
+				!isRuleStartOffsetElapsed(
+					rule,
+					{
+						warStart: warStartSec,
+						startMinutesBeforeWar: contract.startMinutesBeforeWar ?? null,
+						warStatusAtCreation: contract.warStatusAtCreation,
+					},
+					nowSec,
+				)
+			) {
+				return false;
+			}
+			return doesMercRuleMatchTarget(rule, {
 				level: m.level,
 				status: statusState,
 				idleMinutes,
 				offlineMinutes,
 				offlineEstablished,
-			}),
-		);
+			});
+		});
 
 		if (!matchedRule) {
 			if (existingAlert) {

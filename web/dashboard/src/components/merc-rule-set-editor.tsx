@@ -18,6 +18,10 @@ export interface MercRuleDraft {
 	mode: MercRuleMode;
 	hitPrice: number;
 	strickenHitPrice: number | null;
+	/** Optional start offset for this rule (minutes before war start).
+	 *  When set, targets matching this rule only become eligible after this offset.
+	 *  Null means use contract-level startMinutesBeforeWar default. */
+	startMinutesBeforeWar?: number | null;
 }
 
 export function createMercRuleDraft(
@@ -42,6 +46,7 @@ export function createMercRuleDraft(
 		mode: overrides.mode ?? "hospitalize",
 		hitPrice: overrides.hitPrice ?? 3_000_000,
 		strickenHitPrice: overrides.strickenHitPrice ?? null,
+		startMinutesBeforeWar: overrides.startMinutesBeforeWar ?? null,
 	};
 }
 
@@ -73,7 +78,6 @@ const MODE_LABELS: Record<MercRuleMode, string> = {
 interface MercRuleSetEditorProps {
 	rules: MercRuleDraft[];
 	onChange: (rules: MercRuleDraft[]) => void;
-	allowMug: boolean;
 	allowPriceEdit?: boolean;
 	defaultHitPrice?: number;
 	defaultStrickenPrice?: number;
@@ -90,7 +94,6 @@ interface MercRuleSetEditorProps {
 export function MercRuleSetEditor({
 	rules,
 	onChange,
-	allowMug,
 	allowPriceEdit = true,
 	defaultHitPrice = 3_000_000,
 	defaultStrickenPrice = 4_000_000,
@@ -121,7 +124,7 @@ export function MercRuleSetEditor({
 			createMercRuleDraft({
 				hitPrice: defaultHitPrice,
 				strickenHitPrice: defaultStrickenPrice,
-				mode: allowMug ? "mug" : "hospitalize",
+				mode: "hospitalize",
 			}),
 		]);
 	};
@@ -316,6 +319,24 @@ export function MercRuleSetEditor({
 								className="h-8 text-xs"
 							/>
 						</label>
+						<label className="text-xs text-muted-foreground space-y-1">
+							<span>Start mins before war (blank = contract default)</span>
+							<Input
+								type="number"
+								min={0}
+								max={1440}
+								placeholder="Contract default"
+								value={rule.startMinutesBeforeWar ?? ""}
+								onChange={(e) =>
+									update(rule.id, {
+										startMinutesBeforeWar: e.target.value
+											? Math.max(0, Number(e.target.value))
+											: null,
+									})
+								}
+								className="h-8 text-xs"
+							/>
+						</label>
 					</div>
 
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -335,9 +356,7 @@ export function MercRuleSetEditor({
 							>
 								<option value="hospitalize">{MODE_LABELS.hospitalize}</option>
 								<option value="assist">{MODE_LABELS.assist}</option>
-								{allowMug ? (
-									<option value="mug">{MODE_LABELS.mug}</option>
-								) : null}
+								<option value="mug">{MODE_LABELS.mug}</option>
 							</select>
 						</label>
 						<label className="text-xs text-muted-foreground space-y-1">

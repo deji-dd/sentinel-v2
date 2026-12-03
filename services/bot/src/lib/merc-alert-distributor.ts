@@ -203,11 +203,6 @@ export async function postMercContractAnnouncement(
 		const mode = normalizeMercContractMode(contract.mode);
 
 		const noticeParts: string[] = [];
-		if (contract.offensiveMercing) {
-			noticeParts.push(
-				"**OFFENSIVE MERCING** - Mug rules are in play, and each target bucket can carry its own terms.",
-			);
-		}
 		if (strickenMode === "preferred") {
 			noticeParts.push(
 				"**STRICKEN HITS PREFERRED** - both standard and stricken finishing hits are paid. The client prefers stricken.",

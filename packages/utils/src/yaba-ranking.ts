@@ -276,6 +276,9 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 		number,
 		Partial<Record<YabaMetric, number[]>>
 	>();
+	// Track per-member metric availability for accurate coverage calculation.
+	// factionId -> member tornId -> Set of metrics that have data.
+	const factionMemberMetrics = new Map<number, Map<number, Set<YabaMetric>>>();
 	// Battlestats are also tracked outside the selected metrics so ties can be
 	// broken by them even when the preset does not score battlestats.
 	const memberBattlestats = new Map<number, number>();
@@ -325,12 +328,20 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 			}
 		} else {
 			const existing = factionMemberValues.get(member.factionId) ?? {};
+			const memberMetricsMap =
+				factionMemberMetrics.get(member.factionId) ?? new Map();
+			const memberMetrics = memberMetricsMap.get(member.tornId) ?? new Set();
 			for (const metric of input.metrics) {
 				const value = components[metric] ?? null;
 				if (value === null) continue;
 				existing[metric] = [...(existing[metric] ?? []), value];
+				memberMetrics.add(metric);
+			}
+			if (memberMetrics.size > 0) {
+				memberMetricsMap.set(member.tornId, memberMetrics);
 			}
 			factionMemberValues.set(member.factionId, existing);
+			factionMemberMetrics.set(member.factionId, memberMetricsMap);
 			entityLabels.set(member.factionId, {
 				name: `Faction ${member.factionId}`,
 				factionId: member.factionId,
@@ -442,17 +453,29 @@ export function computeYabaRanking(input: YabaRankingInput): YabaRankingResult {
 		).length;
 		const label = entityLabels.get(id);
 		const sampleSize = entitySizes.get(id) ?? 1;
-		// For factions the median can be non-null while only a fraction of the
-		// roster has data. Reporting member coverage here makes a faction that
-		// is scored from 63/98 members visibly less reliable than one scored
-		// from 87/89.
-		const coverage =
-			input.scope === "faction"
-				? input.metrics.reduce((total, metric) => {
-						const withData = factionMemberValues.get(id)?.[metric]?.length ?? 0;
-						return total + withData / Math.max(1, sampleSize);
-					}, 0) / Math.max(1, input.metrics.length)
-				: available / Math.max(1, input.metrics.length);
+		// Coverage = fraction of members with ALL selected metrics tracked.
+		// 100% = every member has data for every metric. Drops if a member
+		// is missing entirely or has even one metric untracked.
+		let coverage: number;
+		if (input.scope === "faction") {
+			const memberMetricsMap = factionMemberMetrics.get(id) ?? new Map();
+			const totalMembers = sampleSize;
+			let fullyTrackedMembers = 0;
+			for (const [, metrics] of memberMetricsMap) {
+				let hasAllMetrics = true;
+				for (const metric of input.metrics) {
+					if (!metrics.has(metric)) {
+						hasAllMetrics = false;
+						break;
+					}
+				}
+				if (hasAllMetrics) fullyTrackedMembers++;
+			}
+			// Members not in memberMetricsMap have zero metrics tracked.
+			coverage = totalMembers > 0 ? fullyTrackedMembers / totalMembers : 0;
+		} else {
+			coverage = available / Math.max(1, input.metrics.length);
+		}
 		return {
 			id,
 			name: label?.name ?? `${input.scope} ${id}`,

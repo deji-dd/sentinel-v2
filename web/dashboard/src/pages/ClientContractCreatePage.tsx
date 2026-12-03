@@ -156,30 +156,7 @@ export function ClientContractCreatePage() {
 		"hospitalize",
 	);
 	const [levelRange, setLevelRange] = useState<[number, number]>([1, 100]);
-
-	/**
-	 * Offensive mercing is opt-in and only valid for an active/upcoming war. It
-	 * unlocks Mug mode and per-target rule sets; everything defaults to the
-	 * original single-term behaviour when it is off.
-	 */
-	const [offensiveMercing, setOffensiveMercing] = useState(false);
 	const [rules, setRules] = useState<MercRuleDraft[]>([]);
-	const allowMug =
-		offensiveMercing && (factionData?.warStatus ?? "no_war") !== "no_war";
-
-	// Mug is gated behind offensive mercing on a war contract. Turning the flag
-	// off must not leave an unpayable Mug term behind.
-	useEffect(() => {
-		if (allowMug) return;
-		if (mode === "mug") setMode("hospitalize");
-		if (rules.some((rule) => rule.mode === "mug")) {
-			setRules((prev) =>
-				prev.map((rule) =>
-					rule.mode === "mug" ? { ...rule, mode: "hospitalize" } : rule,
-				),
-			);
-		}
-	}, [allowMug, mode, rules]);
 
 	// Target Exclusions
 	const [factionMembers, setFactionMembers] = useState<FactionMember[]>([]);
@@ -384,15 +361,11 @@ export function ClientContractCreatePage() {
 			},
 
 			mode,
-			offensiveMercing,
 			rules,
 			hitPrice: parsedHitPrice,
 			strickenHitPrice: parsedStrickenPrice,
 
-			changeTermsOnWarStart: false,
-			warStartTerms: null,
-			warStartHitPrice: null,
-			warStartStrickenHitPrice: null,
+			warStartRules: [],
 			excludedMembers,
 		};
 
@@ -759,32 +732,11 @@ export function ClientContractCreatePage() {
 							</CardTitle>
 						</CardHeader>
 						<CardContent className="pt-0 space-y-6">
-							{factionData?.warStatus && factionData.warStatus !== "no_war" ? (
-								<div className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-2">
-									<label className="flex items-center gap-2 text-xs font-semibold text-foreground">
-										<Checkbox
-											checked={offensiveMercing}
-											onCheckedChange={(checked) => {
-												const next = checked === true;
-												setOffensiveMercing(next);
-												if (!next) setRules([]);
-											}}
-										/>
-										Offensive Mercing
-									</label>
-									<p className="text-[11px] text-muted-foreground leading-relaxed">
-										Only available while your faction has an active or upcoming
-										war. Unlocks Mug mode and per-target rule sets, so different
-										targets can be bought on different terms.
-									</p>
-								</div>
-							) : null}
-
 							<div>
 								<div className="text-xs font-semibold text-foreground uppercase tracking-wider block mb-3">
 									Contract Mode
 								</div>
-								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+								<div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
 									<button
 										type="button"
 										onClick={() => setMode("hospitalize")}
@@ -798,8 +750,7 @@ export function ClientContractCreatePage() {
 											Hospitalize
 										</span>
 										<span className="text-[11px] text-muted-foreground block mt-1">
-											Mercenaries land the finishing hit. Only a hospitalization
-											is paid.
+											Mercenaries land the finishing hit.
 										</span>
 									</button>
 									<button
@@ -815,36 +766,33 @@ export function ClientContractCreatePage() {
 											Assist
 										</span>
 										<span className="text-[11px] text-muted-foreground block mt-1">
-											Mercenaries chip the target's life down and do NOT finish
-											it — your own member lands the finishing blow. An Assist
-											is paid at the standard hit value.
+											A mercenary chips the target; your member lands the
+											finish.
 										</span>
 									</button>
-									{allowMug ? (
-										<button
-											type="button"
-											onClick={() => setMode("mug")}
-											className={`text-left p-3 rounded-xl border transition-colors ${
-												mode === "mug"
-													? "border-primary/60 bg-primary/10"
-													: "border-border/80 bg-muted/20 hover:bg-muted/30"
-											}`}
-										>
-											<span className="text-xs font-semibold text-foreground block">
-												Mug
-											</span>
-											<span className="text-[11px] text-muted-foreground block mt-1">
-												Offensive mercing: the finishing hit must be a Mug.
-												Hospitalizing the target pays nothing.
-											</span>
-										</button>
-									) : null}
+									<button
+										type="button"
+										onClick={() => setMode("mug")}
+										className={`text-left p-3 rounded-xl border transition-colors ${
+											mode === "mug"
+												? "border-primary/60 bg-primary/10"
+												: "border-border/80 bg-muted/20 hover:bg-muted/30"
+										}`}
+									>
+										<span className="text-xs font-semibold text-foreground block">
+											Mug
+										</span>
+										<span className="text-[11px] text-muted-foreground block mt-1">
+											The finishing hit must be a Mug. Hospitalizing pays
+											nothing.
+										</span>
+									</button>
 								</div>
 								{mode === "assist" && (
 									<p className="text-[11px] text-muted-foreground mt-2">
 										A mercenary who finishes the target themselves is recorded
 										on your receipt but not charged. Stricken pricing does not
-										apply in this mode.
+										apply.
 									</p>
 								)}
 							</div>
@@ -1023,7 +971,6 @@ export function ClientContractCreatePage() {
 							<MercRuleSetEditor
 								rules={rules}
 								onChange={setRules}
-								allowMug={allowMug}
 								defaultHitPrice={session?.standardHitPrice ?? 3_000_000}
 								defaultStrickenPrice={session?.strickenHitPrice ?? 4_000_000}
 								description="Leave empty to use the single contract-wide mode and price above. Adding rules replaces that with per-target terms; the first matching rule wins."

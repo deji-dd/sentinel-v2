@@ -3,7 +3,7 @@ export const NAV_ITEMS = [
 	{ key: "combat", label: "Combat", hash: "#/combat" },
 	{ key: "revive", label: "Revive", hash: "#/revive" },
 	{ key: "members", label: "Members", hash: "#/members" },
-	{ key: "builder", label: "Builder", hash: "#/builder" },
+	{ key: "builder", label: "Builder", hash: "#/builder", ownerOnly: true },
 	{ key: "prospective", label: "Prospective", hash: "#/prospective" },
 	{ key: "methodology", label: "Methodology", hash: "#/methodology" },
 	{ key: "admin", label: "Admin", hash: "#/admin" },

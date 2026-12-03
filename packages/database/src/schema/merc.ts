@@ -81,11 +81,6 @@ export const mercContracts = pgTable(
 		// code change plus a default, not an ALTER TYPE on a live table.
 		mode: text("mode").default("hospitalize").notNull(),
 
-		// Offensive mercing: an opt-in mode for contracts attached to an active or
-		// upcoming war. It unlocks the `mug` contract mode. Off by default so every
-		// pre-existing contract keeps its exact behaviour.
-		offensiveMercing: boolean("offensive_mercing").default(false).notNull(),
-
 		// Ordered rule set. Empty means this is a legacy single-term contract and
 		// the columns above are authoritative. When non-empty, each rule is a full
 		// mini-contract (filters + mode + prices) and the first match wins.
@@ -108,24 +103,9 @@ export const mercContracts = pgTable(
 			.default([])
 			.notNull(),
 
-		// War-Start Dynamic Terms (For upcoming wars)
-		changeTermsOnWarStart: boolean("change_terms_on_war_start")
-			.default(false)
-			.notNull(),
-		warStartAllowOnline: boolean("war_start_allow_online"),
-		warStartAllowIdle: boolean("war_start_allow_idle"),
-		warStartAllowOffline: boolean("war_start_allow_offline"),
-		warStartMaxIdleMinutes: integer("war_start_max_idle_minutes"),
-		warStartMinOfflineMinutes: integer("war_start_min_offline_minutes"),
-		warStartAllowStrickenHits: boolean("war_start_allow_stricken_hits"),
-		warStartPreferStrickenHits: boolean("war_start_prefer_stricken_hits"),
-		warStartStrickenOnly: boolean("war_start_stricken_only"),
-		warStartMinLevel: integer("war_start_min_level"),
-		warStartMaxLevel: integer("war_start_max_level"),
-		warStartHitPrice: integer("war_start_hit_price"),
-		warStartStrickenHitPrice: integer("war_start_stricken_hit_price"),
-		// Rule set that takes over once the war starts. Empty falls back to the
-		// main rule set, matching the legacy single-term war-start behaviour.
+		// War-Start Rule Set (For upcoming wars)
+		// When non-empty, these rules replace the main rule set once the war starts.
+		// Empty falls back to the main rule set.
 		warStartRules: jsonb("war_start_rules")
 			.$type<MercContractRule[]>()
 			.default([])
