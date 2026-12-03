@@ -158,6 +158,8 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 				},
 				hitPrice: 3000000,
 				mode: "hospitalize",
+				offensiveMercing: false,
+				rules: [],
 				status: "upcoming",
 				createdAt: new Date().toISOString(),
 			};
@@ -245,6 +247,8 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 				},
 				hitPrice: 3000000,
 				mode: "hospitalize",
+				offensiveMercing: false,
+				rules: [],
 				status: "upcoming",
 				createdAt: new Date().toISOString(),
 			};
@@ -344,6 +348,8 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 				hitPrice: 3000000,
 				strickenHitPrice: 4000000,
 				mode: "hospitalize",
+				offensiveMercing: false,
+				rules: [],
 				status: "upcoming",
 				createdAt: new Date().toISOString(),
 			};
@@ -366,7 +372,7 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 			expect(embed?.data.description).toContain("STRICKEN HITS PREFERRED");
 			expect(
 				embed?.data.fields.find((f) => f.name === "Stricken Hits")?.value,
-			).toBe("Preferred - standard hits still paid");
+			).toBe("Needed - normal hits still paid");
 			expect(
 				embed?.data.fields.find((f) => f.name === "Stricken Hit Value")?.value,
 			).toBe("$4,000,000");

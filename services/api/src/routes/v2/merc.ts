@@ -12,6 +12,7 @@ import {
 	mapRowToMercContract,
 	markMercContractTokenUsed,
 	mercContracts,
+	normalizeMercRules,
 	resolveMercStrickenMode,
 	resolveMercStrickenTerms,
 	updateMercContract,
@@ -38,6 +39,38 @@ interface ParsedWar {
 	winner: number | null;
 	factions: Array<{ id: number; name: string }>;
 }
+
+/**
+ * One full mini-contract in a contract's ordered rule set. Mode and price are
+ * per rule so different target buckets can be bought on different terms.
+ */
+const mercRuleSchema = t.Object({
+	id: t.Optional(t.String()),
+	name: t.Optional(t.Nullable(t.String())),
+	statuses: t.Object({
+		online: t.Boolean(),
+		idle: t.Boolean(),
+		offline: t.Boolean(),
+	}),
+	idleDurationMinutes: t.Optional(t.Nullable(t.Number())),
+	offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
+	strickenMode: t.Optional(
+		t.Union([
+			t.Literal("none"),
+			t.Literal("allowed"),
+			t.Literal("preferred"),
+			t.Literal("only"),
+		]),
+	),
+	levelRange: t.Tuple([t.Number(), t.Number()]),
+	mode: t.Union([
+		t.Literal("hospitalize"),
+		t.Literal("assist"),
+		t.Literal("mug"),
+	]),
+	hitPrice: t.Number(),
+	strickenHitPrice: t.Optional(t.Nullable(t.Number())),
+});
 
 export const mercRoutes = new Elysia({ prefix: "/merc" })
 	// ─── GET /v2/merc/contract-session ─────────────────────────────────────────
@@ -586,6 +619,57 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 
 			const effectiveHitPrice = gConfig?.mercDefaultHitPrice ?? 3000000;
 			const effectiveMode = body.mode ?? DEFAULT_MERC_CONTRACT_MODE;
+			const offensiveMercing = Boolean(body.offensiveMercing);
+			const rules = normalizeMercRules(body.rules);
+
+			if (offensiveMercing && body.warStatusAtCreation === "no_war") {
+				set.status = 400;
+				return {
+					error:
+						"Offensive mercing is only available on contracts for an active or upcoming war.",
+				};
+			}
+			if (effectiveMode === "mug" && !offensiveMercing) {
+				set.status = 400;
+				return {
+					error:
+						"Mug mode is only available when offensive mercing is enabled.",
+				};
+			}
+			if (rules.some((rule) => rule.mode === "mug") && !offensiveMercing) {
+				set.status = 400;
+				return {
+					error:
+						"A rule cannot use Mug mode unless offensive mercing is enabled.",
+				};
+			}
+			if (
+				offensiveMercing &&
+				effectiveMode !== "mug" &&
+				!rules.some((rule) => rule.mode === "mug")
+			) {
+				// Offensive mercing is about paying for mugs, so at least one rule
+				// (or the contract-wide fallback) must actually pay for one.
+				set.status = 400;
+				return {
+					error:
+						"Offensive mercing requires Mug mode or at least one Mug rule.",
+				};
+			}
+			if (body.endOnWarStart && body.endOnWarEnd) {
+				set.status = 400;
+				return {
+					error:
+						"A contract cannot end on both war start and war end. Choose one.",
+				};
+			}
+			if (body.endOnWarStart && !body.warStart) {
+				set.status = 400;
+				return {
+					error: "Ending on war start requires a war with a known start time.",
+				};
+			}
+
 			const effectiveStrickenMode =
 				effectiveMode === "assist"
 					? "none"
@@ -609,8 +693,12 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 					startTime: body.startTime,
 					startImmediately: body.startImmediately ?? false,
 					startMinutesBeforeWar: body.startMinutesBeforeWar ?? null,
-					endTime: body.endTime ?? null,
+					endTime:
+						body.endOnWarStart && body.warStart
+							? new Date(body.warStart * 1000).toISOString()
+							: (body.endTime ?? null),
 					endOnWarEnd: body.endOnWarEnd ?? false,
+					endOnWarStart: body.endOnWarStart ?? false,
 					terms: {
 						...resolveMercStrickenTerms(body.terms),
 						strickenMode: effectiveStrickenMode,
@@ -618,6 +706,8 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 						offlineDurationMinutes: body.terms.offlineDurationMinutes ?? null,
 					},
 					mode: effectiveMode,
+					offensiveMercing,
+					rules,
 					hitPrice: effectiveHitPrice,
 					strickenHitPrice: effectiveStrickenPrice,
 					changeTermsOnWarStart: body.changeTermsOnWarStart ?? false,
@@ -634,6 +724,7 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 									body.warStartTerms.offlineDurationMinutes ?? null,
 							}
 						: null,
+					warStartRules: normalizeMercRules(body.warStartRules),
 					warStartHitPrice: body.warStartHitPrice ?? null,
 					warStartStrickenHitPrice:
 						effectiveMode === "assist"
@@ -710,6 +801,7 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 				startMinutesBeforeWar: t.Optional(t.Nullable(t.Number())),
 				endTime: t.Optional(t.Nullable(t.String())),
 				endOnWarEnd: t.Optional(t.Boolean()),
+				endOnWarStart: t.Optional(t.Boolean()),
 				terms: t.Object({
 					statuses: t.Object({
 						online: t.Boolean(),
@@ -724,6 +816,7 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 							t.Literal("none"),
 							t.Literal("allowed"),
 							t.Literal("preferred"),
+							t.Literal("only"),
 						]),
 					),
 					// Legacy boolean still accepted from older clients.
@@ -732,8 +825,14 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 				}),
 				// Omitted means "hospitalize" — the original behaviour.
 				mode: t.Optional(
-					t.Union([t.Literal("hospitalize"), t.Literal("assist")]),
+					t.Union([
+						t.Literal("hospitalize"),
+						t.Literal("assist"),
+						t.Literal("mug"),
+					]),
 				),
+				offensiveMercing: t.Optional(t.Boolean()),
+				rules: t.Optional(t.Array(mercRuleSchema)),
 				hitPrice: t.Optional(t.Number()),
 				strickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				changeTermsOnWarStart: t.Optional(t.Boolean()),
@@ -752,6 +851,7 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 									t.Literal("none"),
 									t.Literal("allowed"),
 									t.Literal("preferred"),
+									t.Literal("only"),
 								]),
 							),
 							// Legacy boolean still accepted from older clients.
@@ -760,6 +860,7 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 						}),
 					),
 				),
+				warStartRules: t.Optional(t.Array(mercRuleSchema)),
 				warStartHitPrice: t.Optional(t.Nullable(t.Number())),
 				warStartStrickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				excludedMembers: t.Optional(t.Array(t.Number())),

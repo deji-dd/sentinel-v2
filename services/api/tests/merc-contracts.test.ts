@@ -80,7 +80,7 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 			statuses: { online: true, idle: true, offline: true },
 			idleDurationMinutes: 15,
 			offlineDurationMinutes: null,
-			strickenMode: "allowed",
+			strickenMode: "preferred",
 			levelRange: [1, 100],
 		};
 
@@ -111,6 +111,8 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 			terms,
 			hitPrice: 1_000_000,
 			mode: "hospitalize",
+			offensiveMercing: false,
+			rules: [],
 			changeTermsOnWarStart: true,
 			warStartTerms,
 			status: "upcoming",
@@ -119,7 +121,7 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 
 		expect(contract.factionId).toBe(27312);
 		expect(contract.warOpponent?.name).toBe("Enemy Faction");
-		expect(contract.terms.strickenMode).toBe("allowed");
+		expect(contract.terms.strickenMode).toBe("preferred");
 		expect(contract.changeTermsOnWarStart).toBe(true);
 		expect(contract.warStartTerms?.levelRange).toEqual([10, 80]);
 	});
@@ -335,6 +337,8 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 				terms,
 				hitPrice: 3000000,
 				mode: "hospitalize",
+				offensiveMercing: false,
+				rules: [],
 				status: "active",
 				createdAt: new Date().toISOString(),
 			},
@@ -370,6 +374,8 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 				terms,
 				hitPrice: 3000000,
 				mode: "hospitalize",
+				offensiveMercing: false,
+				rules: [],
 				status: "completed",
 				createdAt: new Date(Date.now() - 7200000).toISOString(),
 			},
@@ -384,6 +390,8 @@ describe("Mercenary Contracts - Data Models & Contract Calculations", () => {
 				terms,
 				hitPrice: 3000000,
 				mode: "hospitalize",
+				offensiveMercing: false,
+				rules: [],
 				status: "cancelled",
 				createdAt: new Date(Date.now() - 3600000).toISOString(),
 			},

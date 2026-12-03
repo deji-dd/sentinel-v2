@@ -18,6 +18,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 
+import {
+	type MercRuleDraft,
+	MercRuleSetEditor,
+} from "../components/merc-rule-set-editor";
 import { useToast } from "../contexts/ToastContext";
 import { api } from "../lib/api";
 import { useRouter } from "../router";
@@ -28,15 +32,15 @@ export interface FactionMember {
 	level: number;
 }
 
-export type MercStrickenMode = "none" | "allowed" | "preferred";
+export type MercStrickenMode = "none" | "preferred" | "only";
 
 const STRICKEN_MODE_OPTIONS: Array<{
 	value: MercStrickenMode;
 	label: string;
 }> = [
-	{ value: "none", label: "None" },
-	{ value: "allowed", label: "Allowed" },
-	{ value: "preferred", label: "Preferred" },
+	{ value: "none", label: "Not needed" },
+	{ value: "preferred", label: "Needed, normal allowed" },
+	{ value: "only", label: "Stricken only" },
 ];
 
 interface ContractSession {
@@ -126,6 +130,7 @@ export function ClientContractCreatePage() {
 	);
 	const [startMinutesBeforeWar, setStartMinutesBeforeWar] = useState(30);
 	const [endOnWarEnd, setEndOnWarEnd] = useState(true);
+	const [endOnWarStart, setEndOnWarStart] = useState(false);
 	const [customEndTime, setCustomEndTime] = useState(() => {
 		const tomorrow = new Date();
 		tomorrow.setHours(tomorrow.getHours() + 24);
@@ -147,8 +152,34 @@ export function ClientContractCreatePage() {
 	 * `assist` pays when the mercenary chips the target down and your own member
 	 * lands the finishing blow.
 	 */
-	const [mode, setMode] = useState<"hospitalize" | "assist">("hospitalize");
+	const [mode, setMode] = useState<"hospitalize" | "assist" | "mug">(
+		"hospitalize",
+	);
 	const [levelRange, setLevelRange] = useState<[number, number]>([1, 100]);
+
+	/**
+	 * Offensive mercing is opt-in and only valid for an active/upcoming war. It
+	 * unlocks Mug mode and per-target rule sets; everything defaults to the
+	 * original single-term behaviour when it is off.
+	 */
+	const [offensiveMercing, setOffensiveMercing] = useState(false);
+	const [rules, setRules] = useState<MercRuleDraft[]>([]);
+	const allowMug =
+		offensiveMercing && (factionData?.warStatus ?? "no_war") !== "no_war";
+
+	// Mug is gated behind offensive mercing on a war contract. Turning the flag
+	// off must not leave an unpayable Mug term behind.
+	useEffect(() => {
+		if (allowMug) return;
+		if (mode === "mug") setMode("hospitalize");
+		if (rules.some((rule) => rule.mode === "mug")) {
+			setRules((prev) =>
+				prev.map((rule) =>
+					rule.mode === "mug" ? { ...rule, mode: "hospitalize" } : rule,
+				),
+			);
+		}
+	}, [allowMug, mode, rules]);
 
 	// Target Exclusions
 	const [factionMembers, setFactionMembers] = useState<FactionMember[]>([]);
@@ -259,6 +290,7 @@ export function ClientContractCreatePage() {
 					setFactionMembers(data.members);
 				}
 
+				setEndOnWarStart(false);
 				if (data.warStatus === "active") {
 					setStartImmediately(true);
 					setEndOnWarEnd(true);
@@ -306,9 +338,11 @@ export function ClientContractCreatePage() {
 		}
 
 		let calculatedEndTime: string | null = null;
-		if (endOnWarEnd && factionData?.war?.end) {
+		if (endOnWarStart && factionData?.war?.start) {
+			calculatedEndTime = new Date(factionData.war.start * 1000).toISOString();
+		} else if (endOnWarEnd && factionData?.war?.end) {
 			calculatedEndTime = new Date(factionData.war.end * 1000).toISOString();
-		} else if (!endOnWarEnd) {
+		} else if (!endOnWarEnd && !endOnWarStart) {
 			calculatedEndTime = parseTctInputToIso(customEndTime);
 		}
 
@@ -334,6 +368,7 @@ export function ClientContractCreatePage() {
 					: null,
 			endTime: calculatedEndTime,
 			endOnWarEnd,
+			endOnWarStart,
 
 			terms: {
 				statuses: {
@@ -349,6 +384,8 @@ export function ClientContractCreatePage() {
 			},
 
 			mode,
+			offensiveMercing,
+			rules,
 			hitPrice: parsedHitPrice,
 			strickenHitPrice: parsedStrickenPrice,
 
@@ -651,9 +688,11 @@ export function ClientContractCreatePage() {
 									<Checkbox
 										id="end-war"
 										checked={endOnWarEnd}
-										onCheckedChange={(checked) =>
-											setEndOnWarEnd(Boolean(checked))
-										}
+										onCheckedChange={(checked) => {
+											const next = Boolean(checked);
+											setEndOnWarEnd(next);
+											if (next) setEndOnWarStart(false);
+										}}
 										disabled={factionData?.warStatus === "no_war"}
 									/>
 									<label
@@ -668,7 +707,27 @@ export function ClientContractCreatePage() {
 									</label>
 								</div>
 
-								{!endOnWarEnd && (
+								{factionData?.warStatus === "upcoming" && (
+									<div className="flex items-center space-x-2">
+										<Checkbox
+											id="end-war-start"
+											checked={endOnWarStart}
+											onCheckedChange={(checked) => {
+												const next = Boolean(checked);
+												setEndOnWarStart(next);
+												if (next) setEndOnWarEnd(false);
+											}}
+										/>
+										<label
+											htmlFor="end-war-start"
+											className="text-sm font-semibold cursor-pointer text-foreground"
+										>
+											End contract automatically when the war starts
+										</label>
+									</div>
+								)}
+
+								{!endOnWarEnd && !endOnWarStart && (
 									<div className="max-w-xs space-y-1.5 pl-6">
 										<label
 											htmlFor="custom-end-time"
@@ -700,6 +759,27 @@ export function ClientContractCreatePage() {
 							</CardTitle>
 						</CardHeader>
 						<CardContent className="pt-0 space-y-6">
+							{factionData?.warStatus && factionData.warStatus !== "no_war" ? (
+								<div className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-2">
+									<label className="flex items-center gap-2 text-xs font-semibold text-foreground">
+										<Checkbox
+											checked={offensiveMercing}
+											onCheckedChange={(checked) => {
+												const next = checked === true;
+												setOffensiveMercing(next);
+												if (!next) setRules([]);
+											}}
+										/>
+										Offensive Mercing
+									</label>
+									<p className="text-[11px] text-muted-foreground leading-relaxed">
+										Only available while your faction has an active or upcoming
+										war. Unlocks Mug mode and per-target rule sets, so different
+										targets can be bought on different terms.
+									</p>
+								</div>
+							) : null}
+
 							<div>
 								<div className="text-xs font-semibold text-foreground uppercase tracking-wider block mb-3">
 									Contract Mode
@@ -740,6 +820,25 @@ export function ClientContractCreatePage() {
 											is paid at the standard hit value.
 										</span>
 									</button>
+									{allowMug ? (
+										<button
+											type="button"
+											onClick={() => setMode("mug")}
+											className={`text-left p-3 rounded-xl border transition-colors ${
+												mode === "mug"
+													? "border-primary/60 bg-primary/10"
+													: "border-border/80 bg-muted/20 hover:bg-muted/30"
+											}`}
+										>
+											<span className="text-xs font-semibold text-foreground block">
+												Mug
+											</span>
+											<span className="text-[11px] text-muted-foreground block mt-1">
+												Offensive mercing: the finishing hit must be a Mug.
+												Hospitalizing the target pays nothing.
+											</span>
+										</button>
+									) : null}
 								</div>
 								{mode === "assist" && (
 									<p className="text-[11px] text-muted-foreground mt-2">
@@ -890,7 +989,7 @@ export function ClientContractCreatePage() {
 								<div className="text-xs font-semibold text-foreground uppercase tracking-wider">
 									Stricken Hits
 								</div>
-								<div className="grid grid-cols-3 gap-2">
+								<div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
 									{STRICKEN_MODE_OPTIONS.map((option) => (
 										<Button
 											key={option.value}
@@ -914,12 +1013,21 @@ export function ClientContractCreatePage() {
 									{mode === "assist"
 										? "Stricken pricing does not apply to assist-mode contracts."
 										: strickenMode === "preferred"
-											? "Both standard and stricken finishing hits are paid. The client prefers stricken hits."
-											: strickenMode === "allowed"
-												? "Stricken finishing hits are paid at the stricken rate. Standard finishing hits remain valid."
-												: "No stricken premium is offered. Standard finishing hits are paid."}
+											? "Stricken is needed, but normal finishing hits are still allowed. A stricken hit pays the higher rate; a standard hit pays the standard rate."
+											: strickenMode === "only"
+												? "Only stricken finishing hits are paid. A standard finishing hit is recorded on your receipt but pays $0."
+												: "Stricken is not needed. Standard finishing hits are paid."}
 								</p>
 							</div>
+
+							<MercRuleSetEditor
+								rules={rules}
+								onChange={setRules}
+								allowMug={allowMug}
+								defaultHitPrice={session?.standardHitPrice ?? 3_000_000}
+								defaultStrickenPrice={session?.strickenHitPrice ?? 4_000_000}
+								description="Leave empty to use the single contract-wide mode and price above. Adding rules replaces that with per-target terms; the first matching rule wins."
+							/>
 						</CardContent>
 					</Card>
 

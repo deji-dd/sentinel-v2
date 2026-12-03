@@ -1,12 +1,16 @@
 import {
 	db,
+	describeMercContractMode,
+	describeMercRequiredResult,
 	describeUnpaidMercHit,
 	eq,
 	getMercChannelConfig,
 	isMercStrickenAllowed,
+	isMercStrickenOnly,
 	isMercStrickenPreferred,
 	type MercContract,
 	type MercContractMode,
+	type MercContractRule,
 	mercContracts,
 	type MercContractSummaryReport,
 	type MercStrickenMode,
@@ -194,16 +198,40 @@ export async function postMercContractAnnouncement(
 			embedColor = EMBED_COLORS.DARK;
 		}
 
-		const strickenDescription =
-			strickenMode === "preferred"
-				? "\n\n**STRICKEN HITS PREFERRED** - both standard and stricken finishing hits are paid. The client prefers stricken."
-				: "";
+		const rules = contract.rules ?? [];
+		const hasRules = rules.length > 0;
+		const mode = normalizeMercContractMode(contract.mode);
+
+		const noticeParts: string[] = [];
+		if (contract.offensiveMercing) {
+			noticeParts.push(
+				"**OFFENSIVE MERCING** - Mug rules are in play, and each target bucket can carry its own terms.",
+			);
+		}
+		if (strickenMode === "preferred") {
+			noticeParts.push(
+				"**STRICKEN HITS PREFERRED** - both standard and stricken finishing hits are paid. The client prefers stricken.",
+			);
+		} else if (isMercStrickenOnly(strickenMode)) {
+			noticeParts.push(
+				"**STRICKEN ONLY** - only stricken finishing hits are paid; standard finishing hits pay $0.",
+			);
+		}
+		const notice =
+			noticeParts.length > 0 ? `\n\n${noticeParts.join("\n")}` : "";
 
 		const embed = createBaseEmbed(
 			`[${statusLabel}] ${contract.factionName} [${contract.factionId}]`,
-			`Contract registered for [${contract.factionName} [${contract.factionId}]](${factionProfileUrl}).${strickenDescription}`,
+			`Contract registered for [${contract.factionName} [${contract.factionId}]](${factionProfileUrl}).${notice}`,
 			embedColor,
 		);
+
+		const modeDescription =
+			mode === "assist"
+				? "Assist — chip the target, the client lands the finishing hit"
+				: mode === "mug"
+					? "Mug — the mercenary must finish the target with a mug"
+					: "Hospitalize — the mercenary lands the finishing hit";
 
 		embed.addFields(
 			{
@@ -218,69 +246,97 @@ export async function postMercContractAnnouncement(
 			},
 			{
 				name: "End Time",
-				value: contract.endOnWarEnd
-					? "Ends on War Conclusion"
-					: endEpoch && endTct
-						? `\`${endTct} TCT\` (<t:${endEpoch}:R>)`
-						: "No Expiration",
-				inline: true,
-			},
-			{
-				name: "Standard Hit Value",
-				value: `$${(contract.hitPrice ?? 0).toLocaleString()}`,
-				inline: true,
-			},
-			{
-				name: "Contract Mode",
-				value:
-					normalizeMercContractMode(contract.mode) === "assist"
-						? "Assist — chip the target, the client lands the finishing hit"
-						: "Hospitalize — the mercenary lands the finishing hit",
-				inline: false,
-			},
-			{
-				name: "Stricken Hits",
-				value:
-					strickenMode === "preferred"
-						? "Preferred - standard hits still paid"
-						: strickenMode === "allowed"
-							? "Allowed"
-							: "Not Offered",
-				inline: false,
-			},
-			{
-				name: "Stricken Hit Value",
-				value:
-					isMercStrickenAllowed(strickenMode) && contract.strickenHitPrice
-						? `$${contract.strickenHitPrice.toLocaleString()}`
-						: "Not Applicable",
-				inline: true,
-			},
-			{
-				name: "Target Statuses",
-				value: [
-					contract.terms.statuses.online ? "Online" : null,
-					contract.terms.statuses.idle
-						? `Idle (${contract.terms.idleDurationMinutes ?? 15}m min)`
-						: null,
-					// A null offlineDurationMinutes means the client set no minimum, so the
-					// status is shown bare rather than implying a duration.
-					contract.terms.statuses.offline
-						? contract.terms.offlineDurationMinutes
-							? `Offline (${contract.terms.offlineDurationMinutes}m min)`
-							: "Offline"
-						: null,
-				]
-					.filter(Boolean)
-					.join(", "),
-				inline: true,
-			},
-			{
-				name: "Level Range",
-				value: `Level ${contract.terms.levelRange[0]} - ${contract.terms.levelRange[1]}`,
+				value: contract.endOnWarStart
+					? "Ends on War Start"
+					: contract.endOnWarEnd
+						? "Ends on War Conclusion"
+						: endEpoch && endTct
+							? `\`${endTct} TCT\` (<t:${endEpoch}:R>)`
+							: "No Expiration",
 				inline: true,
 			},
 		);
+
+		if (hasRules) {
+			// One field per rule keeps each line well under Discord's 1024-char
+			// field cap and makes the first-match order explicit.
+			for (const [index, rule] of rules.slice(0, 20).entries()) {
+				const stricken = isMercStrickenOnly(rule.strickenMode)
+					? "Stricken only"
+					: isMercStrickenAllowed(rule.strickenMode)
+						? rule.strickenHitPrice
+							? `Stricken $${rule.strickenHitPrice.toLocaleString()}`
+							: "Stricken allowed"
+						: "No stricken premium";
+				embed.addFields({
+					name: `Rule ${index + 1} — ${describeMercContractMode(rule.mode)}`,
+					value: `${describeRuleFilters(rule)}\nStandard: $${rule.hitPrice.toLocaleString()} | ${stricken}`,
+					inline: false,
+				});
+			}
+			if (rules.length > 20) {
+				embed.addFields({
+					name: "Additional Rules",
+					value: `${rules.length - 20} more rule(s) are configured; see the live receipt.`,
+					inline: false,
+				});
+			}
+		} else {
+			embed.addFields(
+				{
+					name: "Standard Hit Value",
+					value: `$${(contract.hitPrice ?? 0).toLocaleString()}`,
+					inline: true,
+				},
+				{
+					name: "Contract Mode",
+					value: modeDescription,
+					inline: false,
+				},
+				{
+					name: "Stricken Hits",
+					value:
+						strickenMode === "preferred"
+							? "Needed - normal hits still paid"
+							: isMercStrickenOnly(strickenMode)
+								? "Stricken only - standard hits pay $0"
+								: "Not Needed",
+					inline: false,
+				},
+				{
+					name: "Stricken Hit Value",
+					value:
+						isMercStrickenAllowed(strickenMode) && contract.strickenHitPrice
+							? `$${contract.strickenHitPrice.toLocaleString()}`
+							: "Not Applicable",
+					inline: true,
+				},
+				{
+					name: "Target Statuses",
+					value: [
+						contract.terms.statuses.online ? "Online" : null,
+						contract.terms.statuses.idle
+							? `Idle (${contract.terms.idleDurationMinutes ?? 15}m min)`
+							: null,
+						// A null offlineDurationMinutes means the client set no minimum, so the
+						// status is shown bare rather than implying a duration.
+						contract.terms.statuses.offline
+							? contract.terms.offlineDurationMinutes
+								? `Offline (${contract.terms.offlineDurationMinutes}m min)`
+								: "Offline"
+							: null,
+					]
+						.filter(Boolean)
+						.join(", "),
+					inline: true,
+				},
+				{
+					name: "Level Range",
+					value: `Level ${contract.terms.levelRange[0]} - ${contract.terms.levelRange[1]}`,
+					inline: true,
+				},
+			);
+		}
 
 		if (contract.autoStopPrice && contract.autoStopPrice > 0) {
 			embed.addFields({
@@ -556,9 +612,14 @@ export interface MercTargetAlertData {
  * unpaid finish.
  */
 function buildTargetModeNotice(mode: MercContractMode | undefined): string {
-	return normalizeMercContractMode(mode) === "assist"
-		? "\n\n**ASSIST ONLY — CHIP THE TARGET, DO NOT FINISH IT**"
-		: "";
+	const normalized = normalizeMercContractMode(mode);
+	if (normalized === "assist") {
+		return "\n\n**ASSIST ONLY — CHIP THE TARGET, DO NOT FINISH IT**";
+	}
+	if (normalized === "mug") {
+		return "\n\n**MUG ONLY — THE FINISHING HIT MUST BE A MUG**";
+	}
+	return "\n\n**FINISHING HIT MUST HOSPITALIZE THE TARGET**";
 }
 
 /**
@@ -566,9 +627,13 @@ function buildTargetModeNotice(mode: MercContractMode | undefined): string {
  *
  * `preferred` must say that standard hits are still paid: the client is
  * expressing a preference, not restricting what counts as a valid finishing
- * hit. Only the `allowed`/`preferred` modes can ever offer the premium.
+ * hit. `only` is the opposite: standard finishing hits are recorded but pay
+ * nothing, so it has to be unmissable on the alert.
  */
 function buildTargetStrickenNotice(mode: MercStrickenMode | undefined): string {
+	if (isMercStrickenOnly(mode)) {
+		return "\n\n**STRICKEN ONLY — STANDARD FINISHING HITS PAY $0**";
+	}
 	if (isMercStrickenPreferred(mode)) {
 		return "\n\n**STRICKEN HITS PREFERRED** - standard hits are still paid, but the client prefers stricken.";
 	}
@@ -582,6 +647,7 @@ function buildTargetStrickenNotice(mode: MercStrickenMode | undefined): string {
 function buildTargetStrickenTitlePrefix(
 	mode: MercStrickenMode | undefined,
 ): string {
+	if (isMercStrickenOnly(mode)) return "[STRICKEN ONLY]";
 	if (isMercStrickenPreferred(mode)) return "[STRICKEN PREFERRED]";
 	if (isMercStrickenAllowed(mode)) return "[STRICKEN TARGET]";
 	return "";
@@ -589,7 +655,27 @@ function buildTargetStrickenTitlePrefix(
 
 /** Alert title prefix, so the mode is visible before the embed is read. */
 function buildTargetTitlePrefix(mode: MercContractMode | undefined): string {
-	return normalizeMercContractMode(mode) === "assist" ? "[ASSIST]" : "";
+	const normalized = normalizeMercContractMode(mode);
+	if (normalized === "assist") return "[ASSIST]";
+	if (normalized === "mug") return "[MUG]";
+	return "[HOSPITALIZE]";
+}
+
+/** Human-readable target filters for one rule, used in the contract embed. */
+function describeRuleFilters(rule: MercContractRule): string {
+	const statuses = [
+		rule.statuses.online ? "Online" : null,
+		rule.statuses.idle ? `Idle (${rule.idleDurationMinutes ?? 15}m min)` : null,
+		rule.statuses.offline
+			? rule.offlineDurationMinutes
+				? `Offline (${rule.offlineDurationMinutes}m min)`
+				: "Offline"
+			: null,
+	]
+		.filter(Boolean)
+		.join(", ");
+
+	return `${statuses || "No statuses"} | Lv ${rule.levelRange[0]}-${rule.levelRange[1]}`;
 }
 
 /**
@@ -660,6 +746,12 @@ export async function postMercTargetAlert(
 		embed.addFields({
 			name: "Status",
 			value: statusText,
+			inline: true,
+		});
+
+		embed.addFields({
+			name: "Required Result",
+			value: describeMercRequiredResult(normalizeMercContractMode(target.mode)),
 			inline: true,
 		});
 
@@ -761,6 +853,12 @@ export async function updateMercTargetAlert(
 			inline: true,
 		});
 
+		embed.addFields({
+			name: "Required Result",
+			value: describeMercRequiredResult(normalizeMercContractMode(target.mode)),
+			inline: true,
+		});
+
 		const row = buildMercTargetActionRow(
 			contractId,
 			target.targetId,
@@ -853,6 +951,8 @@ export async function postMercHitLog(
 		attackCode?: string;
 		/** Contract mode, so an unpaid hit can say why it was unpaid. */
 		mode?: MercContractMode;
+		/** Rule's stricken treatment, so a stricken-only miss explains itself. */
+		strickenMode?: MercStrickenMode;
 		timestamp: string | Date | number;
 	},
 ): Promise<void> {
@@ -872,6 +972,8 @@ export async function postMercHitLog(
 			const reason = describeUnpaidMercHit(
 				normalizeMercContractMode(hitData.mode),
 				hitData.result,
+				hitData.isStricken,
+				hitData.strickenMode,
 			);
 			payoutDesc = `Payout: $0 (${reason ?? "No payout for this result"})`;
 		}

@@ -31,6 +31,8 @@ const mockContract: MercContract = {
 	warStatusAtCreation: "active",
 	hitPrice: 3_000_000,
 	mode: "hospitalize",
+	offensiveMercing: false,
+	rules: [],
 	strickenHitPrice: 4_000_000,
 	warStartHitPrice: null,
 	warStartStrickenHitPrice: null,
@@ -43,7 +45,7 @@ const mockContract: MercContract = {
 		},
 		idleDurationMinutes: 15,
 		offlineDurationMinutes: null,
-		strickenMode: "allowed",
+		strickenMode: "preferred",
 	},
 	createdAt: new Date().toISOString(),
 	updatedAt: new Date().toISOString(),
@@ -135,7 +137,7 @@ describe("MercTargetManager - Qualifications and Alert Lifecycle", () => {
 		expect(alert).toBeDefined();
 		expect(alert?.targetName).toBe("TargetAlpha");
 		expect(alert?.status).toBe("open");
-		expect(alert?.strickenMode).toBe("allowed");
+		expect(alert?.strickenMode).toBe("preferred");
 	});
 
 	it("carries a preferred stricken mode through to the target alert", async () => {

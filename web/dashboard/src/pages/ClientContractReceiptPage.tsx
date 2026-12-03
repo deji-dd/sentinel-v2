@@ -59,7 +59,9 @@ interface ReceiptData {
 		endTime: string | null;
 		status: "active" | "upcoming" | "paused" | "completed" | "cancelled";
 		/** What the mercenaries were paid to do. */
-		mode?: "hospitalize" | "assist";
+		mode?: "hospitalize" | "assist" | "mug";
+		offensiveMercing?: boolean;
+		rules?: unknown[];
 		hitPrice: number;
 		strickenHitPrice?: number | null;
 		excludedMembers?: number[];
@@ -378,7 +380,16 @@ export function ClientContractReceiptPage({
 										: "text-muted-foreground"
 								}
 							>
-								MODE: {contract.mode === "assist" ? "ASSIST" : "HOSPITALIZE"}
+								MODE:{" "}
+								{contract.mode === "assist"
+									? "ASSIST"
+									: contract.mode === "mug"
+										? "MUG"
+										: "HOSPITALIZE"}
+								{contract.offensiveMercing ? " (OFFENSIVE)" : ""}
+								{contract.rules && contract.rules.length > 0
+									? ` · ${contract.rules.length} RULE${contract.rules.length === 1 ? "" : "S"}`
+									: ""}
 							</span>
 						</div>
 					</div>

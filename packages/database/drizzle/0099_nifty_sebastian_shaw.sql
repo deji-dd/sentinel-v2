@@ -1,0 +1,1 @@
+ALTER TABLE "merc_contracts" ADD COLUMN "end_on_war_start" boolean DEFAULT false NOT NULL;

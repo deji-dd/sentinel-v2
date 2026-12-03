@@ -67,12 +67,13 @@
  */
 
 /** How a mercenary earns on a contract. */
-export type MercContractMode = "hospitalize" | "assist";
+export type MercContractMode = "hospitalize" | "assist" | "mug";
 
 /** Every valid mode, for validation and UI enumeration. */
 export const MERC_CONTRACT_MODES: readonly MercContractMode[] = [
 	"hospitalize",
 	"assist",
+	"mug",
 ];
 
 export const DEFAULT_MERC_CONTRACT_MODE: MercContractMode = "hospitalize";
@@ -87,29 +88,37 @@ export const DEFAULT_MERC_CONTRACT_MODE: MercContractMode = "hospitalize";
 export function normalizeMercContractMode(
 	value: string | null | undefined,
 ): MercContractMode {
-	return value === "assist" ? "assist" : DEFAULT_MERC_CONTRACT_MODE;
+	if (value === "assist") return "assist";
+	if (value === "mug") return "mug";
+	return DEFAULT_MERC_CONTRACT_MODE;
 }
 
 /**
  * How a contract treats the Stricken finishing-hit bonus.
  *
- * - `none`: no stricken premium is offered. A stricken finishing hit is still
- *   a valid finishing hit and pays the standard rate, exactly as before.
- * - `allowed`: stricken finishing hits are eligible for the higher
- *   `strickenHitPrice`.
- * - `preferred`: identical to `allowed` for eligibility and payout; the only
- *   difference is that mercenary-facing messaging asks for stricken hits.
+ * There are exactly three states:
+ *
+ * - `none`: stricken is not needed. No premium is offered, and a standard
+ *   finishing hit pays the standard rate.
+ * - `preferred`: stricken is needed, but normal finishing hits are still
+ *   allowed. A stricken hit earns the higher `strickenHitPrice`; a standard hit
+ *   still pays the standard rate. Mercenary-facing messaging asks for stricken.
+ * - `only`: only stricken finishing hits are paid. A standard finishing hit is
+ *   still recorded on the receipt, but at $0.
+ *
+ * The old `allowed` value was a duplicate of `preferred` for payout purposes,
+ * so it is normalized to `preferred` for backward compatibility.
  *
  * This is deliberately independent of {@link MercContractMode}: an assist is
  * never the finishing hit, so assist-mode contracts are always `none`.
  */
-export type MercStrickenMode = "none" | "allowed" | "preferred";
+export type MercStrickenMode = "none" | "preferred" | "only";
 
 /** Every valid stricken mode, for validation and UI enumeration. */
 export const MERC_STRICKEN_MODES: readonly MercStrickenMode[] = [
 	"none",
-	"allowed",
 	"preferred",
+	"only",
 ];
 
 export const DEFAULT_MERC_STRICKEN_MODE: MercStrickenMode = "none";
@@ -123,9 +132,10 @@ export const DEFAULT_MERC_STRICKEN_MODE: MercStrickenMode = "none";
 export function normalizeMercStrickenMode(
 	value: string | null | undefined,
 ): MercStrickenMode {
-	return value === "allowed" || value === "preferred"
-		? value
-		: DEFAULT_MERC_STRICKEN_MODE;
+	// `allowed` is the retired duplicate of `preferred`; keep reading old rows
+	// and old clients as "stricken needed, normal hits still allowed".
+	if (value === "preferred" || value === "allowed") return "preferred";
+	return value === "only" ? "only" : DEFAULT_MERC_STRICKEN_MODE;
 }
 
 /** Whether stricken finishing hits earn the contract's stricken rate. */
@@ -142,6 +152,13 @@ export function isMercStrickenPreferred(
 	return normalizeMercStrickenMode(mode) === "preferred";
 }
 
+/** Whether only stricken finishing hits are payable. */
+export function isMercStrickenOnly(
+	mode: MercStrickenMode | null | undefined,
+): boolean {
+	return normalizeMercStrickenMode(mode) === "only";
+}
+
 /**
  * Resolves the persisted pair of booleans into the single mode the rest of the
  * application works with. `preferred` only applies when stricken is allowed;
@@ -150,19 +167,28 @@ export function isMercStrickenPreferred(
 export function resolveStoredMercStrickenMode(input: {
 	allowStrickenHits: boolean | null | undefined;
 	preferStrickenHits: boolean | null | undefined;
+	strickenOnly?: boolean | null | undefined;
 }): MercStrickenMode {
+	if (input.strickenOnly) return "only";
 	if (!input.allowStrickenHits) return "none";
-	return input.preferStrickenHits ? "preferred" : "allowed";
+	// Stored `prefer=false` rows were the old `allowed` mode, which pays exactly
+	// like `preferred`; the three-state model folds them together.
+	return "preferred";
 }
 
-/** Splits a mode into the two persisted boolean flags. */
+/** Splits a mode into the persisted boolean flags. */
 export function mercStrickenFlagsFromMode(
 	mode: MercStrickenMode | null | undefined,
-): { allowStrickenHits: boolean; preferStrickenHits: boolean } {
+): {
+	allowStrickenHits: boolean;
+	preferStrickenHits: boolean;
+	strickenOnly: boolean;
+} {
 	const normalized = normalizeMercStrickenMode(mode);
 	return {
 		allowStrickenHits: normalized !== "none",
 		preferStrickenHits: normalized === "preferred",
+		strickenOnly: normalized === "only",
 	};
 }
 
@@ -180,7 +206,7 @@ export function resolveMercStrickenMode(input: {
 	if (input.strickenMode !== undefined && input.strickenMode !== null) {
 		return normalizeMercStrickenMode(input.strickenMode);
 	}
-	return input.strickenHits ? "allowed" : DEFAULT_MERC_STRICKEN_MODE;
+	return input.strickenHits ? "preferred" : DEFAULT_MERC_STRICKEN_MODE;
 }
 
 /**
@@ -259,6 +285,25 @@ export function isHospitalizedResult(
 	return (result ?? "").toLowerCase() === "hospitalized";
 }
 
+/** Case-insensitive match on Torn's `Mugged` attack result. */
+export function isMuggedResult(result: string | null | undefined): boolean {
+	return (result ?? "").toLowerCase() === "mugged";
+}
+
+/**
+ * The result a mode exists to pay for. Unlike {@link isMercResultCreditable},
+ * which also admits landed-but-unpaid results so they can be recorded, this is
+ * the single primary outcome of a mode and is what rule matching keys on.
+ */
+export function isMercModePrimaryResult(
+	mode: MercContractMode,
+	result: string | null | undefined,
+): boolean {
+	if (mode === "assist") return isAssistResult(result);
+	if (mode === "mug") return isMuggedResult(result);
+	return isHospitalizedResult(result);
+}
+
 export interface MercHitPayoutInput {
 	mode: MercContractMode;
 	result: string | null | undefined;
@@ -268,6 +313,12 @@ export interface MercHitPayoutInput {
 	hitPrice: number | null | undefined;
 	/** Contract's premium rate for stricken finishing hits, if offered. */
 	strickenHitPrice: number | null | undefined;
+	/**
+	 * How the applicable rule treats stricken hits. Omitted keeps the historical
+	 * behaviour (`none`): stricken hits pay the premium when a rate is set, but
+	 * standard hits remain payable.
+	 */
+	strickenMode?: MercStrickenMode | null;
 }
 
 /**
@@ -275,7 +326,8 @@ export interface MercHitPayoutInput {
  * does not pay for, which is a recordable outcome rather than an error.
  */
 export function resolveMercHitPayout(input: MercHitPayoutInput): number {
-	const { mode, result, isStricken, hitPrice, strickenHitPrice } = input;
+	const { mode, result, isStricken, hitPrice, strickenHitPrice, strickenMode } =
+		input;
 
 	const standardPrice = hitPrice ?? 0;
 
@@ -285,7 +337,13 @@ export function resolveMercHitPayout(input: MercHitPayoutInput): number {
 		return isAssistResult(result) ? standardPrice : 0;
 	}
 
-	if (!isHospitalizedResult(result)) return 0;
+	const primary =
+		mode === "mug" ? isMuggedResult(result) : isHospitalizedResult(result);
+	if (!primary) return 0;
+
+	// Stricken-only means a standard finishing hit is recorded but not paid.
+	if (isMercStrickenOnly(strickenMode) && !isStricken) return 0;
+
 	return isStricken && strickenHitPrice ? strickenHitPrice : standardPrice;
 }
 
@@ -296,6 +354,8 @@ export function resolveMercHitPayout(input: MercHitPayoutInput): number {
 export function describeUnpaidMercHit(
 	mode: MercContractMode,
 	result: string | null | undefined,
+	isStricken = false,
+	strickenMode: MercStrickenMode | null | undefined = "none",
 ): string | null {
 	if (mode === "assist") {
 		if (isAssistResult(result)) return null;
@@ -304,6 +364,20 @@ export function describeUnpaidMercHit(
 		}
 		return "No payout - not an assist";
 	}
-	if (isHospitalizedResult(result)) return null;
-	return "No payout - not a hospitalization";
+
+	if (mode === "mug") {
+		if (!isMuggedResult(result)) {
+			return isHospitalizedResult(result)
+				? "No payout - mercenary hospitalized the target instead of mugging"
+				: "No payout - not a mug";
+		}
+	} else if (!isHospitalizedResult(result)) {
+		return "No payout - not a hospitalization";
+	}
+
+	if (isMercStrickenOnly(strickenMode) && !isStricken) {
+		return "No payout - a stricken hit is required";
+	}
+
+	return null;
 }

@@ -578,7 +578,8 @@ export function setupBotIpcListeners(client: Client): void {
 				payoutValue: number;
 				attackId: number;
 				attackCode?: string;
-				mode?: "hospitalize" | "assist";
+				mode?: "hospitalize" | "assist" | "mug";
+				strickenMode?: "none" | "preferred" | "only";
 				timestamp: string | Date;
 			};
 			if (guildId && channelName && hitData) {
