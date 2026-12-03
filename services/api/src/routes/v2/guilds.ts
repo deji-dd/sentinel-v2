@@ -237,6 +237,8 @@ const mercRuleSchema = t.Object({
 	]),
 	hitPrice: t.Number(),
 	strickenHitPrice: t.Optional(t.Nullable(t.Number())),
+	startMinutesBeforeWar: t.Optional(t.Nullable(t.Number())),
+	excludedMembers: t.Optional(t.Array(t.Number())),
 });
 
 /**
@@ -2191,7 +2193,6 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						t.Literal("mug"),
 					]),
 				),
-				offensiveMercing: t.Optional(t.Boolean()),
 				rules: t.Optional(t.Array(mercRuleSchema)),
 				hitPrice: t.Optional(t.Number()),
 				strickenHitPrice: t.Optional(t.Nullable(t.Number())),

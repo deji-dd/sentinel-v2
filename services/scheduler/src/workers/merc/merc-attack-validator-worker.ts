@@ -169,16 +169,32 @@ function getEffectiveRules(
 	) {
 		return contract.warStartRules;
 	}
+	const legacyRule = synthesizeMercRuleFromLegacy({
+		terms: contract.terms,
+		mode: contract.mode,
+		hitPrice: contract.hitPrice,
+		strickenHitPrice: contract.strickenHitPrice ?? null,
+	});
+
+	// Legacy war-start terms must pay their own war-start rate, matching the
+	// worker that posted the target rather than falling back to the base rate.
+	if (warStarted && contract.changeTermsOnWarStart && contract.warStartTerms) {
+		return [
+			synthesizeMercRuleFromLegacy({
+				terms: contract.warStartTerms,
+				mode: contract.mode,
+				hitPrice: contract.warStartHitPrice ?? contract.hitPrice,
+				strickenHitPrice:
+					contract.warStartStrickenHitPrice ??
+					contract.strickenHitPrice ??
+					null,
+			}),
+		];
+	}
+
 	if (contract.rules.length > 0) return contract.rules;
 
-	return [
-		synthesizeMercRuleFromLegacy({
-			terms: contract.terms,
-			mode: contract.mode,
-			hitPrice: contract.hitPrice,
-			strickenHitPrice: contract.strickenHitPrice ?? null,
-		}),
-	];
+	return [legacyRule];
 }
 
 /**
@@ -247,8 +263,16 @@ async function creditAttackAgainstContracts(
 		// was already taken down, or the contract started after the hit) the
 		// attack result identifies the rule.
 		const alert = mercTargetManager.getAlert(contract.id, attack.defenderId);
+		// The alert may carry an ID from the pre-war set while the war-start set
+		// is now in force. Look the ID up across both so the mercenary is paid at
+		// the rate they accepted, not at the first rule with the same result.
+		const lookupRules = [
+			...rules,
+			...(contract.rules ?? []),
+			...(contract.warStartRules ?? []),
+		];
 		const resolved = resolveMercHitRule({
-			rules,
+			rules: lookupRules,
 			result: attack.result,
 			ruleId: alert?.ruleId ?? null,
 			fallback: {
@@ -258,6 +282,13 @@ async function creditAttackAgainstContracts(
 				strickenMode: contract.terms.strickenMode,
 			},
 		});
+
+		// A rule-level exclusion applies to crediting as well as to alerting.
+		// Without this, a member excluded by the matched rule could still be
+		// paid for a hit once the alert had been taken down.
+		if (resolved.rule?.excludedMembers?.includes(attack.defenderId)) {
+			continue;
+		}
 
 		// The rule decides which result earns and at what rate, so this is
 		// deliberately the only place a payout amount is decided. See

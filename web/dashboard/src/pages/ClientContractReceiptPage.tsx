@@ -60,7 +60,6 @@ interface ReceiptData {
 		status: "active" | "upcoming" | "paused" | "completed" | "cancelled";
 		/** What the mercenaries were paid to do. */
 		mode?: "hospitalize" | "assist" | "mug";
-		offensiveMercing?: boolean;
 		rules?: unknown[];
 		hitPrice: number;
 		strickenHitPrice?: number | null;

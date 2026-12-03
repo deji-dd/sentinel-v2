@@ -21,6 +21,7 @@ import { Slider } from "@/components/ui/slider";
 import {
 	type MercRuleDraft,
 	MercRuleSetEditor,
+	resolveContractStartMinutesBeforeWar,
 } from "../components/merc-rule-set-editor";
 import { useToast } from "../contexts/ToastContext";
 import { api } from "../lib/api";
@@ -300,15 +301,19 @@ export function ClientContractCreatePage() {
 				: null;
 
 		let calculatedStartTime = new Date().toISOString();
-		if (
-			factionData?.warStatus === "upcoming" &&
-			!startImmediately &&
-			factionData.war?.start
-		) {
-			// Anchored to war start so targets never populate before the contract begins.
-			// startMinutesBeforeWar is metadata for the pre-war terms-change banner.
+		let calculatedMinutesBeforeWar: number | null = null;
+		const isUpcomingWar =
+			factionData?.warStatus === "upcoming" && !startImmediately;
+		if (isUpcomingWar && factionData.war?.start) {
+			// Every rule can define its own pre-war start, so the contract itself
+			// has to go active early enough for the earliest of them to fire.
+			calculatedMinutesBeforeWar = resolveContractStartMinutesBeforeWar(
+				rules,
+				startMinutesBeforeWar,
+			);
 			calculatedStartTime = new Date(
-				factionData.war.start * 1000,
+				factionData.war.start * 1000 -
+					(calculatedMinutesBeforeWar ?? 0) * 60 * 1000,
 			).toISOString();
 		} else if (!startImmediately) {
 			calculatedStartTime = parseTctInputToIso(customStartTime);
@@ -338,11 +343,8 @@ export function ClientContractCreatePage() {
 			warOpponent: factionData?.war?.opponent ?? null,
 
 			startTime: calculatedStartTime,
-			startImmediately,
-			startMinutesBeforeWar:
-				factionData?.warStatus === "upcoming" && !startImmediately
-					? startMinutesBeforeWar
-					: null,
+			startImmediately: isUpcomingWar ? false : startImmediately,
+			startMinutesBeforeWar: calculatedMinutesBeforeWar,
 			endTime: calculatedEndTime,
 			endOnWarEnd,
 			endOnWarStart,
@@ -973,7 +975,8 @@ export function ClientContractCreatePage() {
 								onChange={setRules}
 								defaultHitPrice={session?.standardHitPrice ?? 3_000_000}
 								defaultStrickenPrice={session?.strickenHitPrice ?? 4_000_000}
-								description="Leave empty to use the single contract-wide mode and price above. Adding rules replaces that with per-target terms; the first matching rule wins."
+								factionMembers={factionMembers}
+								description="Each rule is a complete mini-contract: matching, timing, mode, payouts, and exclusions are specific to that rule."
 							/>
 						</CardContent>
 					</Card>

@@ -31,7 +31,6 @@ const mockContract: MercContract = {
 	warStatusAtCreation: "active",
 	hitPrice: 3_000_000,
 	mode: "hospitalize",
-	offensiveMercing: false,
 	rules: [],
 	strickenHitPrice: 4_000_000,
 	warStartHitPrice: null,

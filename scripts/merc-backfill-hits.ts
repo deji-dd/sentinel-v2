@@ -440,6 +440,14 @@ async function processSingleContract(
 				strickenMode: contract.terms.strickenMode,
 			},
 		});
+		// Rule-level exclusions matter when crediting too: historical attacks
+		// have no surviving alert, so the resolved rule is all we have to decide
+		// whether this defender was ever payable under these terms.
+		if (resolved.rule?.excludedMembers?.includes(attack.defender.id)) {
+			dropReasons.excluded_member++;
+			continue;
+		}
+
 		const payoutValue = resolveMercHitPayout({
 			mode: resolved.mode,
 			result: attack.result,

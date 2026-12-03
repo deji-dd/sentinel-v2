@@ -10,6 +10,7 @@ import {
 	mercHospitalTrackers,
 	mercOfflineTrackers,
 	normalizeMercContractMode,
+	or,
 	resolveStoredMercStrickenMode,
 } from "@sentinel/database";
 import { Logger } from "@sentinel/utils";
@@ -381,14 +382,15 @@ function alertKeyFilter(keys: string[]) {
 		// Nothing parseable: match no rows rather than deleting the table.
 		return inArray(mercActiveAlerts.contractId, []);
 	}
-	return and(
-		inArray(
-			mercActiveAlerts.contractId,
-			parsed.map((parts) => parts.contractId),
-		),
-		inArray(
-			mercActiveAlerts.targetId,
-			parsed.map((parts) => parts.targetId),
+	// An AND of the two IN lists would also match the cross-product: deleting
+	// (A:1) and (B:2) would take (A:2) and (B:1) with it. Match each pair
+	// explicitly instead.
+	return or(
+		...parsed.map((parts) =>
+			and(
+				eq(mercActiveAlerts.contractId, parts.contractId),
+				eq(mercActiveAlerts.targetId, parts.targetId),
+			),
 		),
 	);
 }

@@ -48,6 +48,9 @@ export interface MercContractRule {
 	 *  When set, targets matching this rule only become eligible after this offset.
 	 *  Null means use contract-level startMinutesBeforeWar default. */
 	startMinutesBeforeWar?: number | null;
+
+	/** Members of the contract faction excluded specifically by this rule. */
+	excludedMembers?: number[];
 }
 
 /** The target facts a rule is evaluated against. */
@@ -55,6 +58,7 @@ export interface MercRuleTargetContext {
 	level: number;
 	/** Torn activity status: Online, Idle or Offline. */
 	status: string;
+	id?: number;
 	idleMinutes?: number;
 	offlineMinutes?: number;
 	/** False while an offline reading is still inside the jitter window. */
@@ -86,6 +90,9 @@ export function createDefaultMercRule(
 					? null
 					: Math.max(0, Number(overrides.strickenHitPrice)),
 		startMinutesBeforeWar: overrides.startMinutesBeforeWar ?? null,
+		excludedMembers: (overrides.excludedMembers ?? [])
+			.map(Number)
+			.filter(Number.isFinite),
 	};
 }
 
@@ -131,6 +138,8 @@ export function normalizeMercRule(value: unknown): MercContractRule | null {
 	const strickenHitPriceRaw = value.strickenHitPrice;
 	const startMinutesBeforeWarRaw = value.startMinutesBeforeWar;
 
+	const excludedMembersRaw = value.excludedMembers;
+
 	return {
 		id:
 			typeof value.id === "string" && value.id.trim()
@@ -163,6 +172,9 @@ export function normalizeMercRule(value: unknown): MercContractRule | null {
 			startMinutesBeforeWarRaw === undefined
 				? null
 				: Math.max(0, Number(startMinutesBeforeWarRaw)),
+		excludedMembers: Array.isArray(excludedMembersRaw)
+			? excludedMembersRaw.map(Number).filter(Number.isFinite)
+			: [],
 	};
 }
 
@@ -206,6 +218,7 @@ export function synthesizeMercRuleFromLegacy(input: {
 		hitPrice: input.hitPrice ?? 0,
 		strickenHitPrice: input.strickenHitPrice ?? null,
 		startMinutesBeforeWar: null, // Legacy rules use contract-level default
+		excludedMembers: [],
 	});
 }
 
@@ -219,6 +232,13 @@ export function doesMercRuleMatchTarget(
 	rule: MercContractRule,
 	target: MercRuleTargetContext,
 ): boolean {
+	if (
+		target.id !== undefined &&
+		(rule.excludedMembers ?? []).includes(target.id)
+	) {
+		return false;
+	}
+
 	const [minLevel, maxLevel] = rule.levelRange;
 	if (target.level < minLevel || target.level > maxLevel) return false;
 

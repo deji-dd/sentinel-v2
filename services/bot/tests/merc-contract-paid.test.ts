@@ -44,7 +44,6 @@ const completedContract = (
 	},
 	hitPrice: 3000000,
 	mode: "hospitalize",
-	offensiveMercing: false,
 	rules: [],
 	status: "completed",
 	paidAt: "2026-10-03T12:00:00.000Z",

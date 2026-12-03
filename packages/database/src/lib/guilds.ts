@@ -942,10 +942,6 @@ export interface MercContract {
 	 * `warStartRules` with rule-level payouts.
 	 */
 	warStartStrickenHitPrice?: number | null;
-	/**
-	 * Legacy compatibility field for older callers/tests.
-	 */
-	offensiveMercing?: boolean;
 	excludedMembers?: number[];
 	pausedWindows?: MercContractPauseWindow[];
 	status: "active" | "upcoming" | "paused" | "completed" | "cancelled";

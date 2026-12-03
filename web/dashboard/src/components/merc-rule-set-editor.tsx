@@ -22,6 +22,7 @@ export interface MercRuleDraft {
 	 *  When set, targets matching this rule only become eligible after this offset.
 	 *  Null means use contract-level startMinutesBeforeWar default. */
 	startMinutesBeforeWar?: number | null;
+	excludedMembers?: number[];
 }
 
 export function createMercRuleDraft(
@@ -47,7 +48,26 @@ export function createMercRuleDraft(
 		hitPrice: overrides.hitPrice ?? 3_000_000,
 		strickenHitPrice: overrides.strickenHitPrice ?? null,
 		startMinutesBeforeWar: overrides.startMinutesBeforeWar ?? null,
+		excludedMembers: [...(overrides.excludedMembers ?? [])],
 	};
+}
+
+/**
+ * The contract as a whole has to become active early enough for every rule's
+ * own pre-war start offset to be reachable. A rule with no explicit offset
+ * inherits the contract-level value, so the earliest activation is the largest
+ * offset in play.
+ */
+export function resolveContractStartMinutesBeforeWar(
+	rules: readonly MercRuleDraft[],
+	contractMinutes: number | null,
+): number | null {
+	if (contractMinutes === null) return null;
+	const ruleOffsets = rules
+		.map((rule) => rule.startMinutesBeforeWar)
+		.filter((value): value is number => typeof value === "number");
+	if (ruleOffsets.length === 0) return contractMinutes;
+	return Math.max(contractMinutes, ...ruleOffsets);
 }
 
 /** Two rules overlap when their level ranges intersect and they share a status. */
@@ -83,6 +103,7 @@ interface MercRuleSetEditorProps {
 	defaultStrickenPrice?: number;
 	title?: string;
 	description?: string;
+	factionMembers?: Array<{ id: number; name: string; level: number }>;
 }
 
 /**
@@ -99,6 +120,7 @@ export function MercRuleSetEditor({
 	defaultStrickenPrice = 4_000_000,
 	title = "Rules (first match wins)",
 	description,
+	factionMembers = [],
 }: MercRuleSetEditorProps) {
 	const update = (id: string, patch: Partial<MercRuleDraft>) => {
 		onChange(
@@ -416,6 +438,54 @@ export function MercRuleSetEditor({
 							</label>
 						</div>
 					) : null}
+
+					<div className="space-y-2">
+						<div className="flex items-center justify-between gap-2">
+							<span className="text-xs text-muted-foreground">
+								Excluded targets for this rule
+							</span>
+							<span className="text-[10px] font-mono text-muted-foreground">
+								{(rule.excludedMembers ?? []).length} excluded
+							</span>
+						</div>
+						<div className="max-h-32 overflow-y-auto rounded-lg border border-border/60 divide-y divide-border/30">
+							{factionMembers.map((member) => {
+								const excluded = (rule.excludedMembers ?? []).includes(
+									member.id,
+								);
+								return (
+									<label
+										key={member.id}
+										className="flex items-center gap-2 px-2 py-1.5 text-xs cursor-pointer hover:bg-muted/40"
+									>
+										<Checkbox
+											checked={excluded}
+											onCheckedChange={(checked) => {
+												const next = excluded
+													? (rule.excludedMembers ?? []).filter(
+															(id) => id !== member.id,
+														)
+													: [...(rule.excludedMembers ?? []), member.id];
+												update(rule.id, { excludedMembers: next });
+											}}
+										/>
+										<span
+											className={
+												excluded
+													? "text-rose-300 line-through"
+													: "text-foreground"
+											}
+										>
+											{member.name}
+										</span>
+										<span className="ml-auto font-mono text-[10px] text-muted-foreground">
+											[{member.id}] · Lvl {member.level}
+										</span>
+									</label>
+								);
+							})}
+						</div>
+					</div>
 				</div>
 			))}
 		</div>
