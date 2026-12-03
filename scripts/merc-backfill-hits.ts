@@ -29,19 +29,66 @@ import {
 	guildApiKeys,
 	inArray,
 	isAttackProcessed,
-	isMercResultCreditable,
+	isMercResultCreditableForRules,
 	mapRowToMercContract,
+	type MercContract,
+	type MercContractRule,
 	mercContracts,
 	mercMasterKeys,
 	recordMercContractHit,
 	resolveMercHitPayout,
+	resolveMercHitRule,
 	sql,
 	sqlClient,
+	synthesizeMercRuleFromLegacy,
 } from "../packages/database";
 import { decryptApiKey, TornApiClient } from "../packages/torn-api";
 
 const APPLY = process.argv.includes("--apply");
 const CLEAR_PAUSE_WINDOWS = process.argv.includes("--clear-pause-windows");
+
+/**
+ * Same rule set the live validator uses at the moment of a hit. War-start
+ * rules take over once the war starts; an empty set is a legacy single-term
+ * contract synthesized into one rule.
+ */
+function effectiveRulesForHit(
+	contract: MercContract,
+	atSec: number,
+): MercContractRule[] {
+	const warStartActive = Boolean(
+		contract.changeTermsOnWarStart &&
+		contract.warStart &&
+		atSec >= contract.warStart,
+	);
+
+	if (
+		warStartActive &&
+		contract.warStartRules &&
+		contract.warStartRules.length > 0
+	) {
+		return contract.warStartRules;
+	}
+	if (contract.rules.length > 0) return contract.rules;
+
+	return [
+		synthesizeMercRuleFromLegacy({
+			terms:
+				warStartActive && contract.warStartTerms
+					? contract.warStartTerms
+					: contract.terms,
+			mode: contract.mode,
+			hitPrice:
+				warStartActive && contract.warStartHitPrice != null
+					? contract.warStartHitPrice
+					: contract.hitPrice,
+			strickenHitPrice:
+				warStartActive && contract.warStartStrickenHitPrice != null
+					? contract.warStartStrickenHitPrice
+					: contract.strickenHitPrice,
+		}),
+	];
+}
 
 function getArgValue(flag: string): string | null {
 	const idx = process.argv.indexOf(flag);
@@ -317,6 +364,7 @@ async function processSingleContract(
 		defenderName: string;
 		result: string;
 		isStricken: boolean;
+		ruleId?: string | null;
 		payoutValue: number;
 		timestamp: Date;
 	}> = [];
@@ -337,7 +385,15 @@ async function processSingleContract(
 			dropReasons.no_participants++;
 			continue;
 		}
-		if (!isMercResultCreditable(contract.mode, attack.result)) {
+		const attackEndedForRules = resolveAttackEnded(attack);
+		const rules = effectiveRulesForHit(
+			contract,
+			attackEndedForRules > 0
+				? attackEndedForRules
+				: Math.floor(Date.now() / 1000),
+		);
+
+		if (!isMercResultCreditableForRules(rules, contract.mode, attack.result)) {
 			dropReasons.disqualifying_result++;
 			continue;
 		}
@@ -371,14 +427,26 @@ async function processSingleContract(
 			),
 		);
 
-		// Same mode-aware rule the live validator applies, so a recovered hit is
-		// worth exactly what it would have been worth had it been credited live.
+		// Same rule-aware payout the live validator applies, so a recovered hit
+		// is worth exactly what it would have been worth live. Historical attacks
+		// have no surviving alert, so the result identifies the rule.
+		const resolved = resolveMercHitRule({
+			rules,
+			result: attack.result,
+			fallback: {
+				mode: contract.mode,
+				hitPrice: contract.hitPrice,
+				strickenHitPrice: contract.strickenHitPrice,
+				strickenMode: contract.terms.strickenMode,
+			},
+		});
 		const payoutValue = resolveMercHitPayout({
-			mode: contract.mode,
+			mode: resolved.mode,
 			result: attack.result,
 			isStricken,
-			hitPrice: contract.hitPrice,
-			strickenHitPrice: contract.strickenHitPrice,
+			hitPrice: resolved.hitPrice,
+			strickenHitPrice: resolved.strickenHitPrice,
+			strickenMode: resolved.strickenMode,
 		});
 
 		const resolvedEnded = resolveAttackEnded(attack);
@@ -402,6 +470,7 @@ async function processSingleContract(
 			defenderName: attack.defender.name,
 			result: attack.result,
 			isStricken,
+			ruleId: resolved.rule?.id ?? null,
 			payoutValue,
 			timestamp: new Date(attackTimestampSec * 1000),
 		});
@@ -495,6 +564,7 @@ async function processSingleContract(
 			defenderName: hit.defenderName,
 			result: hit.result,
 			isStricken: hit.isStricken,
+			ruleId: hit.ruleId,
 			payoutValue: hit.payoutValue,
 			timestamp: hit.timestamp,
 		});

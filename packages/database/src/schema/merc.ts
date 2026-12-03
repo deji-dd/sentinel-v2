@@ -11,6 +11,8 @@ import {
 	uniqueIndex,
 } from "drizzle-orm/pg-core";
 
+import type { MercContractRule } from "../lib/merc-rules";
+
 export const mercContracts = pgTable(
 	"merc_contracts",
 	{
@@ -37,6 +39,9 @@ export const mercContracts = pgTable(
 		startMinutesBeforeWar: integer("start_minutes_before_war"),
 		endTime: timestamp("end_time", { withTimezone: true, mode: "date" }),
 		endOnWarEnd: boolean("end_on_war_end").default(false).notNull(),
+		// End the contract when the war starts, instead of when it ends. Mutually
+		// exclusive with `endOnWarEnd`; only meaningful for a war contract.
+		endOnWarStart: boolean("end_on_war_start").default(false).notNull(),
 
 		// Primary Target Hit Terms
 		allowOnline: boolean("allow_online").default(true).notNull(),
@@ -58,6 +63,10 @@ export const mercContracts = pgTable(
 		preferStrickenHits: boolean("prefer_stricken_hits")
 			.default(false)
 			.notNull(),
+		// `only` is a third, mutually exclusive treatment: only stricken finishing
+		// hits are paid. Stored separately so the original two booleans keep their
+		// meaning and pre-existing rows need no backfill.
+		strickenOnly: boolean("stricken_only").default(false).notNull(),
 		minLevel: integer("min_level").default(1).notNull(),
 		maxLevel: integer("max_level").default(100).notNull(),
 
@@ -71,6 +80,16 @@ export const mercContracts = pgTable(
 		// Stored as text rather than an enum type so adding a mode later is a
 		// code change plus a default, not an ALTER TYPE on a live table.
 		mode: text("mode").default("hospitalize").notNull(),
+
+		// Offensive mercing: an opt-in mode for contracts attached to an active or
+		// upcoming war. It unlocks the `mug` contract mode. Off by default so every
+		// pre-existing contract keeps its exact behaviour.
+		offensiveMercing: boolean("offensive_mercing").default(false).notNull(),
+
+		// Ordered rule set. Empty means this is a legacy single-term contract and
+		// the columns above are authoritative. When non-empty, each rule is a full
+		// mini-contract (filters + mode + prices) and the first match wins.
+		rules: jsonb("rules").$type<MercContractRule[]>().default([]).notNull(),
 
 		// Pricing & Payouts
 		hitPrice: integer("hit_price").default(0).notNull(),
@@ -100,10 +119,17 @@ export const mercContracts = pgTable(
 		warStartMinOfflineMinutes: integer("war_start_min_offline_minutes"),
 		warStartAllowStrickenHits: boolean("war_start_allow_stricken_hits"),
 		warStartPreferStrickenHits: boolean("war_start_prefer_stricken_hits"),
+		warStartStrickenOnly: boolean("war_start_stricken_only"),
 		warStartMinLevel: integer("war_start_min_level"),
 		warStartMaxLevel: integer("war_start_max_level"),
 		warStartHitPrice: integer("war_start_hit_price"),
 		warStartStrickenHitPrice: integer("war_start_stricken_hit_price"),
+		// Rule set that takes over once the war starts. Empty falls back to the
+		// main rule set, matching the legacy single-term war-start behaviour.
+		warStartRules: jsonb("war_start_rules")
+			.$type<MercContractRule[]>()
+			.default([])
+			.notNull(),
 
 		// Lifecycle & Metadata
 		status: text("status").default("active").notNull(), // 'active' | 'upcoming' | 'completed' | 'cancelled'
@@ -160,6 +186,8 @@ export const mercContractHits = pgTable(
 		defenderName: text("defender_name").notNull(),
 		result: text("result").notNull(),
 		isStricken: boolean("is_stricken").default(false).notNull(),
+		/** The contract rule this hit was paid under, when rule-based. */
+		ruleId: text("rule_id"),
 		payoutValue: integer("payout_value").notNull(),
 		timestamp: timestamp("timestamp", {
 			withTimezone: true,
@@ -347,6 +375,13 @@ export const mercActiveAlerts = pgTable(
 			.notNull(),
 		/** Whether the alert should ask mercs to use stricken hits. */
 		strickenPreferred: boolean("stricken_preferred").default(false).notNull(),
+		/** Whether only stricken finishing hits are payable. */
+		strickenOnly: boolean("stricken_only").default(false).notNull(),
+		/**
+		 * The rule the target was posted under. The validator pays the hit at
+		 * this rule's mode/price even if the target's status changes later.
+		 */
+		ruleId: text("rule_id"),
 		/**
 		 * The contract's mode, carried so the target embed can say whether the
 		 * mercenary should finish the target or only chip it down. Defaults to

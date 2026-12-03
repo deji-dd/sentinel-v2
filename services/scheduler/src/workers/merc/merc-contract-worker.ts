@@ -1,6 +1,7 @@
 import {
 	and,
 	db,
+	doesMercRuleMatchTarget,
 	eq,
 	getMercChannelConfig,
 	getMercContractSummary,
@@ -10,9 +11,11 @@ import {
 	mapRowToMercContract,
 	type MercContract,
 	type MercContractMode,
+	type MercContractRule,
 	mercContracts,
 	type MercStrickenMode,
 	normalizeMercStrickenMode,
+	synthesizeMercRuleFromLegacy,
 } from "@sentinel/database";
 import type { FactionMember } from "@sentinel/schemas";
 import {
@@ -69,6 +72,12 @@ export interface MercActiveTargetAlert {
 	 * while the alert is what a mercenary acts on.
 	 */
 	mode: MercContractMode;
+	/**
+	 * The rule this target matched when it was posted. The validator pays the
+	 * hit at this rule's mode/price even if the target later matches another
+	 * rule, so a mercenary is never paid less than the alert promised.
+	 */
+	ruleId?: string | null;
 	hospitalUntil?: number | null;
 	rwCooldownUntil?: number | null;
 	wasInHospital?: boolean;
@@ -322,6 +331,7 @@ export class MercTargetManager {
 					claimedAt: alert.claimedAt,
 					strickenMode: alert.strickenMode,
 					mode: alert.mode,
+					ruleId: alert.ruleId,
 					rwCooldownUntil: alert.rwCooldownUntil,
 				},
 			});
@@ -373,6 +383,7 @@ export class MercTargetManager {
 					status: "open",
 					strickenMode: alert.strickenMode,
 					mode: alert.mode,
+					ruleId: alert.ruleId,
 					rwCooldownUntil: alert.rwCooldownUntil,
 				},
 			});
@@ -615,116 +626,107 @@ export class MercTargetManager {
 			return;
 		}
 
-		// Determine effective terms (handling dynamic change upon war start)
-		const effectiveTerms =
+		// Determine the rule set in force. War-start rules override the main set
+		// while the war is on; an empty rule set means this is a legacy
+		// single-term contract, evaluated as one synthesized rule.
+		const warStartTermsActive = Boolean(
 			contract.changeTermsOnWarStart &&
 			contract.warStart &&
-			nowSec >= contract.warStart &&
-			contract.warStartTerms
+			nowSec >= contract.warStart,
+		);
+		const effectiveTerms =
+			warStartTermsActive && contract.warStartTerms
 				? contract.warStartTerms
 				: contract.terms;
+		const effectiveHitPrice =
+			warStartTermsActive &&
+			contract.warStartHitPrice !== null &&
+			contract.warStartHitPrice !== undefined
+				? contract.warStartHitPrice
+				: contract.hitPrice;
+		const effectiveStrickenHitPrice =
+			warStartTermsActive &&
+			contract.warStartStrickenHitPrice !== null &&
+			contract.warStartStrickenHitPrice !== undefined
+				? contract.warStartStrickenHitPrice
+				: (contract.strickenHitPrice ?? null);
+		const effectiveRules: MercContractRule[] =
+			warStartTermsActive &&
+			contract.warStartRules &&
+			contract.warStartRules.length > 0
+				? contract.warStartRules
+				: contract.rules.length > 0
+					? contract.rules
+					: [
+							synthesizeMercRuleFromLegacy({
+								terms: effectiveTerms,
+								mode: contract.mode,
+								hitPrice: effectiveHitPrice,
+								strickenHitPrice: effectiveStrickenHitPrice,
+							}),
+						];
 
-		// 1. Evaluate terms: level range
-		const levelRange = effectiveTerms?.levelRange ?? [1, 100];
-		const minLevel = levelRange[0] ?? 1;
-		const maxLevel = levelRange[1] ?? 100;
-		if (m.level < minLevel || m.level > maxLevel) {
-			if (existingAlert) {
-				if (existingAlert.messageId) {
-					void notifyBotAction("delete_merc_target_alert", {
-						guildId,
-						channelName,
-						messageId: existingAlert.messageId,
-					});
-				}
-				this.alerts.delete(key);
-			}
-			return;
-		}
-
-		// 2. Evaluate terms: online / idle / offline status
+		// 1/2. Evaluate the target against the rules in list order. The first
+		// rule whose filters match is the one the target is posted and paid
+		// under, so narrow high-priority rules can sit above broad ones.
 		const statusState = m.last_action?.status ?? "Offline";
-		const termsStatuses = effectiveTerms?.statuses ?? {
-			online: true,
-			idle: true,
-			offline: false,
-		};
-		let isActivityAllowed = false;
-		if (statusState === "Online") {
+		let idleMinutes: number | undefined;
+		let offlineMinutes: number | undefined;
+		let offlineEstablished: boolean | undefined;
+
+		if (statusState === "Online" || statusState === "Idle") {
 			this.offlineTracker.delete(key);
-			if (termsStatuses.online) {
-				isActivityAllowed = true;
-			}
-		} else if (statusState === "Idle") {
-			this.offlineTracker.delete(key);
-			if (termsStatuses.idle) {
-				const idleMinutes = Math.max(
-					0,
-					Math.floor((nowSec - (m.last_action?.timestamp ?? nowSec)) / 60),
-				);
-				const minIdle = effectiveTerms?.idleDurationMinutes ?? 15;
-				if (idleMinutes >= minIdle) {
-					isActivityAllowed = true;
-				}
-			}
+		}
+		if (statusState === "Idle") {
+			idleMinutes = Math.max(
+				0,
+				Math.floor((nowSec - (m.last_action?.timestamp ?? nowSec)) / 60),
+			);
 		} else if (statusState === "Offline") {
-			if (termsStatuses.offline) {
-				// How long the target has been offline. Torn's last_action timestamp is
-				// the primary signal; when it is missing or zero we fall back to how
-				// long we have continuously observed this member offline ourselves.
-				const lastActionSec = m.last_action?.timestamp;
-				const secondsSinceLastAction =
-					lastActionSec && lastActionSec > 0
-						? nowSec - lastActionSec
-						: undefined;
+			// How long the target has been offline. Torn's last_action timestamp is
+			// the primary signal; when it is missing or zero we fall back to how
+			// long we have continuously observed this member offline ourselves.
+			const lastActionSec = m.last_action?.timestamp;
+			const secondsSinceLastAction =
+				lastActionSec && lastActionSec > 0 ? nowSec - lastActionSec : undefined;
 
-				const firstSeenOffline = this.offlineTracker.get(key);
-				if (firstSeenOffline === undefined) {
-					this.offlineTracker.set(key, nowSec);
-				}
-
-				const trackedOfflineSec = nowSec - (firstSeenOffline ?? nowSec);
-
-				const offlineMinutes = Math.floor(
-					Math.max(0, secondsSinceLastAction ?? trackedOfflineSec) / 60,
-				);
-
-				// Optional contract term: minimum minutes offline. Unset (null) keeps
-				// the historical behaviour of qualifying any offline target, so only
-				// contracts that opt in are affected.
-				const minOfflineMinutes =
-					effectiveTerms?.offlineDurationMinutes ?? null;
-				const meetsMinOffline =
-					minOfflineMinutes === null || offlineMinutes >= minOfflineMinutes;
-
-				if (meetsMinOffline) {
-					if (existingAlert) {
-						// Once legitimate offline alert is already posted, keep it active
-						isActivityAllowed = true;
-					} else {
-						// Jitter buffer for offline status:
-						// Players' status can momentarily flicker to Offline for 1-3 seconds due to socket reconnects or page refreshes.
-						// Enforce a 10-second stability window before considering them genuinely offline.
-
-						// If last_action was within the last 10 seconds, they were just active (flicker)
-						const isRecentActionFlicker =
-							secondsSinceLastAction !== undefined &&
-							secondsSinceLastAction < OFFLINE_JITTER_SECONDS;
-
-						const isEstablishedOffline =
-							(secondsSinceLastAction !== undefined &&
-								secondsSinceLastAction >= OFFLINE_JITTER_SECONDS) ||
-							trackedOfflineSec >= OFFLINE_JITTER_SECONDS;
-
-						if (!isRecentActionFlicker && isEstablishedOffline) {
-							isActivityAllowed = true;
-						}
-					}
-				}
+			const firstSeenOffline = this.offlineTracker.get(key);
+			if (firstSeenOffline === undefined) {
+				this.offlineTracker.set(key, nowSec);
 			}
+			const trackedOfflineSec = nowSec - (firstSeenOffline ?? nowSec);
+
+			offlineMinutes = Math.floor(
+				Math.max(0, secondsSinceLastAction ?? trackedOfflineSec) / 60,
+			);
+
+			// Jitter buffer: a status can flicker to Offline for a few seconds
+			// during a reconnect or refresh. Require a 10-second stable window
+			// before treating a never-alerted target as genuinely offline. An
+			// alert that is already posted stays valid regardless.
+			const isRecentActionFlicker =
+				secondsSinceLastAction !== undefined &&
+				secondsSinceLastAction < OFFLINE_JITTER_SECONDS;
+			const isEstablishedOffline =
+				(secondsSinceLastAction !== undefined &&
+					secondsSinceLastAction >= OFFLINE_JITTER_SECONDS) ||
+				trackedOfflineSec >= OFFLINE_JITTER_SECONDS;
+			offlineEstablished =
+				Boolean(existingAlert) ||
+				(!isRecentActionFlicker && isEstablishedOffline);
 		}
 
-		if (!isActivityAllowed) {
+		const matchedRule = effectiveRules.find((rule) =>
+			doesMercRuleMatchTarget(rule, {
+				level: m.level,
+				status: statusState,
+				idleMinutes,
+				offlineMinutes,
+				offlineEstablished,
+			}),
+		);
+
+		if (!matchedRule) {
 			if (existingAlert) {
 				if (existingAlert.messageId) {
 					void notifyBotAction("delete_merc_target_alert", {
@@ -862,14 +864,12 @@ export class MercTargetManager {
 
 		// 4. Target is valid! Check if alert needs to be posted, updated, or reposted
 		// An assist is never a finishing hit, so stricken cannot apply there.
+		const mode = matchedRule.mode;
 		const strickenMode =
-			contract.mode === "assist"
+			mode === "assist"
 				? "none"
-				: normalizeMercStrickenMode(effectiveTerms?.strickenMode);
-		// Mode is a contract-level setting, not a war-start term, so it is read
-		// from the contract rather than from the effective (possibly war-start)
-		// terms that everything else in this method uses.
-		const mode = contract.mode;
+				: normalizeMercStrickenMode(matchedRule.strickenMode);
+		const ruleId = matchedRule.id;
 
 		if (!existingAlert) {
 			// Only the fresh-alert path needs the BS estimate; every update/repost
@@ -890,6 +890,7 @@ export class MercTargetManager {
 				lastAlertAt: nowMs,
 				strickenMode,
 				mode,
+				ruleId,
 				hospitalUntil: isHospitalLead ? hospUntil : null,
 				rwCooldownUntil,
 				wasInHospital:
@@ -917,6 +918,7 @@ export class MercTargetManager {
 					status: newAlert.status,
 					strickenMode: newAlert.strickenMode,
 					mode: newAlert.mode,
+					ruleId: newAlert.ruleId,
 					rwCooldownUntil: newAlert.rwCooldownUntil,
 				},
 			});
@@ -932,7 +934,11 @@ export class MercTargetManager {
 		const prevHospUntil = existingAlert.hospitalUntil;
 		const prevRwCooldown = existingAlert.rwCooldownUntil;
 		const prevStrickenMode = existingAlert.strickenMode;
+		const prevMode = existingAlert.mode;
+		const prevRuleId = existingAlert.ruleId;
 		existingAlert.strickenMode = strickenMode;
+		existingAlert.mode = mode;
+		existingAlert.ruleId = ruleId;
 
 		if (targetState === "Hospital") {
 			existingAlert.wasInHospital = true;
@@ -965,7 +971,9 @@ export class MercTargetManager {
 			existingAlert.messageId &&
 			(prevHospUntil !== existingAlert.hospitalUntil ||
 				prevRwCooldown !== existingAlert.rwCooldownUntil ||
-				prevStrickenMode !== existingAlert.strickenMode)
+				prevStrickenMode !== existingAlert.strickenMode ||
+				prevMode !== existingAlert.mode ||
+				prevRuleId !== existingAlert.ruleId)
 		) {
 			void notifyBotAction("update_merc_target_alert", {
 				guildId,
@@ -983,6 +991,7 @@ export class MercTargetManager {
 					claimedAt: existingAlert.claimedAt,
 					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
+					ruleId: existingAlert.ruleId,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},
 			});
@@ -1027,6 +1036,7 @@ export class MercTargetManager {
 					status: existingAlert.status,
 					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
+					ruleId: existingAlert.ruleId,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},
 			});
@@ -1066,6 +1076,7 @@ export class MercTargetManager {
 					status: existingAlert.status,
 					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
+					ruleId: existingAlert.ruleId,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},
 			});
@@ -1110,6 +1121,7 @@ export class MercTargetManager {
 					status: "open",
 					strickenMode: existingAlert.strickenMode,
 					mode: existingAlert.mode,
+					ruleId: existingAlert.ruleId,
 					rwCooldownUntil: existingAlert.rwCooldownUntil,
 				},
 			});

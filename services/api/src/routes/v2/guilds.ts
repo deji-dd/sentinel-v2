@@ -23,6 +23,7 @@ import {
 	like,
 	markMercContractPaid,
 	mercMasterKeys,
+	normalizeMercRules,
 	or,
 	reactionRoleMappings,
 	reactionRoleMessages,
@@ -204,6 +205,59 @@ export async function verifyGuildAdmin(
 	const targetRoleSet = new Set(config?.adminRoleIds ?? []);
 	const userRoles = member.roles ?? [];
 	return userRoles.some((r) => targetRoleSet.has(r));
+}
+
+/**
+ * One full mini-contract in a contract's ordered rule set. Mode and price are
+ * per rule so different target buckets can be bought on different terms.
+ */
+const mercRuleSchema = t.Object({
+	id: t.Optional(t.String()),
+	name: t.Optional(t.Nullable(t.String())),
+	statuses: t.Object({
+		online: t.Boolean(),
+		idle: t.Boolean(),
+		offline: t.Boolean(),
+	}),
+	idleDurationMinutes: t.Optional(t.Nullable(t.Number())),
+	offlineDurationMinutes: t.Optional(t.Nullable(t.Number())),
+	strickenMode: t.Optional(
+		t.Union([
+			t.Literal("none"),
+			t.Literal("allowed"),
+			t.Literal("preferred"),
+			t.Literal("only"),
+		]),
+	),
+	levelRange: t.Tuple([t.Number(), t.Number()]),
+	mode: t.Union([
+		t.Literal("hospitalize"),
+		t.Literal("assist"),
+		t.Literal("mug"),
+	]),
+	hitPrice: t.Number(),
+	strickenHitPrice: t.Optional(t.Nullable(t.Number())),
+});
+
+/**
+ * Payout-relevant identity of a rule set. Used to keep a live contract's rates
+ * and modes locked while still allowing its target filters to be edited.
+ */
+function mercRulePayoutSignature(
+	rules: ReadonlyArray<{
+		id?: string | null;
+		mode: string;
+		hitPrice: number;
+		strickenHitPrice?: number | null;
+	}>,
+): string {
+	return rules
+		.map(
+			(rule) =>
+				`${rule.id ?? ""}:${rule.mode}:${rule.hitPrice}:${rule.strickenHitPrice ?? ""}`,
+		)
+		.sort()
+		.join("|");
 }
 
 export const guildRoutes = new Elysia({ prefix: "/guilds" })
@@ -1990,6 +2044,55 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			}
 
 			const effectiveMode = body.mode ?? DEFAULT_MERC_CONTRACT_MODE;
+			const offensiveMercing = Boolean(body.offensiveMercing);
+			const rules = normalizeMercRules(body.rules);
+
+			if (offensiveMercing && body.warStatusAtCreation === "no_war") {
+				set.status = 400;
+				return {
+					error:
+						"Offensive mercing is only available on contracts for an active or upcoming war.",
+				};
+			}
+			if (effectiveMode === "mug" && !offensiveMercing) {
+				set.status = 400;
+				return {
+					error:
+						"Mug mode is only available when offensive mercing is enabled.",
+				};
+			}
+			if (rules.some((rule) => rule.mode === "mug") && !offensiveMercing) {
+				set.status = 400;
+				return {
+					error:
+						"A rule cannot use Mug mode unless offensive mercing is enabled.",
+				};
+			}
+			if (
+				offensiveMercing &&
+				effectiveMode !== "mug" &&
+				!rules.some((rule) => rule.mode === "mug")
+			) {
+				set.status = 400;
+				return {
+					error:
+						"Offensive mercing requires Mug mode or at least one Mug rule.",
+				};
+			}
+			if (body.endOnWarStart && body.endOnWarEnd) {
+				set.status = 400;
+				return {
+					error:
+						"A contract cannot end on both war start and war end. Choose one.",
+				};
+			}
+			if (body.endOnWarStart && !body.warStart) {
+				set.status = 400;
+				return {
+					error: "Ending on war start requires a war with a known start time.",
+				};
+			}
+
 			const effectiveStrickenMode =
 				effectiveMode === "assist"
 					? "none"
@@ -2009,8 +2112,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					startTime: body.startTime,
 					startImmediately: body.startImmediately ?? false,
 					startMinutesBeforeWar: body.startMinutesBeforeWar ?? null,
-					endTime: body.endTime ?? null,
+					endTime:
+						body.endOnWarStart && body.warStart
+							? new Date(body.warStart * 1000).toISOString()
+							: (body.endTime ?? null),
 					endOnWarEnd: body.endOnWarEnd ?? false,
+					endOnWarStart: body.endOnWarStart ?? false,
 					terms: {
 						...resolveMercStrickenTerms(body.terms),
 						strickenMode: effectiveStrickenMode,
@@ -2019,6 +2126,8 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					},
 					hitPrice: body.hitPrice ?? 3_000_000,
 					mode: effectiveMode,
+					offensiveMercing,
+					rules,
 					strickenHitPrice:
 						effectiveStrickenMode !== "none"
 							? (body.strickenHitPrice ?? 4_000_000)
@@ -2035,6 +2144,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 									body.warStartTerms.offlineDurationMinutes ?? null,
 							}
 						: null,
+					warStartRules: normalizeMercRules(body.warStartRules),
 					warStartHitPrice: body.warStartHitPrice ?? null,
 					warStartStrickenHitPrice:
 						effectiveMode === "assist"
@@ -2103,6 +2213,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				startMinutesBeforeWar: t.Optional(t.Nullable(t.Number())),
 				endTime: t.Optional(t.Nullable(t.String())),
 				endOnWarEnd: t.Optional(t.Boolean()),
+				endOnWarStart: t.Optional(t.Boolean()),
 				terms: t.Object({
 					statuses: t.Object({
 						online: t.Boolean(),
@@ -2117,6 +2228,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 							t.Literal("none"),
 							t.Literal("allowed"),
 							t.Literal("preferred"),
+							t.Literal("only"),
 						]),
 					),
 					// Legacy boolean still accepted from older clients.
@@ -2125,8 +2237,14 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				}),
 				// Omitted means "hospitalize" — the original behaviour.
 				mode: t.Optional(
-					t.Union([t.Literal("hospitalize"), t.Literal("assist")]),
+					t.Union([
+						t.Literal("hospitalize"),
+						t.Literal("assist"),
+						t.Literal("mug"),
+					]),
 				),
+				offensiveMercing: t.Optional(t.Boolean()),
+				rules: t.Optional(t.Array(mercRuleSchema)),
 				hitPrice: t.Optional(t.Number()),
 				strickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				changeTermsOnWarStart: t.Optional(t.Boolean()),
@@ -2146,6 +2264,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 									t.Literal("none"),
 									t.Literal("allowed"),
 									t.Literal("preferred"),
+									t.Literal("only"),
 								]),
 							),
 							// Legacy boolean still accepted from older clients.
@@ -2154,6 +2273,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						}),
 					),
 				),
+				warStartRules: t.Optional(t.Array(mercRuleSchema)),
 				warStartHitPrice: t.Optional(t.Nullable(t.Number())),
 				warStartStrickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				autoStopPrice: t.Optional(t.Nullable(t.Number())),
@@ -2190,6 +2310,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				body.startMinutesBeforeWar === undefined &&
 				body.endTime === undefined &&
 				body.endOnWarEnd === undefined &&
+				body.endOnWarStart === undefined &&
 				body.terms === undefined &&
 				body.hitPrice === undefined &&
 				body.strickenHitPrice === undefined &&
@@ -2199,6 +2320,9 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				body.warStartHitPrice === undefined &&
 				body.warStartStrickenHitPrice === undefined &&
 				body.excludedMembers === undefined &&
+				body.offensiveMercing === undefined &&
+				body.rules === undefined &&
+				body.warStartRules === undefined &&
 				body.mode === undefined;
 
 			// Payout rates and start time cannot be changed once a contract has started.
@@ -2257,6 +2381,111 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				}
 			}
 
+			const requestedEndOnWarStart =
+				body.endOnWarStart ?? current.endOnWarStart ?? false;
+			const requestedEndOnWarEnd =
+				body.endOnWarEnd ?? current.endOnWarEnd ?? false;
+
+			if (requestedEndOnWarStart && requestedEndOnWarEnd) {
+				set.status = 400;
+				return {
+					error:
+						"A contract cannot end on both war start and war end. Choose one.",
+				};
+			}
+			if (requestedEndOnWarStart && !current.warStart) {
+				set.status = 400;
+				return {
+					error: "Ending on war start requires a war with a known start time.",
+				};
+			}
+			if (
+				hasStarted &&
+				body.endOnWarStart !== undefined &&
+				body.endOnWarStart !== (current.endOnWarStart ?? false)
+			) {
+				set.status = 400;
+				return {
+					error:
+						"Cannot change the end-on-war-start setting on an active or ongoing contract.",
+				};
+			}
+
+			const nextOffensiveMercing =
+				body.offensiveMercing ?? current.offensiveMercing;
+
+			if (body.offensiveMercing !== undefined) {
+				if (body.offensiveMercing && current.warStatusAtCreation === "no_war") {
+					set.status = 400;
+					return {
+						error:
+							"Offensive mercing is only available on contracts for an active or upcoming war.",
+					};
+				}
+				if (hasStarted && body.offensiveMercing !== current.offensiveMercing) {
+					set.status = 400;
+					return {
+						error:
+							"Cannot change offensive mercing on an active or ongoing contract.",
+					};
+				}
+			}
+
+			if (body.mode === "mug" && !nextOffensiveMercing) {
+				set.status = 400;
+				return {
+					error:
+						"Mug mode is only available when offensive mercing is enabled.",
+				};
+			}
+			if (
+				body.rules?.some((rule) => rule.mode === "mug") &&
+				!nextOffensiveMercing
+			) {
+				set.status = 400;
+				return {
+					error:
+						"A rule cannot use Mug mode unless offensive mercing is enabled.",
+				};
+			}
+			if (
+				nextOffensiveMercing &&
+				(body.mode ?? current.mode) !== "mug" &&
+				!body.rules?.some((rule) => rule.mode === "mug") &&
+				!current.rules.some((rule) => rule.mode === "mug")
+			) {
+				set.status = 400;
+				return {
+					error:
+						"Offensive mercing requires Mug mode or at least one Mug rule.",
+				};
+			}
+
+			if (
+				hasStarted &&
+				body.rules !== undefined &&
+				mercRulePayoutSignature(body.rules) !==
+					mercRulePayoutSignature(current.rules)
+			) {
+				set.status = 400;
+				return {
+					error:
+						"Cannot edit rule modes or payout rates on an active or ongoing contract. You may still adjust target filters.",
+				};
+			}
+			if (
+				hasStarted &&
+				body.warStartRules !== undefined &&
+				mercRulePayoutSignature(body.warStartRules) !==
+					mercRulePayoutSignature(current.warStartRules ?? [])
+			) {
+				set.status = 400;
+				return {
+					error:
+						"Cannot edit war-start rule modes or payout rates on an active or ongoing contract. You may still adjust target filters.",
+				};
+			}
+
 			const isEnding =
 				body.status === "completed" || body.status === "cancelled";
 			const isPausing = body.status === "paused";
@@ -2269,6 +2498,8 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			const {
 				terms: bodyTerms,
 				warStartTerms: bodyWarStartTerms,
+				rules: bodyRules,
+				warStartRules: bodyWarStartRules,
 				...restBody
 			} = body;
 
@@ -2277,6 +2508,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				params.contractId,
 				{
 					...restBody,
+					...(bodyRules !== undefined
+						? { rules: normalizeMercRules(bodyRules) }
+						: {}),
+					...(bodyWarStartRules !== undefined
+						? { warStartRules: normalizeMercRules(bodyWarStartRules) }
+						: {}),
 					...(bodyTerms !== undefined
 						? {
 								terms: {
@@ -2400,6 +2637,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				startMinutesBeforeWar: t.Optional(t.Nullable(t.Number())),
 				endTime: t.Optional(t.Nullable(t.String())),
 				endOnWarEnd: t.Optional(t.Boolean()),
+				endOnWarStart: t.Optional(t.Boolean()),
 				terms: t.Optional(
 					t.Object({
 						statuses: t.Object({
@@ -2415,6 +2653,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 								t.Literal("none"),
 								t.Literal("allowed"),
 								t.Literal("preferred"),
+								t.Literal("only"),
 							]),
 						),
 						// Legacy boolean still accepted from older clients.
@@ -2422,6 +2661,8 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						levelRange: t.Tuple([t.Number(), t.Number()]),
 					}),
 				),
+				offensiveMercing: t.Optional(t.Boolean()),
+				rules: t.Optional(t.Array(mercRuleSchema)),
 				hitPrice: t.Optional(t.Number()),
 				strickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				changeTermsOnWarStart: t.Optional(t.Boolean()),
@@ -2441,6 +2682,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 									t.Literal("none"),
 									t.Literal("allowed"),
 									t.Literal("preferred"),
+									t.Literal("only"),
 								]),
 							),
 							// Legacy boolean still accepted from older clients.
@@ -2449,6 +2691,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						}),
 					),
 				),
+				warStartRules: t.Optional(t.Array(mercRuleSchema)),
 				warStartHitPrice: t.Optional(t.Nullable(t.Number())),
 				warStartStrickenHitPrice: t.Optional(t.Nullable(t.Number())),
 				autoStopPrice: t.Optional(t.Nullable(t.Number())),
@@ -2456,7 +2699,11 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				// Changing the mode changes what a mercenary is paid for, so it is
 				// locked once the contract has started, exactly like the rates.
 				mode: t.Optional(
-					t.Union([t.Literal("hospitalize"), t.Literal("assist")]),
+					t.Union([
+						t.Literal("hospitalize"),
+						t.Literal("assist"),
+						t.Literal("mug"),
+					]),
 				),
 			}),
 			detail: {

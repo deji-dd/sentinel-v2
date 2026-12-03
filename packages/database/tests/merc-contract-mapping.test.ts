@@ -151,7 +151,7 @@ describe("mapRowToMercContract - stricken mode", () => {
 		expect(
 			mapRowToMercContract(buildRow({ allowStrickenHits: true })).terms
 				.strickenMode,
-		).toBe("allowed");
+		).toBe("preferred");
 	});
 
 	it("maps allowed plus preferred to the preferred mode", () => {

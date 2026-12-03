@@ -6,12 +6,15 @@ import {
 	getMercContractSummary,
 	inArray,
 	isAttackProcessed,
-	isMercResultCreditable,
+	isMercResultCreditableForRules,
 	mapRowToMercContract,
 	type MercContract,
+	type MercContractRule,
 	mercContracts,
 	recordMercContractHit,
 	resolveMercHitPayout,
+	resolveMercHitRule,
+	synthesizeMercRuleFromLegacy,
 } from "@sentinel/database";
 import { Logger } from "@sentinel/utils";
 import { notifyBotAction } from "@sentinel/utils/ipc";
@@ -145,6 +148,60 @@ async function enforceAutoStop(
 }
 
 /**
+ * The rule set in force for a contract at a given instant.
+ *
+ * War-start rules replace the main set once the war has begun; an empty set
+ * means this is a legacy single-term contract, which is evaluated as one
+ * synthesized rule. The validator and the target worker share the synthesizer
+ * so a legacy contract cannot be posted under one rule and paid under another.
+ */
+function getEffectiveRules(
+	contract: MercContract,
+	atSec: number,
+): MercContractRule[] {
+	const warStartActive = Boolean(
+		contract.changeTermsOnWarStart &&
+		contract.warStart &&
+		atSec >= contract.warStart,
+	);
+
+	if (
+		warStartActive &&
+		contract.warStartRules &&
+		contract.warStartRules.length > 0
+	) {
+		return contract.warStartRules;
+	}
+	if (contract.rules.length > 0) return contract.rules;
+
+	const terms =
+		warStartActive && contract.warStartTerms
+			? contract.warStartTerms
+			: contract.terms;
+	const hitPrice =
+		warStartActive &&
+		contract.warStartHitPrice !== null &&
+		contract.warStartHitPrice !== undefined
+			? contract.warStartHitPrice
+			: contract.hitPrice;
+	const strickenHitPrice =
+		warStartActive &&
+		contract.warStartStrickenHitPrice !== null &&
+		contract.warStartStrickenHitPrice !== undefined
+			? contract.warStartStrickenHitPrice
+			: (contract.strickenHitPrice ?? null);
+
+	return [
+		synthesizeMercRuleFromLegacy({
+			terms,
+			mode: contract.mode,
+			hitPrice,
+			strickenHitPrice,
+		}),
+	];
+}
+
+/**
  * Credits a single attack against every contract whose target faction matches.
  * This is the entire business rule set for merc hit validation: timeframe and
  * pause gating, excluded members, per-mode result eligibility and per-contract
@@ -164,8 +221,6 @@ async function creditAttackAgainstContracts(
 
 	for (const contract of contracts) {
 		if (contract.factionId !== attack.defenderFactionId) continue;
-
-		if (!isMercResultCreditable(contract.mode, attack.result)) continue;
 
 		if (
 			contract.excludedMembers &&
@@ -189,6 +244,15 @@ async function creditAttackAgainstContracts(
 			if (contractEndSec && attackEnded > contractEndSec) continue;
 		}
 
+		const rules = getEffectiveRules(
+			contract,
+			attackEnded > 0 ? attackEnded : Math.floor(Date.now() / 1000),
+		);
+
+		if (!isMercResultCreditableForRules(rules, contract.mode, attack.result)) {
+			continue;
+		}
+
 		if (isWithinPausedWindow(contract.pausedWindows, attackEnded)) {
 			logger.info(
 				`Skipped merc attack ${attack.attackId}: occurred during a paused window for contract ${contract.id}.`,
@@ -198,17 +262,41 @@ async function creditAttackAgainstContracts(
 
 		if (await isAttackProcessed(attack.attackId, contract.id)) continue;
 
-		// The mode decides which result earns, so this is deliberately the only
-		// place a payout amount is decided. See `resolveMercHitPayout`.
-		const payoutValue = resolveMercHitPayout({
-			mode: contract.mode,
+		// The alert the mercenary acted on carries the rule they were posted
+		// under, so its mode and price are authoritative. Without an alert (it
+		// was already taken down, or the contract started after the hit) the
+		// attack result identifies the rule.
+		const alert = mercTargetManager.getAlert(contract.id, attack.defenderId);
+		const resolved = resolveMercHitRule({
+			rules,
 			result: attack.result,
-			isStricken: attack.isStricken,
-			hitPrice: contract.hitPrice,
-			strickenHitPrice: contract.strickenHitPrice,
+			ruleId: alert?.ruleId ?? null,
+			fallback: {
+				mode: contract.mode,
+				hitPrice: contract.hitPrice,
+				strickenHitPrice: contract.strickenHitPrice,
+				strickenMode: contract.terms.strickenMode,
+			},
 		});
 
-		const unpaidReason = describeUnpaidMercHit(contract.mode, attack.result);
+		// The rule decides which result earns and at what rate, so this is
+		// deliberately the only place a payout amount is decided. See
+		// `resolveMercHitPayout`.
+		const payoutValue = resolveMercHitPayout({
+			mode: resolved.mode,
+			result: attack.result,
+			isStricken: attack.isStricken,
+			hitPrice: resolved.hitPrice,
+			strickenHitPrice: resolved.strickenHitPrice,
+			strickenMode: resolved.strickenMode,
+		});
+
+		const unpaidReason = describeUnpaidMercHit(
+			resolved.mode,
+			attack.result,
+			attack.isStricken,
+			resolved.strickenMode,
+		);
 
 		const hitTimestampMs =
 			attackEnded > 0
@@ -230,6 +318,7 @@ async function creditAttackAgainstContracts(
 			defenderName: attack.defenderName ?? `Player ${attack.defenderId}`,
 			result: attack.result ?? "",
 			isStricken: attack.isStricken,
+			ruleId: resolved.rule?.id ?? null,
 			payoutValue,
 			timestamp: hitDate,
 		});
@@ -263,7 +352,8 @@ async function creditAttackAgainstContracts(
 				payoutValue,
 				attackId: attack.attackId,
 				attackCode: attack.attackCode ?? undefined,
-				mode: contract.mode,
+				mode: resolved.mode,
+				strickenMode: resolved.strickenMode,
 				timestamp: hitDate,
 			},
 		});

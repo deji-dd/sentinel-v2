@@ -687,6 +687,20 @@
 			"when": 1796238287871,
 			"tag": "0097_natural_marvel_zombies",
 			"breakpoints": true
+		},
+		{
+			"idx": 98,
+			"version": "7",
+			"when": 1796295109863,
+			"tag": "0098_gorgeous_giant_girl",
+			"breakpoints": true
+		},
+		{
+			"idx": 99,
+			"version": "7",
+			"when": 1796298955970,
+			"tag": "0099_nifty_sebastian_shaw",
+			"breakpoints": true
 		}
 	]
 }
