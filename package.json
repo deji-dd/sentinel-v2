@@ -45,7 +45,7 @@
 		"format:check": "bun fmt --check",
 		"typecheck": "bun check",
 		"sync:env": "rsync -avz .env.production root@dejis-cloud:/opt/sentinel-v2/.env.production",
-		"pre-push": "bun typecheck && bun run format && bun test"
+		"pre-push": "bun format && bun run --parallel typecheck web:build test"
 	},
 	"type": "module",
 	"private": true,

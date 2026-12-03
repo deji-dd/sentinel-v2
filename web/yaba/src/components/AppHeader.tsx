@@ -106,7 +106,9 @@ export function AppHeader({ route }: AppHeaderProps) {
 					>
 						{NAV_ITEMS.filter((item) => {
 							if (item.key === "admin" && !isAdmin) return false;
-							if (item.ownerOnly && !isOwner) return false;
+							if ("ownerOnly" in item && item.ownerOnly && !isOwner) {
+								return false;
+							}
 							return true;
 						}).map((item) => (
 							<Button

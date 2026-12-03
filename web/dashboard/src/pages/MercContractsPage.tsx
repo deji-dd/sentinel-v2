@@ -495,6 +495,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		toTctDateTimeInput(new Date()),
 	);
 	const [startMinutesBeforeWar, setStartMinutesBeforeWar] = useState(30);
+	const [changeTermsOnWarStart, setChangeTermsOnWarStart] = useState(false);
 	const [endOnWarEnd, setEndOnWarEnd] = useState(true);
 	const [endOnWarStart, setEndOnWarStart] = useState(false);
 	const [customEndTime, setCustomEndTime] = useState(() => {
@@ -552,6 +553,8 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	);
 	const [editStartMinutesBeforeWar, setEditStartMinutesBeforeWar] =
 		useState(30);
+	const [editChangeTermsOnWarStart, setEditChangeTermsOnWarStart] =
+		useState(false);
 	const [editEndOnWarEnd, setEditEndOnWarEnd] = useState(true);
 	const [editEndOnWarStart, setEditEndOnWarStart] = useState(false);
 	const [editCustomEndTime, setEditCustomEndTime] = useState(() => {
@@ -571,6 +574,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	const [editMode, setEditMode] = useState<"hospitalize" | "assist" | "mug">(
 		"hospitalize",
 	);
+	const [editOffensiveMercing, setEditOffensiveMercing] = useState(false);
 	const [editRules, setEditRules] = useState<MercRuleDraft[]>([]);
 
 	const [editLevelRange, setEditLevelRange] = useState<[number, number]>([
@@ -625,6 +629,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setStartImmediately(true);
 		setCustomStartTime(toTctDateTimeInput(new Date()));
 		setStartMinutesBeforeWar(30);
+		setChangeTermsOnWarStart(false);
 		setEndOnWarEnd(true);
 		setEndOnWarStart(false);
 		const tomorrow = new Date();
@@ -830,6 +835,11 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 				},
 				mode,
 				rules,
+				changeTermsOnWarStart:
+					validatedFaction.warStatus === "upcoming" && startMinutesBeforeWar > 0
+						? changeTermsOnWarStart
+						: false,
+				warStartTerms: null,
 				hitPrice: Math.max(0, Number(hitPrice) || 0),
 				strickenHitPrice:
 					mode !== "assist" && strickenMode !== "none"
@@ -1048,6 +1058,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setEditStartImmediately(Boolean(contract.startImmediately));
 		setEditCustomStartTime(toTctDateTimeInput(new Date(contract.startTime)));
 		setEditStartMinutesBeforeWar(contract.startMinutesBeforeWar ?? 30);
+		setEditChangeTermsOnWarStart(Boolean(contract.changeTermsOnWarStart));
 		setEditEndOnWarEnd(Boolean(contract.endOnWarEnd));
 		setEditEndOnWarStart(Boolean(contract.endOnWarStart));
 		setEditCustomEndTime(
@@ -1064,6 +1075,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setEditOfflineMinDuration(contract.terms.offlineDurationMinutes ?? 15);
 		setEditStrickenMode(contract.terms.strickenMode ?? "none");
 		setEditMode(contract.mode ?? "hospitalize");
+		setEditOffensiveMercing(Boolean(contract.offensiveMercing));
 		setEditRules(
 			(contract.rules ?? []).map((rule) => createMercRuleDraft(rule)),
 		);
@@ -1204,7 +1216,14 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					levelRange: editLevelRange,
 				},
 				mode: editMode,
+				offensiveMercing: editOffensiveMercing,
 				rules: editRules,
+				changeTermsOnWarStart:
+					editingContract.warStatusAtCreation === "upcoming" &&
+					editStartMinutesBeforeWar > 0
+						? editChangeTermsOnWarStart
+						: false,
+				warStartTerms: editingContract.warStartTerms ?? null,
 				hitPrice: isLiveEdit
 					? editingContract.hitPrice
 					: Math.max(0, Number(editHitPrice) || 0),
