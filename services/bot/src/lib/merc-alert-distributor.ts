@@ -198,16 +198,39 @@ export async function postMercContractAnnouncement(
 			embedColor = EMBED_COLORS.DARK;
 		}
 
-		const rules = contract.rules ?? [];
+		// Once the war has begun the worker switches to warStartRules, so the
+		// announcement has to describe that same set rather than the pre-war one.
+		const nowSec = Math.floor(Date.now() / 1000);
+		const warStarted =
+			contract.warStart !== null &&
+			contract.warStart !== undefined &&
+			nowSec >= contract.warStart;
+		const rules =
+			warStarted && (contract.warStartRules?.length ?? 0) > 0
+				? (contract.warStartRules ?? [])
+				: (contract.rules ?? []);
 		const hasRules = rules.length > 0;
 		const mode = normalizeMercContractMode(contract.mode);
 
+		const ruleStrickenModes = rules.map((rule) =>
+			rule.mode === "assist"
+				? ("none" as const)
+				: normalizeMercStrickenMode(rule.strickenMode),
+		);
+		const announcementStrickenMode = hasRules
+			? ruleStrickenModes.some((value) => isMercStrickenOnly(value))
+				? "only"
+				: ruleStrickenModes.some((value) => isMercStrickenPreferred(value))
+					? "preferred"
+					: "none"
+			: strickenMode;
+
 		const noticeParts: string[] = [];
-		if (strickenMode === "preferred") {
+		if (announcementStrickenMode === "preferred") {
 			noticeParts.push(
 				"**STRICKEN HITS PREFERRED** - both standard and stricken finishing hits are paid. The client prefers stricken.",
 			);
-		} else if (isMercStrickenOnly(strickenMode)) {
+		} else if (isMercStrickenOnly(announcementStrickenMode)) {
 			noticeParts.push(
 				"**STRICKEN ONLY** - only stricken finishing hits are paid; standard finishing hits pay $0.",
 			);
@@ -256,16 +279,17 @@ export async function postMercContractAnnouncement(
 			// One field per rule keeps each line well under Discord's 1024-char
 			// field cap and makes the first-match order explicit.
 			for (const [index, rule] of rules.slice(0, 20).entries()) {
+				const strickenPrice = rule.strickenHitPrice
+					? ` ($${rule.strickenHitPrice.toLocaleString()})`
+					: "";
 				const stricken = isMercStrickenOnly(rule.strickenMode)
-					? "Stricken only"
+					? `**Stricken required** - standard hits pay $0${strickenPrice}`
 					: isMercStrickenAllowed(rule.strickenMode)
-						? rule.strickenHitPrice
-							? `Stricken $${rule.strickenHitPrice.toLocaleString()}`
-							: "Stricken allowed"
-						: "No stricken premium";
+						? `**Stricken preferred** - standard hits still paid${strickenPrice}`
+						: "Stricken not needed";
 				embed.addFields({
-					name: `Rule ${index + 1} — ${describeMercContractMode(rule.mode)}`,
-					value: `${describeRuleFilters(rule)}\nStandard: $${rule.hitPrice.toLocaleString()} | ${stricken}`,
+					name: `Rule ${index + 1}${rule.name ? ` — ${rule.name}` : ""} — ${describeMercContractMode(rule.mode)}`,
+					value: `${describeRuleFilters(rule)}\nRequired: **${describeMercRequiredResult(rule.mode)}** | Standard: **$${rule.hitPrice.toLocaleString()}** | ${stricken}`,
 					inline: false,
 				});
 			}
@@ -594,6 +618,12 @@ export interface MercTargetAlertData {
 	 * once and is easy to have missed.
 	 */
 	mode?: MercContractMode;
+	/** Rule identity and payouts carried from the scheduler so the alert shows
+	 * exactly the terms the mercenary is accepting. */
+	ruleId?: string | null;
+	ruleName?: string | null;
+	hitPrice?: number;
+	strickenHitPrice?: number | null;
 	rwCooldownUntil?: number | null;
 }
 
@@ -670,7 +700,80 @@ function describeRuleFilters(rule: MercContractRule): string {
 		.filter(Boolean)
 		.join(", ");
 
-	return `${statuses || "No statuses"} | Lv ${rule.levelRange[0]}-${rule.levelRange[1]}`;
+	const parts = [
+		statuses || "No statuses",
+		`Lv ${rule.levelRange[0]}-${rule.levelRange[1]}`,
+	];
+
+	if (
+		rule.startMinutesBeforeWar !== null &&
+		rule.startMinutesBeforeWar !== undefined
+	) {
+		parts.push(`Starts ${rule.startMinutesBeforeWar}m before war`);
+	}
+
+	const excluded = rule.excludedMembers ?? [];
+	if (excluded.length > 0) {
+		const shown = excluded.slice(0, 5).join(", ");
+		parts.push(
+			`Excludes ${excluded.length} target(s)${shown ? `: ${shown}` : ""}${excluded.length > 5 ? ` (+${excluded.length - 5})` : ""}`,
+		);
+	}
+
+	return parts.join(" | ");
+}
+
+/**
+ * The terms a mercenary is actually accepting. These come from the rule the
+ * target matched, not from contract-wide defaults, so two targets on the same
+ * contract can legitimately show different prices and results.
+ */
+function addTargetTermsFields(
+	embed: EmbedBuilder,
+	target: MercTargetAlertData,
+): void {
+	embed.addFields({
+		name: "Required Result",
+		value: `**${describeMercRequiredResult(normalizeMercContractMode(target.mode))}**`,
+		inline: true,
+	});
+
+	if (isMercStrickenAllowed(target.strickenMode)) {
+		embed.addFields({
+			name: "Stricken Requirement",
+			value: isMercStrickenOnly(target.strickenMode)
+				? "**REQUIRED - standard finishing hits pay $0**"
+				: "**PREFERRED - standard finishing hits still paid**",
+			inline: true,
+		});
+	}
+
+	if (typeof target.hitPrice === "number") {
+		embed.addFields({
+			name: "Standard Payout",
+			value: `**$${target.hitPrice.toLocaleString()}**`,
+			inline: true,
+		});
+	}
+
+	if (
+		isMercStrickenAllowed(target.strickenMode) &&
+		typeof target.strickenHitPrice === "number"
+	) {
+		embed.addFields({
+			name: "Stricken Payout",
+			value: `**$${target.strickenHitPrice.toLocaleString()}**`,
+			inline: true,
+		});
+	}
+
+	if (target.ruleName) {
+		embed.addFields({
+			name: "Rule",
+			value: target.ruleName,
+			inline: true,
+		});
+	}
 }
 
 /**
@@ -744,11 +847,10 @@ export async function postMercTargetAlert(
 			inline: true,
 		});
 
-		embed.addFields({
-			name: "Required Result",
-			value: describeMercRequiredResult(normalizeMercContractMode(target.mode)),
-			inline: true,
-		});
+		addTargetTermsFields(embed, target);
+		// Also scopes bulk cleanup to this contract: pausing one contract must
+		// never wipe another contract's live target list.
+		embed.setFooter({ text: `Contract ID: ${contractId}` });
 
 		const row = buildMercTargetActionRow(
 			contractId,
@@ -848,11 +950,10 @@ export async function updateMercTargetAlert(
 			inline: true,
 		});
 
-		embed.addFields({
-			name: "Required Result",
-			value: describeMercRequiredResult(normalizeMercContractMode(target.mode)),
-			inline: true,
-		});
+		addTargetTermsFields(embed, target);
+		// Also scopes bulk cleanup to this contract: pausing one contract must
+		// never wipe another contract's live target list.
+		embed.setFooter({ text: `Contract ID: ${contractId}` });
 
 		const row = buildMercTargetActionRow(
 			contractId,
@@ -911,7 +1012,10 @@ export async function deleteAllMercTargetAlerts(
 		for (const message of messages.values()) {
 			const embed = message.embeds?.[0];
 			if (!embed) continue;
-			if (message.author.bot && embed.footer?.text === "Sentinel") {
+			if (
+				message.author.bot &&
+				embed.footer?.text === `Contract ID: ${contractId}`
+			) {
 				await message.delete().catch(() => {});
 				deleted++;
 			}

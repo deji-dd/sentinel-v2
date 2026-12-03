@@ -80,6 +80,11 @@ export interface MercActiveTargetAlert {
 	 * rule, so a mercenary is never paid less than the alert promised.
 	 */
 	ruleId?: string | null;
+	/** Human-readable label of the matched rule, shown on the target embed. */
+	ruleName?: string | null;
+	/** Payouts of the matched rule, so the alert shows the price it was posted at. */
+	hitPrice?: number;
+	strickenHitPrice?: number | null;
 	hospitalUntil?: number | null;
 	rwCooldownUntil?: number | null;
 	wasInHospital?: boolean;
@@ -126,6 +131,31 @@ export class MercTargetManager {
 		targetId: number,
 	): MercActiveTargetAlert | undefined {
 		return this.alerts.get(this.getAlertKey(contractId, targetId));
+	}
+
+	/**
+	 * One canonical shape for every target-alert IPC payload. Keeping post,
+	 * update, repost and claim/release on the same builder prevents the embed
+	 * from drifting between those paths when a new rule detail is added.
+	 */
+	private toTargetPayload(alert: MercActiveTargetAlert) {
+		return {
+			targetId: alert.targetId,
+			targetName: alert.targetName,
+			targetLevel: alert.targetLevel,
+			estimatedBs: alert.estimatedBs,
+			hospitalUntil: alert.hospitalUntil,
+			status: alert.status,
+			claimedBy: alert.claimedBy,
+			claimedAt: alert.claimedAt,
+			strickenMode: alert.strickenMode,
+			mode: alert.mode,
+			ruleId: alert.ruleId,
+			ruleName: alert.ruleName,
+			hitPrice: alert.hitPrice,
+			strickenHitPrice: alert.strickenHitPrice,
+			rwCooldownUntil: alert.rwCooldownUntil,
+		};
 	}
 
 	/**
@@ -322,20 +352,7 @@ export class MercTargetManager {
 				channelName: alert.channelName,
 				messageId: alert.messageId,
 				contractId: alert.contractId,
-				target: {
-					targetId: alert.targetId,
-					targetName: alert.targetName,
-					targetLevel: alert.targetLevel,
-					estimatedBs: alert.estimatedBs,
-					hospitalUntil: alert.hospitalUntil,
-					status: "claimed",
-					claimedBy: alert.claimedBy,
-					claimedAt: alert.claimedAt,
-					strickenMode: alert.strickenMode,
-					mode: alert.mode,
-					ruleId: alert.ruleId,
-					rwCooldownUntil: alert.rwCooldownUntil,
-				},
+				target: this.toTargetPayload(alert),
 			});
 		}
 
@@ -376,18 +393,7 @@ export class MercTargetManager {
 				channelName: alert.channelName,
 				messageId: alert.messageId,
 				contractId: alert.contractId,
-				target: {
-					targetId: alert.targetId,
-					targetName: alert.targetName,
-					targetLevel: alert.targetLevel,
-					estimatedBs: alert.estimatedBs,
-					hospitalUntil: alert.hospitalUntil,
-					status: "open",
-					strickenMode: alert.strickenMode,
-					mode: alert.mode,
-					ruleId: alert.ruleId,
-					rwCooldownUntil: alert.rwCooldownUntil,
-				},
+				target: this.toTargetPayload(alert),
 			});
 		}
 
@@ -711,13 +717,18 @@ export class MercTargetManager {
 		}
 
 		const matchedRule = effectiveRules.find((rule) => {
-			// Check if rule's start offset has elapsed (for upcoming war contracts)
+			// Check if this rule's own start offset has elapsed (for upcoming war
+			// contracts), falling back to the contract-level default only when the
+			// rule itself doesn't set one.
 			if (
 				!isRuleStartOffsetElapsed(
 					rule,
 					{
 						warStart: warStartSec,
-						startMinutesBeforeWar: contract.startMinutesBeforeWar ?? null,
+						startMinutesBeforeWar:
+							rule.startMinutesBeforeWar ??
+							contract.startMinutesBeforeWar ??
+							null,
 						warStatusAtCreation: contract.warStatusAtCreation,
 					},
 					nowSec,
@@ -726,6 +737,7 @@ export class MercTargetManager {
 				return false;
 			}
 			return doesMercRuleMatchTarget(rule, {
+				id: m.id,
 				level: m.level,
 				status: statusState,
 				idleMinutes,
@@ -878,6 +890,10 @@ export class MercTargetManager {
 				? "none"
 				: normalizeMercStrickenMode(matchedRule.strickenMode);
 		const ruleId = matchedRule.id;
+		const ruleName = matchedRule.name ?? null;
+		const hitPrice = matchedRule.hitPrice;
+		const strickenHitPrice =
+			mode === "assist" ? null : (matchedRule.strickenHitPrice ?? null);
 
 		if (!existingAlert) {
 			// Only the fresh-alert path needs the BS estimate; every update/repost
@@ -899,6 +915,9 @@ export class MercTargetManager {
 				strickenMode,
 				mode,
 				ruleId,
+				ruleName,
+				hitPrice,
+				strickenHitPrice,
 				hospitalUntil: isHospitalLead ? hospUntil : null,
 				rwCooldownUntil,
 				wasInHospital:
@@ -917,18 +936,7 @@ export class MercTargetManager {
 				channelName,
 				contractId: contract.id,
 				mercRoleId,
-				target: {
-					targetId: newAlert.targetId,
-					targetName: newAlert.targetName,
-					targetLevel: newAlert.targetLevel,
-					estimatedBs: newAlert.estimatedBs,
-					hospitalUntil: newAlert.hospitalUntil,
-					status: newAlert.status,
-					strickenMode: newAlert.strickenMode,
-					mode: newAlert.mode,
-					ruleId: newAlert.ruleId,
-					rwCooldownUntil: newAlert.rwCooldownUntil,
-				},
+				target: this.toTargetPayload(newAlert),
 			});
 			logger.info(
 				`Dispatched merc target alert for ${newAlert.targetName} [${newAlert.targetId}] to #${channelName}`,
@@ -944,9 +952,14 @@ export class MercTargetManager {
 		const prevStrickenMode = existingAlert.strickenMode;
 		const prevMode = existingAlert.mode;
 		const prevRuleId = existingAlert.ruleId;
+		const prevHitPrice = existingAlert.hitPrice;
+		const prevStrickenHitPrice = existingAlert.strickenHitPrice;
 		existingAlert.strickenMode = strickenMode;
 		existingAlert.mode = mode;
 		existingAlert.ruleId = ruleId;
+		existingAlert.ruleName = ruleName;
+		existingAlert.hitPrice = hitPrice;
+		existingAlert.strickenHitPrice = strickenHitPrice;
 
 		if (targetState === "Hospital") {
 			existingAlert.wasInHospital = true;
@@ -981,27 +994,16 @@ export class MercTargetManager {
 				prevRwCooldown !== existingAlert.rwCooldownUntil ||
 				prevStrickenMode !== existingAlert.strickenMode ||
 				prevMode !== existingAlert.mode ||
-				prevRuleId !== existingAlert.ruleId)
+				prevRuleId !== existingAlert.ruleId ||
+				prevHitPrice !== existingAlert.hitPrice ||
+				prevStrickenHitPrice !== existingAlert.strickenHitPrice)
 		) {
 			void notifyBotAction("update_merc_target_alert", {
 				guildId,
 				channelName,
 				messageId: existingAlert.messageId,
 				contractId: contract.id,
-				target: {
-					targetId: existingAlert.targetId,
-					targetName: existingAlert.targetName,
-					targetLevel: existingAlert.targetLevel,
-					estimatedBs: existingAlert.estimatedBs,
-					hospitalUntil: existingAlert.hospitalUntil,
-					status: existingAlert.status,
-					claimedBy: existingAlert.claimedBy,
-					claimedAt: existingAlert.claimedAt,
-					strickenMode: existingAlert.strickenMode,
-					mode: existingAlert.mode,
-					ruleId: existingAlert.ruleId,
-					rwCooldownUntil: existingAlert.rwCooldownUntil,
-				},
+				target: this.toTargetPayload(existingAlert),
 			});
 		}
 
@@ -1035,18 +1037,7 @@ export class MercTargetManager {
 				channelName,
 				contractId: contract.id,
 				mercRoleId,
-				target: {
-					targetId: existingAlert.targetId,
-					targetName: existingAlert.targetName,
-					targetLevel: existingAlert.targetLevel,
-					estimatedBs: existingAlert.estimatedBs,
-					hospitalUntil: existingAlert.hospitalUntil,
-					status: existingAlert.status,
-					strickenMode: existingAlert.strickenMode,
-					mode: existingAlert.mode,
-					ruleId: existingAlert.ruleId,
-					rwCooldownUntil: existingAlert.rwCooldownUntil,
-				},
+				target: this.toTargetPayload(existingAlert),
 			});
 			logger.info(
 				`Retrying unrecorded target alert for ${existingAlert.targetName} [${existingAlert.targetId}] to #${channelName}`,
@@ -1075,18 +1066,7 @@ export class MercTargetManager {
 				channelName,
 				contractId: contract.id,
 				mercRoleId,
-				target: {
-					targetId: existingAlert.targetId,
-					targetName: existingAlert.targetName,
-					targetLevel: existingAlert.targetLevel,
-					estimatedBs: existingAlert.estimatedBs,
-					hospitalUntil: existingAlert.hospitalUntil,
-					status: existingAlert.status,
-					strickenMode: existingAlert.strickenMode,
-					mode: existingAlert.mode,
-					ruleId: existingAlert.ruleId,
-					rwCooldownUntil: existingAlert.rwCooldownUntil,
-				},
+				target: this.toTargetPayload(existingAlert),
 			});
 			logger.info(
 				`Reposting stale merc target alert for ${existingAlert.targetName} [${existingAlert.targetId}] to #${channelName}`,
@@ -1120,18 +1100,7 @@ export class MercTargetManager {
 				channelName,
 				contractId: contract.id,
 				mercRoleId,
-				target: {
-					targetId: existingAlert.targetId,
-					targetName: existingAlert.targetName,
-					targetLevel: existingAlert.targetLevel,
-					estimatedBs: existingAlert.estimatedBs,
-					hospitalUntil: existingAlert.hospitalUntil,
-					status: "open",
-					strickenMode: existingAlert.strickenMode,
-					mode: existingAlert.mode,
-					ruleId: existingAlert.ruleId,
-					rwCooldownUntil: existingAlert.rwCooldownUntil,
-				},
+				target: this.toTargetPayload(existingAlert),
 			});
 			logger.info(
 				`Claim expired (20s post-cooldown) for ${existingAlert.targetName} [${existingAlert.targetId}], reposting to #${channelName}`,

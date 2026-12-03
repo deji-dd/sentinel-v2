@@ -41,7 +41,6 @@ const mockContract: database.MercContract = {
 	},
 	hitPrice: 2000000,
 	mode: "hospitalize",
-	offensiveMercing: false,
 	rules: [],
 	strickenHitPrice: null,
 	autoStopPrice: null,

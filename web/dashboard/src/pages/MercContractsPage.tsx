@@ -45,6 +45,7 @@ import {
 	createMercRuleDraft,
 	type MercRuleDraft,
 	MercRuleSetEditor,
+	resolveContractStartMinutesBeforeWar,
 } from "../components/merc-rule-set-editor";
 import { useToast } from "../contexts/ToastContext";
 import { api } from "../lib/api";
@@ -96,8 +97,6 @@ export interface MercContract {
 	 * `assist` pays when the mercenary chips the target and the client finishes.
 	 */
 	mode: "hospitalize" | "assist" | "mug";
-	/** Opt-in offensive mercing: unlocks Mug and per-target rule sets. */
-	offensiveMercing?: boolean;
 	/** Ordered, full mini-contracts. Empty means single-term behaviour. */
 	rules?: MercRuleDraft[];
 	warStartRules?: MercRuleDraft[];
@@ -228,7 +227,7 @@ function ContractModeSelector({
 					onClick={() => onChange("mug")}
 					className="h-auto py-2 text-xs rounded-xl col-span-2"
 				>
-					Mug — finishing hit must be a Mugged result
+					Mug
 				</Button>
 			</div>
 			<p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -574,7 +573,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	const [editMode, setEditMode] = useState<"hospitalize" | "assist" | "mug">(
 		"hospitalize",
 	);
-	const [editOffensiveMercing, setEditOffensiveMercing] = useState(false);
 	const [editRules, setEditRules] = useState<MercRuleDraft[]>([]);
 
 	const [editLevelRange, setEditLevelRange] = useState<[number, number]>([
@@ -768,10 +766,14 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 			let calculatedMinutesBeforeWar: number | null = null;
 
 			if (validatedFaction.warStatus === "upcoming") {
-				calculatedMinutesBeforeWar = startMinutesBeforeWar;
+				calculatedMinutesBeforeWar = resolveContractStartMinutesBeforeWar(
+					rules,
+					startMinutesBeforeWar,
+				);
 				if (validatedFaction.war?.start) {
 					const warStartMs = validatedFaction.war.start * 1000;
-					const startMs = warStartMs - startMinutesBeforeWar * 60 * 1000;
+					const startMs =
+						warStartMs - (calculatedMinutesBeforeWar ?? 0) * 60 * 1000;
 					finalStartTime = new Date(startMs).toISOString();
 				} else {
 					finalStartTime = new Date().toISOString();
@@ -1066,7 +1068,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 				? toTctDateTimeInput(new Date(contract.endTime))
 				: toTctDateTimeInput(new Date(Date.now() + 24 * 60 * 60 * 1000)),
 		);
-
 		setEditOnlineStatus(Boolean(contract.terms.statuses.online));
 		setEditIdleStatus(Boolean(contract.terms.statuses.idle));
 		setEditOfflineStatus(Boolean(contract.terms.statuses.offline));
@@ -1075,7 +1076,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setEditOfflineMinDuration(contract.terms.offlineDurationMinutes ?? 15);
 		setEditStrickenMode(contract.terms.strickenMode ?? "none");
 		setEditMode(contract.mode ?? "hospitalize");
-		setEditOffensiveMercing(Boolean(contract.offensiveMercing));
 		setEditRules(
 			(contract.rules ?? []).map((rule) => createMercRuleDraft(rule)),
 		);
@@ -1147,12 +1147,16 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 				calculatedMinutesBeforeWar =
 					editingContract.startMinutesBeforeWar ?? null;
 			} else if (editingContract.warStatusAtCreation === "upcoming") {
-				calculatedMinutesBeforeWar = editStartMinutesBeforeWar;
+				calculatedMinutesBeforeWar = resolveContractStartMinutesBeforeWar(
+					editRules,
+					editStartMinutesBeforeWar,
+				);
 				if (editingContract.warStart) {
-					// Start time is anchored to war start; the "minutes before war"
-					// setting is metadata for the pre-war terms-change banner only.
+					// Anchor the contract to the earliest rule start offset so a rule
+					// that begins 30 minutes before the war actually gets that window.
+					const warStartMs = editingContract.warStart * 1000;
 					finalStartTime = new Date(
-						editingContract.warStart * 1000,
+						warStartMs - (calculatedMinutesBeforeWar ?? 0) * 60 * 1000,
 					).toISOString();
 				} else {
 					finalStartTime = parseTctInputToIso(editCustomStartTime);
@@ -1216,7 +1220,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					levelRange: editLevelRange,
 				},
 				mode: editMode,
-				offensiveMercing: editOffensiveMercing,
 				rules: editRules,
 				changeTermsOnWarStart:
 					editingContract.warStatusAtCreation === "upcoming" &&
@@ -1253,7 +1256,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 						changeTermsOnWarStart: payload.changeTermsOnWarStart,
 						warStartTerms: payload.warStartTerms,
 						rules: payload.rules,
-						offensiveMercing: payload.offensiveMercing,
 						excludedMembers: payload.excludedMembers,
 						endTime: payload.endTime,
 						endOnWarEnd: payload.endOnWarEnd,
@@ -1733,22 +1735,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 															className="text-[11px] font-mono px-2 py-0.5 bg-rose-500/10 text-rose-400 border border-rose-500/20"
 														>
 															Mug Mode
-														</Badge>
-													)}
-													{contract.offensiveMercing && (
-														<Badge
-															variant="secondary"
-															className="text-[11px] font-mono px-2 py-0.5 bg-orange-500/10 text-orange-400 border border-orange-500/20"
-														>
-															Offensive Mercing
-														</Badge>
-													)}
-													{(contract.rules?.length ?? 0) > 0 && (
-														<Badge
-															variant="secondary"
-															className="text-[11px] font-mono px-2 py-0.5 bg-sky-500/10 text-sky-400 border border-sky-500/20"
-														>
-															{contract.rules?.length} Rules
 														</Badge>
 													)}
 												</div>
@@ -2545,12 +2531,13 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 										<MercRuleSetEditor
 											rules={rules}
 											onChange={setRules}
+											factionMembers={factionMembers}
 											defaultHitPrice={Math.max(0, Number(hitPrice) || 0)}
 											defaultStrickenPrice={Math.max(
 												0,
 												Number(strickenHitPrice) || 0,
 											)}
-											description="Leave empty to use the single contract-wide terms above. Adding rules replaces that with per-target terms; the first matching rule wins."
+											description="Each rule is a complete mini-contract: matching, timing, mode, payouts, and exclusions are specific to that rule."
 										/>
 
 										{/* Hit Payout Values */}
@@ -2997,27 +2984,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 										: ""}
 								</h3>
 
-								{editingContract?.warStatusAtCreation !== "no_war" ? (
-									<div className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-1">
-										<label className="flex items-center gap-2 text-xs font-semibold text-foreground">
-											<Checkbox
-												checked={editOffensiveMercing}
-												disabled={isContractStarted}
-												onCheckedChange={(checked) => {
-													const next = checked === true;
-													setEditOffensiveMercing(next);
-													if (!next) setEditRules([]);
-												}}
-											/>
-											Offensive Mercing
-										</label>
-										<p className="text-[11px] text-muted-foreground leading-relaxed">
-											Locked once the contract starts. Unlocks Mug mode and
-											per-target rule sets.
-										</p>
-									</div>
-								) : null}
-
 								<ContractModeSelector
 									value={editMode}
 									onChange={setEditMode}
@@ -3156,6 +3122,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 									rules={editRules}
 									onChange={setEditRules}
 									allowPriceEdit={!isContractStarted}
+									factionMembers={editFactionMembers}
 									defaultHitPrice={Math.max(0, Number(editHitPrice) || 0)}
 									defaultStrickenPrice={Math.max(
 										0,

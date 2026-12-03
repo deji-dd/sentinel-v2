@@ -70,6 +70,10 @@ const mercRuleSchema = t.Object({
 	]),
 	hitPrice: t.Number(),
 	strickenHitPrice: t.Optional(t.Nullable(t.Number())),
+	// A rule is a full mini-contract: its own pre-war start offset and its own
+	// exclusion list must survive client submission just like the admin path.
+	startMinutesBeforeWar: t.Optional(t.Nullable(t.Number())),
+	excludedMembers: t.Optional(t.Array(t.Number())),
 });
 
 export const mercRoutes = new Elysia({ prefix: "/merc" })
