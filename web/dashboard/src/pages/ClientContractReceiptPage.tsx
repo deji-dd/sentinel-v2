@@ -386,7 +386,6 @@ export function ClientContractReceiptPage({
 									: contract.mode === "mug"
 										? "MUG"
 										: "HOSPITALIZE"}
-								{contract.offensiveMercing ? " (OFFENSIVE)" : ""}
 								{contract.rules && contract.rules.length > 0
 									? ` · ${contract.rules.length} RULE${contract.rules.length === 1 ? "" : "S"}`
 									: ""}

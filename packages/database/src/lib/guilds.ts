@@ -909,8 +909,6 @@ export interface MercContract {
 	 * lands the finishing blow.
 	 */
 	mode: MercContractMode;
-	/** Opt-in offensive mercing: unlocks the `mug` mode and war-only rules. */
-	offensiveMercing: boolean;
 	/**
 	 * Ordered rule set. When non-empty this is authoritative for target matching
 	 * and payout; when empty the legacy single-term fields below apply.
@@ -919,11 +917,35 @@ export interface MercContract {
 	hitPrice: number;
 	strickenHitPrice?: number | null;
 	autoStopPrice?: number | null;
-	changeTermsOnWarStart?: boolean;
-	warStartTerms?: MercContractHitTerms | null;
+	/**
+	 * War-start rule set. When non-empty, these rules replace the main rule set
+	 * once the war starts. Empty falls back to the main rule set.
+	 */
 	warStartRules?: MercContractRule[];
+	/**
+	 * Legacy compatibility field for older callers/tests. Superseded by
+	 * `warStartRules`.
+	 */
+	changeTermsOnWarStart?: boolean;
+	/**
+	 * Legacy compatibility field for older callers/tests. Superseded by
+	 * `warStartRules` with rule-level terms.
+	 */
+	warStartTerms?: MercContractHitTerms | null;
+	/**
+	 * Legacy compatibility field for older callers/tests. Superseded by
+	 * `warStartRules` with rule-level payouts.
+	 */
 	warStartHitPrice?: number | null;
+	/**
+	 * Legacy compatibility field for older callers/tests. Superseded by
+	 * `warStartRules` with rule-level payouts.
+	 */
 	warStartStrickenHitPrice?: number | null;
+	/**
+	 * Legacy compatibility field for older callers/tests.
+	 */
+	offensiveMercing?: boolean;
 	excludedMembers?: number[];
 	pausedWindows?: MercContractPauseWindow[];
 	status: "active" | "upcoming" | "paused" | "completed" | "cancelled";
@@ -993,6 +1015,82 @@ export function mapRowToMercContract(
 	const startMs = row.startTime ? row.startTime.getTime() : now;
 	const endMs = row.endTime ? row.endTime.getTime() : null;
 	const mode = normalizeMercContractMode(row.mode);
+	const rules = normalizeMercRules(row.rules);
+	const warStartRules = normalizeMercRules(row.warStartRules);
+	const compatRow = row as typeof row &
+		Partial<{
+			changeTermsOnWarStart: boolean;
+			warStartAllowOnline: boolean | null;
+			warStartAllowIdle: boolean | null;
+			warStartAllowOffline: boolean | null;
+			warStartMaxIdleMinutes: number | null;
+			warStartMinOfflineMinutes: number | null;
+			warStartAllowStrickenHits: boolean | null;
+			warStartPreferStrickenHits: boolean | null;
+			warStartStrickenOnly: boolean | null;
+			warStartMinLevel: number | null;
+			warStartMaxLevel: number | null;
+			warStartHitPrice: number | null;
+			warStartStrickenHitPrice: number | null;
+		}>;
+	const firstWarStartRule = warStartRules[0];
+
+	const synthesizedWarStartTerms: MercContract["warStartTerms"] =
+		firstWarStartRule
+			? {
+					statuses: {
+						online: firstWarStartRule.statuses.online,
+						idle: firstWarStartRule.statuses.idle,
+						offline: firstWarStartRule.statuses.offline,
+					},
+					idleDurationMinutes: firstWarStartRule.idleDurationMinutes,
+					offlineDurationMinutes: firstWarStartRule.offlineDurationMinutes,
+					strickenMode: firstWarStartRule.strickenMode,
+					levelRange: [
+						firstWarStartRule.levelRange[0],
+						firstWarStartRule.levelRange[1],
+					],
+				}
+			: compatRow.changeTermsOnWarStart
+				? {
+						statuses: {
+							online: compatRow.warStartAllowOnline ?? row.allowOnline,
+							idle: compatRow.warStartAllowIdle ?? row.allowIdle,
+							offline: compatRow.warStartAllowOffline ?? row.allowOffline,
+						},
+						idleDurationMinutes:
+							(compatRow.warStartAllowIdle ?? row.allowIdle)
+								? (compatRow.warStartMaxIdleMinutes ?? row.maxIdleMinutes ?? 15)
+								: null,
+						offlineDurationMinutes:
+							(compatRow.warStartAllowOffline ?? row.allowOffline)
+								? (compatRow.warStartMinOfflineMinutes ?? null)
+								: null,
+						strickenMode:
+							mode === "assist"
+								? "none"
+								: resolveStoredMercStrickenMode({
+										allowStrickenHits:
+											compatRow.warStartAllowStrickenHits ?? false,
+										preferStrickenHits:
+											compatRow.warStartPreferStrickenHits ?? false,
+										strickenOnly: compatRow.warStartStrickenOnly ?? false,
+									}),
+						levelRange: [
+							compatRow.warStartMinLevel ?? row.minLevel,
+							compatRow.warStartMaxLevel ?? row.maxLevel,
+						],
+					}
+				: null;
+
+	const changeTermsOnWarStart =
+		compatRow.changeTermsOnWarStart ?? warStartRules.length > 0;
+	const warStartHitPrice = firstWarStartRule
+		? firstWarStartRule.hitPrice
+		: (compatRow.warStartHitPrice ?? null);
+	const warStartStrickenHitPrice = firstWarStartRule
+		? firstWarStartRule.strickenHitPrice
+		: (compatRow.warStartStrickenHitPrice ?? null);
 
 	let status: MercContract["status"] =
 		(row.status as MercContract["status"]) ?? "active";
@@ -1050,39 +1148,15 @@ export function mapRowToMercContract(
 			levelRange: [row.minLevel, row.maxLevel],
 		},
 		mode,
-		offensiveMercing: row.offensiveMercing,
-		rules: normalizeMercRules(row.rules),
+		rules,
 		hitPrice: row.hitPrice ?? 0,
 		strickenHitPrice: row.strickenHitPrice ?? null,
 		autoStopPrice: row.autoStopPrice ?? null,
-		changeTermsOnWarStart: row.changeTermsOnWarStart,
-		warStartTerms: row.changeTermsOnWarStart
-			? {
-					statuses: {
-						online: row.warStartAllowOnline ?? true,
-						idle: row.warStartAllowIdle ?? false,
-						offline: row.warStartAllowOffline ?? false,
-					},
-					idleDurationMinutes: row.warStartAllowIdle
-						? (row.warStartMaxIdleMinutes ?? 15)
-						: null,
-					offlineDurationMinutes: row.warStartAllowOffline
-						? (row.warStartMinOfflineMinutes ?? null)
-						: null,
-					strickenMode:
-						mode === "assist"
-							? "none"
-							: resolveStoredMercStrickenMode({
-									allowStrickenHits: row.warStartAllowStrickenHits,
-									preferStrickenHits: row.warStartPreferStrickenHits,
-									strickenOnly: row.warStartStrickenOnly,
-								}),
-					levelRange: [row.warStartMinLevel ?? 1, row.warStartMaxLevel ?? 100],
-				}
-			: null,
-		warStartRules: normalizeMercRules(row.warStartRules),
-		warStartHitPrice: row.warStartHitPrice ?? null,
-		warStartStrickenHitPrice: row.warStartStrickenHitPrice ?? null,
+		warStartRules,
+		changeTermsOnWarStart,
+		warStartTerms: synthesizedWarStartTerms,
+		warStartHitPrice,
+		warStartStrickenHitPrice,
 		excludedMembers: Array.isArray(row.excludedMembers)
 			? (row.excludedMembers as number[])
 			: [],
@@ -1126,7 +1200,6 @@ export async function createMercContract(
 	}
 
 	const mode = normalizeMercContractMode(contractData.mode);
-	const offensiveMercing = Boolean(contractData.offensiveMercing);
 	const rules = normalizeMercRules(contractData.rules);
 	const warStartRules = normalizeMercRules(contractData.warStartRules);
 	// A rule set is authoritative. Mirror its first rule into the legacy columns
@@ -1156,11 +1229,6 @@ export async function createMercContract(
 		legacyMode === "assist"
 			? "none"
 			: normalizeMercStrickenMode(legacyTerms.strickenMode);
-	const warStartStrickenMode =
-		legacyMode === "assist"
-			? "none"
-			: normalizeMercStrickenMode(contractData.warStartTerms?.strickenMode);
-	const warStartStrickenFlags = mercStrickenFlagsFromMode(warStartStrickenMode);
 
 	const [created] = await db
 		.insert(mercContracts)
@@ -1196,7 +1264,6 @@ export async function createMercContract(
 
 			hitPrice: legacyHitPrice ?? 0,
 			mode: legacyMode,
-			offensiveMercing,
 			rules,
 			strickenHitPrice: legacyStrickenHitPrice,
 			autoStopPrice:
@@ -1205,28 +1272,6 @@ export async function createMercContract(
 					? Math.max(0, Number(contractData.autoStopPrice))
 					: null,
 
-			changeTermsOnWarStart: contractData.changeTermsOnWarStart ?? false,
-			warStartAllowOnline: contractData.warStartTerms?.statuses.online ?? null,
-			warStartAllowIdle: contractData.warStartTerms?.statuses.idle ?? null,
-			warStartAllowOffline:
-				contractData.warStartTerms?.statuses.offline ?? null,
-			warStartMaxIdleMinutes:
-				contractData.warStartTerms?.idleDurationMinutes ?? null,
-			warStartMinOfflineMinutes:
-				contractData.warStartTerms?.offlineDurationMinutes ?? null,
-			warStartAllowStrickenHits: contractData.warStartTerms
-				? warStartStrickenFlags.allowStrickenHits
-				: null,
-			warStartPreferStrickenHits: contractData.warStartTerms
-				? warStartStrickenFlags.preferStrickenHits
-				: null,
-			warStartStrickenOnly: contractData.warStartTerms
-				? warStartStrickenFlags.strickenOnly
-				: null,
-			warStartMinLevel: contractData.warStartTerms?.levelRange[0] ?? null,
-			warStartMaxLevel: contractData.warStartTerms?.levelRange[1] ?? null,
-			warStartHitPrice: contractData.warStartHitPrice ?? null,
-			warStartStrickenHitPrice: contractData.warStartStrickenHitPrice ?? null,
 			warStartRules,
 			excludedMembers: contractData.excludedMembers ?? [],
 
@@ -1284,38 +1329,10 @@ export async function createMercContract(
 			levelRange: [created.minLevel, created.maxLevel],
 		},
 		mode: normalizeMercContractMode(created.mode),
-		offensiveMercing: created.offensiveMercing,
 		rules: normalizeMercRules(created.rules),
 		hitPrice: created.hitPrice ?? 0,
 		strickenHitPrice: created.strickenHitPrice ?? null,
-		changeTermsOnWarStart: created.changeTermsOnWarStart,
-		warStartTerms: created.changeTermsOnWarStart
-			? {
-					statuses: {
-						online: created.warStartAllowOnline ?? true,
-						idle: created.warStartAllowIdle ?? false,
-						offline: created.warStartAllowOffline ?? false,
-					},
-					idleDurationMinutes: created.warStartAllowIdle
-						? (created.warStartMaxIdleMinutes ?? 15)
-						: null,
-					offlineDurationMinutes: created.warStartAllowOffline
-						? (created.warStartMinOfflineMinutes ?? null)
-						: null,
-					strickenMode: resolveStoredMercStrickenMode({
-						allowStrickenHits: created.warStartAllowStrickenHits,
-						preferStrickenHits: created.warStartPreferStrickenHits,
-						strickenOnly: created.warStartStrickenOnly,
-					}),
-					levelRange: [
-						created.warStartMinLevel ?? 1,
-						created.warStartMaxLevel ?? 100,
-					],
-				}
-			: null,
 		warStartRules: normalizeMercRules(created.warStartRules),
-		warStartHitPrice: created.warStartHitPrice ?? null,
-		warStartStrickenHitPrice: created.warStartStrickenHitPrice ?? null,
 		excludedMembers: Array.isArray(created.excludedMembers)
 			? (created.excludedMembers as number[])
 			: [],
@@ -1475,9 +1492,6 @@ export async function updateMercContract(
 			...(updates.mode !== undefined || primaryRule
 				? { mode: effectiveMode }
 				: {}),
-			...(updates.offensiveMercing !== undefined
-				? { offensiveMercing: updates.offensiveMercing }
-				: {}),
 			...(nextRules !== null ? { rules: nextRules } : {}),
 			...(updates.mode !== undefined &&
 			effectiveMode === "assist" &&
@@ -1486,9 +1500,6 @@ export async function updateMercContract(
 						allowStrickenHits: false,
 						preferStrickenHits: false,
 						strickenOnly: false,
-						warStartAllowStrickenHits: null,
-						warStartPreferStrickenHits: null,
-						warStartStrickenOnly: null,
 					}
 				: {}),
 			...(effectiveStrickenHitPrice !== undefined
@@ -1503,52 +1514,8 @@ export async function updateMercContract(
 								: null,
 					}
 				: {}),
-			...(updates.changeTermsOnWarStart !== undefined
-				? { changeTermsOnWarStart: updates.changeTermsOnWarStart }
-				: {}),
-			...(updates.warStartTerms !== undefined
-				? {
-						warStartAllowOnline: updates.warStartTerms?.statuses.online ?? null,
-						warStartAllowIdle: updates.warStartTerms?.statuses.idle ?? null,
-						warStartAllowOffline:
-							updates.warStartTerms?.statuses.offline ?? null,
-						warStartMaxIdleMinutes:
-							updates.warStartTerms?.idleDurationMinutes ?? null,
-						warStartMinOfflineMinutes:
-							updates.warStartTerms?.offlineDurationMinutes ?? null,
-						warStartAllowStrickenHits: updates.warStartTerms
-							? mercStrickenFlagsFromMode(
-									effectiveMode === "assist"
-										? "none"
-										: updates.warStartTerms.strickenMode,
-								).allowStrickenHits
-							: null,
-						warStartPreferStrickenHits: updates.warStartTerms
-							? mercStrickenFlagsFromMode(
-									effectiveMode === "assist"
-										? "none"
-										: updates.warStartTerms.strickenMode,
-								).preferStrickenHits
-							: null,
-						warStartStrickenOnly: updates.warStartTerms
-							? mercStrickenFlagsFromMode(
-									effectiveMode === "assist"
-										? "none"
-										: updates.warStartTerms.strickenMode,
-								).strickenOnly
-							: null,
-						warStartMinLevel: updates.warStartTerms?.levelRange[0] ?? null,
-						warStartMaxLevel: updates.warStartTerms?.levelRange[1] ?? null,
-					}
-				: {}),
 			...(updates.warStartRules !== undefined
 				? { warStartRules: normalizeMercRules(updates.warStartRules) }
-				: {}),
-			...(updates.warStartHitPrice !== undefined
-				? { warStartHitPrice: updates.warStartHitPrice }
-				: {}),
-			...(updates.warStartStrickenHitPrice !== undefined
-				? { warStartStrickenHitPrice: updates.warStartStrickenHitPrice }
 				: {}),
 			...(updates.excludedMembers !== undefined
 				? { excludedMembers: updates.excludedMembers }

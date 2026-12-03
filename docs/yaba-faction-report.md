@@ -39,7 +39,9 @@ Pure implementation: `packages/utils/src/yaba-ranking.ts`.
   latest anchor and the anchor at or before the window boundary.
 - Missing data is `null`, never zero; entities without data are reported as
   `unrankedCount` instead of receiving a zero score.
-- `coverage` is the share of the selected metrics that had data. `sampleSize`
+- `coverage` is the fraction of members who have **all** selected metrics
+  tracked. 100% = every member has data for every metric. It drops when a
+  member is missing entirely or has even one metric untracked. `sampleSize`
   is the number of members behind a faction row (always 1 for members).
 - Snapshots are immutable and versioned by scope, faction type, window, preset
   hash and generation time.

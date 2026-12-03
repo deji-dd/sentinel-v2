@@ -159,14 +159,11 @@ function getEffectiveRules(
 	contract: MercContract,
 	atSec: number,
 ): MercContractRule[] {
-	const warStartActive = Boolean(
-		contract.changeTermsOnWarStart &&
-		contract.warStart &&
-		atSec >= contract.warStart,
-	);
+	const warStartSec = contract.warStart ?? null;
+	const warStarted = warStartSec !== null && atSec >= warStartSec;
 
 	if (
-		warStartActive &&
+		warStarted &&
 		contract.warStartRules &&
 		contract.warStartRules.length > 0
 	) {
@@ -174,29 +171,12 @@ function getEffectiveRules(
 	}
 	if (contract.rules.length > 0) return contract.rules;
 
-	const terms =
-		warStartActive && contract.warStartTerms
-			? contract.warStartTerms
-			: contract.terms;
-	const hitPrice =
-		warStartActive &&
-		contract.warStartHitPrice !== null &&
-		contract.warStartHitPrice !== undefined
-			? contract.warStartHitPrice
-			: contract.hitPrice;
-	const strickenHitPrice =
-		warStartActive &&
-		contract.warStartStrickenHitPrice !== null &&
-		contract.warStartStrickenHitPrice !== undefined
-			? contract.warStartStrickenHitPrice
-			: (contract.strickenHitPrice ?? null);
-
 	return [
 		synthesizeMercRuleFromLegacy({
-			terms,
+			terms: contract.terms,
 			mode: contract.mode,
-			hitPrice,
-			strickenHitPrice,
+			hitPrice: contract.hitPrice,
+			strickenHitPrice: contract.strickenHitPrice ?? null,
 		}),
 	];
 }

@@ -123,8 +123,9 @@ describe("YABA ranking", () => {
 		expect(faction?.components.hits).toBe(30);
 		expect(faction?.sampleSize).toBe(2);
 		expect(faction?.membersCount).toBe(2);
-		// Only Alice has a battle estimate, so the faction is not fully covered.
-		expect(faction?.coverage).toBe(0.88);
+		// Only Alice has a battle estimate; Bob is missing battle.
+		// Coverage = members with ALL metrics / total members = 1/2 = 0.5.
+		expect(faction?.coverage).toBe(0.5);
 	});
 
 	test("factions tied on score are ranked by battlestats", () => {

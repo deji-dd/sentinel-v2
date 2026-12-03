@@ -23,7 +23,7 @@ function initials(name: string | undefined): string {
 }
 
 export function AppHeader({ route }: AppHeaderProps) {
-	const { user, isAdmin, loginUrl, logout } = useAuth();
+	const { user, isAdmin, isOwner, loginUrl, logout } = useAuth();
 	const { theme, toggle } = useTheme();
 
 	const avatarUrl =
@@ -104,24 +104,26 @@ export function AppHeader({ route }: AppHeaderProps) {
 						aria-label="Report sections"
 						className="flex w-max items-center gap-1"
 					>
-						{NAV_ITEMS.filter((item) => item.key !== "admin" || isAdmin).map(
-							(item) => (
-								<Button
-									asChild
-									key={item.key}
-									variant={route === item.key ? "secondary" : "ghost"}
-									size="sm"
-									className={cn("h-9", route === item.key && "text-primary")}
+						{NAV_ITEMS.filter((item) => {
+							if (item.key === "admin" && !isAdmin) return false;
+							if (item.ownerOnly && !isOwner) return false;
+							return true;
+						}).map((item) => (
+							<Button
+								asChild
+								key={item.key}
+								variant={route === item.key ? "secondary" : "ghost"}
+								size="sm"
+								className={cn("h-9", route === item.key && "text-primary")}
+							>
+								<a
+									href={item.hash}
+									aria-current={route === item.key ? "page" : undefined}
 								>
-									<a
-										href={item.hash}
-										aria-current={route === item.key ? "page" : undefined}
-									>
-										{item.label}
-									</a>
-								</Button>
-							),
-						)}
+									{item.label}
+								</a>
+							</Button>
+						))}
 					</nav>
 				</ScrollX>
 			</div>

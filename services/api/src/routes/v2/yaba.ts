@@ -327,10 +327,16 @@ export const yabaRoutes = new Elysia({ prefix: "/yaba" })
 					},
 				};
 			} catch (error) {
-				set.status = 502;
+				const message =
+					error instanceof Error ? error.message : "Torn API lookup failed.";
+				// Use 503 for configuration/unavailable errors, 502 for upstream failures
+				const isConfigError =
+					message.includes("No API keys available") ||
+					message.includes("No valid system API keys");
+				set.status = isConfigError ? 503 : 502;
 				return {
-					error:
-						error instanceof Error ? error.message : "Torn API lookup failed.",
+					error: message,
+					code: isConfigError ? "NO_API_KEYS" : "TORN_API_ERROR",
 				};
 			}
 		},
