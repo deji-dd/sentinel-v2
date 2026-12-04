@@ -212,25 +212,16 @@ export async function postMercContractAnnouncement(
 		const hasRules = rules.length > 0;
 		const mode = normalizeMercContractMode(contract.mode);
 
-		const ruleStrickenModes = rules.map((rule) =>
-			rule.mode === "assist"
-				? ("none" as const)
-				: normalizeMercStrickenMode(rule.strickenMode),
-		);
-		const announcementStrickenMode = hasRules
-			? ruleStrickenModes.some((value) => isMercStrickenOnly(value))
-				? "only"
-				: ruleStrickenModes.some((value) => isMercStrickenPreferred(value))
-					? "preferred"
-					: "none"
-			: strickenMode;
-
+		// The top-level notice describes the contract-wide defaults. Rules can
+		// override them per target, and each rule states its own stricken terms
+		// below, so merging the strictest rule into this notice would contradict
+		// the defaults shown in the embed body.
 		const noticeParts: string[] = [];
-		if (announcementStrickenMode === "preferred") {
+		if (strickenMode === "preferred") {
 			noticeParts.push(
 				"**STRICKEN HITS PREFERRED** - both standard and stricken finishing hits are paid. The client prefers stricken.",
 			);
-		} else if (isMercStrickenOnly(announcementStrickenMode)) {
+		} else if (isMercStrickenOnly(strickenMode)) {
 			noticeParts.push(
 				"**STRICKEN ONLY** - only stricken finishing hits are paid; standard finishing hits pay $0.",
 			);
@@ -275,16 +266,94 @@ export async function postMercContractAnnouncement(
 			},
 		);
 
+		// The contract-wide terms are the defaults for targets that match no
+		// rule. They belong in every announcement; rules add per-target
+		// overrides on top instead of replacing the main details.
+		embed.addFields(
+			{
+				name: "Standard Hit Value",
+				value: `$${(contract.hitPrice ?? 0).toLocaleString()}`,
+				inline: true,
+			},
+			{
+				name: "Contract Mode",
+				value: modeDescription,
+				inline: false,
+			},
+			{
+				name: "Stricken Hits",
+				value:
+					strickenMode === "preferred"
+						? "Needed - normal hits still paid"
+						: isMercStrickenOnly(strickenMode)
+							? "Stricken only - standard hits pay $0"
+							: "Not Needed",
+				inline: false,
+			},
+			{
+				name: "Stricken Hit Value",
+				value:
+					isMercStrickenAllowed(strickenMode) && contract.strickenHitPrice
+						? `$${contract.strickenHitPrice.toLocaleString()}`
+						: "Not Applicable",
+				inline: true,
+			},
+			{
+				name: "Target Statuses",
+				value: [
+					contract.terms.statuses.online ? "Online" : null,
+					contract.terms.statuses.idle
+						? `Idle (${contract.terms.idleDurationMinutes ?? 15}m min)`
+						: null,
+					// A null offlineDurationMinutes means the client set no minimum, so the
+					// status is shown bare rather than implying a duration.
+					contract.terms.statuses.offline
+						? contract.terms.offlineDurationMinutes
+							? `Offline (${contract.terms.offlineDurationMinutes}m min)`
+							: "Offline"
+						: null,
+				]
+					.filter(Boolean)
+					.join(", "),
+				inline: true,
+			},
+			{
+				name: "Level Range",
+				value: `Level ${contract.terms.levelRange[0]} - ${contract.terms.levelRange[1]}`,
+				inline: true,
+			},
+		);
+
+		const hasAutoStopBudget = Boolean(
+			contract.autoStopPrice && contract.autoStopPrice > 0,
+		);
+
 		if (hasRules) {
+			// Discord caps embeds at 25 fields. Base details always win, then
+			// reserve one slot for the rules header and one for an overflow note.
+			const ruleSlots = Math.max(
+				0,
+				25 - (embed.data.fields?.length ?? 0) - (hasAutoStopBudget ? 1 : 0) - 2,
+			);
+			embed.addFields({
+				name: "Rules (first match wins)",
+				value: `${rules.length} rule${rules.length === 1 ? "" : "s"} override the defaults above for the targets they match. Unmatched targets use the defaults.`,
+				inline: false,
+			});
 			// One field per rule keeps each line well under Discord's 1024-char
 			// field cap and makes the first-match order explicit.
-			for (const [index, rule] of rules.slice(0, 20).entries()) {
-				const strickenPrice = rule.strickenHitPrice
-					? ` ($${rule.strickenHitPrice.toLocaleString()})`
-					: "";
-				const stricken = isMercStrickenOnly(rule.strickenMode)
+			for (const [index, rule] of rules.slice(0, ruleSlots).entries()) {
+				const ruleStrickenMode =
+					rule.mode === "assist"
+						? ("none" as const)
+						: normalizeMercStrickenMode(rule.strickenMode);
+				const strickenPrice =
+					isMercStrickenAllowed(ruleStrickenMode) && rule.strickenHitPrice
+						? ` ($${rule.strickenHitPrice.toLocaleString()})`
+						: "";
+				const stricken = isMercStrickenOnly(ruleStrickenMode)
 					? `**Stricken required** - standard hits pay $0${strickenPrice}`
-					: isMercStrickenAllowed(rule.strickenMode)
+					: isMercStrickenPreferred(ruleStrickenMode)
 						? `**Stricken preferred** - standard hits still paid${strickenPrice}`
 						: "Stricken not needed";
 				embed.addFields({
@@ -293,71 +362,16 @@ export async function postMercContractAnnouncement(
 					inline: false,
 				});
 			}
-			if (rules.length > 20) {
+			if (rules.length > ruleSlots) {
 				embed.addFields({
 					name: "Additional Rules",
-					value: `${rules.length - 20} more rule(s) are configured; see the live receipt.`,
+					value: `${rules.length - ruleSlots} more rule(s) are configured; see the live receipt.`,
 					inline: false,
 				});
 			}
-		} else {
-			embed.addFields(
-				{
-					name: "Standard Hit Value",
-					value: `$${(contract.hitPrice ?? 0).toLocaleString()}`,
-					inline: true,
-				},
-				{
-					name: "Contract Mode",
-					value: modeDescription,
-					inline: false,
-				},
-				{
-					name: "Stricken Hits",
-					value:
-						strickenMode === "preferred"
-							? "Needed - normal hits still paid"
-							: isMercStrickenOnly(strickenMode)
-								? "Stricken only - standard hits pay $0"
-								: "Not Needed",
-					inline: false,
-				},
-				{
-					name: "Stricken Hit Value",
-					value:
-						isMercStrickenAllowed(strickenMode) && contract.strickenHitPrice
-							? `$${contract.strickenHitPrice.toLocaleString()}`
-							: "Not Applicable",
-					inline: true,
-				},
-				{
-					name: "Target Statuses",
-					value: [
-						contract.terms.statuses.online ? "Online" : null,
-						contract.terms.statuses.idle
-							? `Idle (${contract.terms.idleDurationMinutes ?? 15}m min)`
-							: null,
-						// A null offlineDurationMinutes means the client set no minimum, so the
-						// status is shown bare rather than implying a duration.
-						contract.terms.statuses.offline
-							? contract.terms.offlineDurationMinutes
-								? `Offline (${contract.terms.offlineDurationMinutes}m min)`
-								: "Offline"
-							: null,
-					]
-						.filter(Boolean)
-						.join(", "),
-					inline: true,
-				},
-				{
-					name: "Level Range",
-					value: `Level ${contract.terms.levelRange[0]} - ${contract.terms.levelRange[1]}`,
-					inline: true,
-				},
-			);
 		}
 
-		if (contract.autoStopPrice && contract.autoStopPrice > 0) {
+		if (hasAutoStopBudget && contract.autoStopPrice) {
 			embed.addFields({
 				name: "Auto-Stop Budget",
 				value: `$${contract.autoStopPrice.toLocaleString()}`,
