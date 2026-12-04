@@ -100,6 +100,92 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 	});
 
 	describe("postMercContractAnnouncement", () => {
+		const makeHarness = () => {
+			let sentPayload: { embeds?: unknown[] } = {};
+			const mockChannel = {
+				id: "chan-upcoming",
+				name: "upcoming-contracts",
+				isTextBased: () => true,
+				send: mock(async (payload: { embeds?: unknown[] }) => {
+					sentPayload = payload;
+					return { id: "msg-rules" };
+				}),
+			};
+			const mockGuild = {
+				id: "guild-rules",
+				name: "Test Guild",
+				channels: {
+					cache: new Map([["upcoming-contracts", mockChannel]]),
+					fetch: mock(
+						async () => new Map([["upcoming-contracts", mockChannel]]),
+					),
+				},
+			};
+			const mockClient = {
+				guilds: {
+					cache: new Map([[mockGuild.id, mockGuild]]),
+					fetch: mock(async () => mockGuild),
+				},
+			} as unknown as Client;
+
+			spyOn(database, "getMercChannelConfig").mockResolvedValue({
+				contractCreation: null,
+				pastContracts: null,
+				upcomingContracts: "upcoming-contracts",
+				targets: null,
+				mercLog: null,
+				clientCategory: null,
+				archiveCategory: null,
+			});
+
+			return {
+				client: mockClient,
+				guildId: mockGuild.id,
+				getPayload: () => sentPayload,
+			};
+		};
+
+		const ruleContract = (
+			rules: database.MercContractRule[],
+		): database.MercContract => ({
+			id: "contract-with-rules",
+			guildId: "guild-rules",
+			factionId: 5555,
+			factionName: "TargetFaction",
+			warStatusAtCreation: "upcoming",
+			startTime: "2026-10-05T18:00:00.000Z",
+			endTime: "2026-10-07T18:00:00.000Z",
+			endOnWarEnd: false,
+			terms: {
+				statuses: { online: true, idle: true, offline: false },
+				idleDurationMinutes: 15,
+				offlineDurationMinutes: null,
+				strickenMode: "none",
+				levelRange: [1, 100],
+			},
+			hitPrice: 3_000_000,
+			mode: "hospitalize",
+			rules,
+			autoStopPrice: 50_000_000,
+			status: "upcoming",
+			createdAt: new Date().toISOString(),
+		});
+
+		const testRule: database.MercContractRule = {
+			id: "rule-idle-vips",
+			name: "Idle VIPs",
+			statuses: { online: false, idle: true, offline: false },
+			idleDurationMinutes: 30,
+			offlineDurationMinutes: null,
+			strickenMode: "only",
+			levelRange: [50, 100],
+			mode: "mug",
+			hitPrice: 5_000_000,
+			strickenHitPrice: 7_000_000,
+			startMinutesBeforeWar: 10,
+			excludedMembers: [123],
+		};
+
 		it("formats start and end times in TCT", async () => {
 			let sentPayload: { embeds?: unknown[] } = {};
 			const mockChannel = {
@@ -373,6 +459,88 @@ describe("Merc Alert Distributor Timestamps & Formatting", () => {
 			expect(
 				embed?.data.fields.find((f) => f.name === "Stricken Hit Value")?.value,
 			).toBe("$4,000,000");
+		});
+
+		it("keeps all base contract details and adds rule overrides on top", async () => {
+			const harness = makeHarness();
+			await postMercContractAnnouncement(
+				harness.client,
+				harness.guildId,
+				"upcoming-contracts",
+				ruleContract([testRule]),
+			);
+
+			const embed = (
+				harness.getPayload().embeds as Array<{
+					data: {
+						description?: string;
+						fields: Array<{ name: string; value: string }>;
+					};
+				}>
+			)[0];
+			const fields = embed?.data.fields ?? [];
+			const names = fields.map((field) => field.name);
+
+			// The whole original template is still present.
+			for (const name of [
+				"Status",
+				"Start Time",
+				"End Time",
+				"Standard Hit Value",
+				"Contract Mode",
+				"Stricken Hits",
+				"Stricken Hit Value",
+				"Target Statuses",
+				"Level Range",
+				"Auto-Stop Budget",
+			]) {
+				expect(names).toContain(name);
+			}
+			expect(fields.find((f) => f.name === "Standard Hit Value")?.value).toBe(
+				"$3,000,000",
+			);
+			expect(fields.find((f) => f.name === "Level Range")?.value).toBe(
+				"Level 1 - 100",
+			);
+			// The top-level notice describes defaults, not the strictest rule.
+			expect(embed?.data.description).not.toContain("STRICKEN ONLY");
+
+			// Rule details are additive.
+			expect(names).toContain("Rules (first match wins)");
+			const ruleField = fields.find((f) => f.name.startsWith("Rule 1"));
+			expect(ruleField?.name).toContain("Idle VIPs");
+			expect(ruleField?.value).toContain("Starts 10m before war");
+			expect(ruleField?.value).toContain("$5,000,000");
+			expect(ruleField?.value).toContain("Stricken required");
+			expect(ruleField?.value).toContain("$7,000,000");
+			expect(fields.length).toBeLessThanOrEqual(25);
+		});
+
+		it("caps rule fields so base details survive large rule sets", async () => {
+			const harness = makeHarness();
+			const rules = Array.from({ length: 30 }, (_, index) => ({
+				...testRule,
+				id: `rule-${index}`,
+				name: `Rule ${index}`,
+			}));
+			await postMercContractAnnouncement(
+				harness.client,
+				harness.guildId,
+				"upcoming-contracts",
+				ruleContract(rules),
+			);
+
+			const embed = (
+				harness.getPayload().embeds as Array<{
+					data: { fields: Array<{ name: string; value: string }> };
+				}>
+			)[0];
+			const fields = embed?.data.fields ?? [];
+			const names = fields.map((field) => field.name);
+
+			expect(fields.length).toBeLessThanOrEqual(25);
+			expect(names).toContain("Auto-Stop Budget");
+			expect(names).toContain("Additional Rules");
 		});
 	});
 });

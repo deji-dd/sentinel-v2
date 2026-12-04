@@ -20,7 +20,7 @@ import { Slider } from "@/components/ui/slider";
 
 import {
 	type MercRuleDraft,
-	MercRuleSetEditor,
+	MercRulesManager,
 	resolveContractStartMinutesBeforeWar,
 } from "../components/merc-rule-set-editor";
 import { useToast } from "../contexts/ToastContext";
@@ -300,6 +300,16 @@ export function ClientContractCreatePage() {
 				? (session.strickenHitPrice ?? 4000000)
 				: null;
 
+		// Clients define target filters, not payouts: force every rule onto the
+		// guild-configured rates and the contract's mode before submitting.
+		const submittedRules: MercRuleDraft[] = rules.map((rule) => ({
+			...rule,
+			mode,
+			strickenMode: mode === "assist" ? "none" : strickenMode,
+			hitPrice: parsedHitPrice,
+			strickenHitPrice: parsedStrickenPrice,
+		}));
+
 		let calculatedStartTime = new Date().toISOString();
 		let calculatedMinutesBeforeWar: number | null = null;
 		const isUpcomingWar =
@@ -308,7 +318,7 @@ export function ClientContractCreatePage() {
 			// Every rule can define its own pre-war start, so the contract itself
 			// has to go active early enough for the earliest of them to fire.
 			calculatedMinutesBeforeWar = resolveContractStartMinutesBeforeWar(
-				rules,
+				submittedRules,
 				startMinutesBeforeWar,
 			);
 			calculatedStartTime = new Date(
@@ -363,7 +373,7 @@ export function ClientContractCreatePage() {
 			},
 
 			mode,
-			rules,
+			rules: submittedRules,
 			hitPrice: parsedHitPrice,
 			strickenHitPrice: parsedStrickenPrice,
 
@@ -505,6 +515,12 @@ export function ClientContractCreatePage() {
 							</Button>
 						</div>
 					</div>
+
+					<p className="text-[11px] text-muted-foreground leading-relaxed">
+						Rules and payout terms are fixed once the contract is created. You
+						can pause or resume it from the receipt page; ask a moderator for
+						any term changes.
+					</p>
 
 					<div className="flex flex-col sm:flex-row gap-3 pt-2">
 						<Button
@@ -970,14 +986,10 @@ export function ClientContractCreatePage() {
 								</p>
 							</div>
 
-							<MercRuleSetEditor
-								rules={rules}
-								onChange={setRules}
-								defaultHitPrice={session?.standardHitPrice ?? 3_000_000}
-								defaultStrickenPrice={session?.strickenHitPrice ?? 4_000_000}
-								factionMembers={factionMembers}
-								description="Each rule is a complete mini-contract: matching, timing, mode, payouts, and exclusions are specific to that rule."
-							/>
+							<p className="text-[11px] text-muted-foreground leading-relaxed pt-3 border-t border-border/40">
+								These terms apply to every target. After this form, you can add
+								rules for a specific group of targets using their own full form.
+							</p>
 						</CardContent>
 					</Card>
 
@@ -1194,6 +1206,37 @@ export function ClientContractCreatePage() {
 						)}
 					</Button>
 				</form>
+
+				<Card className="border-border/80 shadow-xl bg-card/90 backdrop-blur-md rounded-2xl">
+					<CardHeader className="border-b border-border/40 pb-4">
+						<div className="flex items-center justify-between flex-wrap gap-2">
+							<CardTitle className="text-base font-semibold">
+								Custom Rules (optional)
+							</CardTitle>
+							<Badge
+								variant="outline"
+								className="font-mono text-xs text-muted-foreground"
+							>
+								{rules.length} {rules.length === 1 ? "rule" : "rules"}
+							</Badge>
+						</div>
+					</CardHeader>
+					<CardContent className="pt-4">
+						<MercRulesManager
+							rules={rules}
+							onChange={setRules}
+							factionMembers={factionMembers}
+							allowPriceEdit={false}
+							defaultHitPrice={session?.standardHitPrice ?? 3_000_000}
+							defaultStrickenPrice={session?.strickenHitPrice ?? 4_000_000}
+							defaultRuleMode={mode}
+							defaultRuleStrickenMode={
+								mode === "assist" ? "none" : strickenMode
+							}
+							description="Each rule gets its own full form. Payouts and mode are set by your guild and cannot be changed here. Rules are saved with the contract when you confirm the form above."
+						/>
+					</CardContent>
+				</Card>
 			</div>
 		</div>
 	);

@@ -42,9 +42,8 @@ import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import {
-	createMercRuleDraft,
 	type MercRuleDraft,
-	MercRuleSetEditor,
+	MercRulesManager,
 	resolveContractStartMinutesBeforeWar,
 } from "../components/merc-rule-set-editor";
 import { useToast } from "../contexts/ToastContext";
@@ -97,7 +96,7 @@ export interface MercContract {
 	 * `assist` pays when the mercenary chips the target and the client finishes.
 	 */
 	mode: "hospitalize" | "assist" | "mug";
-	/** Ordered, full mini-contracts. Empty means single-term behaviour. */
+	/** Ordered per-target rule overrides. Empty means the main terms apply to all. */
 	rules?: MercRuleDraft[];
 	warStartRules?: MercRuleDraft[];
 	hitPrice: number;
@@ -480,6 +479,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		id: string;
 		factionName: string;
 		receiptUrl: string;
+		contract: MercContract | null;
 	} | null>(null);
 
 	// Form: Step 1 (Faction ID Validation)
@@ -517,7 +517,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		"hospitalize",
 	);
 	const [levelRange, setLevelRange] = useState<[number, number]>([1, 100]);
-	const [rules, setRules] = useState<MercRuleDraft[]>([]);
 
 	// Form: Hit Payouts
 	const [hitPrice, setHitPrice] = useState<string>("3000000");
@@ -573,7 +572,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 	const [editMode, setEditMode] = useState<"hospitalize" | "assist" | "mug">(
 		"hospitalize",
 	);
-	const [editRules, setEditRules] = useState<MercRuleDraft[]>([]);
 
 	const [editLevelRange, setEditLevelRange] = useState<[number, number]>([
 		1, 100,
@@ -640,7 +638,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setIdleDuration(15);
 		setStrickenMode("none");
 		setMode("hospitalize");
-		setRules([]);
 		setLevelRange([1, 100]);
 
 		setHitPrice("3000000");
@@ -766,10 +763,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 			let calculatedMinutesBeforeWar: number | null = null;
 
 			if (validatedFaction.warStatus === "upcoming") {
-				calculatedMinutesBeforeWar = resolveContractStartMinutesBeforeWar(
-					rules,
-					startMinutesBeforeWar,
-				);
+				calculatedMinutesBeforeWar = startMinutesBeforeWar;
 				if (validatedFaction.war?.start) {
 					const warStartMs = validatedFaction.war.start * 1000;
 					const startMs =
@@ -836,7 +830,8 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					levelRange,
 				},
 				mode,
-				rules,
+				// Rules are added as a separate step after the contract is saved.
+				rules: [],
 				changeTermsOnWarStart:
 					validatedFaction.warStatus === "upcoming" && startMinutesBeforeWar > 0
 						? changeTermsOnWarStart
@@ -883,6 +878,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 				id: newContractId,
 				factionName: validatedFaction.name,
 				receiptUrl,
+				contract: createdContract,
 			});
 
 			toast(
@@ -1076,9 +1072,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 		setEditOfflineMinDuration(contract.terms.offlineDurationMinutes ?? 15);
 		setEditStrickenMode(contract.terms.strickenMode ?? "none");
 		setEditMode(contract.mode ?? "hospitalize");
-		setEditRules(
-			(contract.rules ?? []).map((rule) => createMercRuleDraft(rule)),
-		);
 		setEditLevelRange(contract.terms.levelRange ?? [1, 100]);
 
 		setEditHitPrice(String(contract.hitPrice));
@@ -1148,7 +1141,7 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					editingContract.startMinutesBeforeWar ?? null;
 			} else if (editingContract.warStatusAtCreation === "upcoming") {
 				calculatedMinutesBeforeWar = resolveContractStartMinutesBeforeWar(
-					editRules,
+					editingContract.rules ?? [],
 					editStartMinutesBeforeWar,
 				);
 				if (editingContract.warStart) {
@@ -1220,7 +1213,8 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 					levelRange: editLevelRange,
 				},
 				mode: editMode,
-				rules: editRules,
+				// Rules are managed in their own dialog; the terms edit leaves them as-is.
+				rules: editingContract.rules ?? [],
 				changeTermsOnWarStart:
 					editingContract.warStatusAtCreation === "upcoming" &&
 					editStartMinutesBeforeWar > 0
@@ -1287,6 +1281,123 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 			);
 		} finally {
 			setIsEditSubmitting(false);
+		}
+	};
+
+	// Rules are managed after the contract exists, in their own dialog.
+	const [rulesTarget, setRulesTarget] = useState<MercContract | null>(null);
+	const [rulesMembers, setRulesMembers] = useState<FactionMember[]>([]);
+	const [isLoadingRulesMembers, setIsLoadingRulesMembers] = useState(false);
+	const [isSavingRules, setIsSavingRules] = useState(false);
+
+	const rulesTargetStarted = Boolean(
+		rulesTarget &&
+		(rulesTarget.status === "active" ||
+			rulesTarget.status === "paused" ||
+			rulesTarget.status === "completed" ||
+			rulesTarget.status === "cancelled" ||
+			new Date(rulesTarget.startTime).getTime() <= Date.now()),
+	);
+
+	const openRulesManager = async (contract: MercContract) => {
+		if (!contract.id) {
+			toast("Save the contract before adding rules.", "error");
+			return;
+		}
+		setRulesTarget(contract);
+		setRulesMembers([]);
+		setIsLoadingRulesMembers(true);
+		try {
+			const guildRoute = api.v2.guilds({ guildId });
+			if (guildRoute) {
+				const res = await guildRoute.merc.factions.validate.get({
+					query: { factionId: String(contract.factionId) },
+				});
+				if (
+					res.data &&
+					"members" in res.data &&
+					Array.isArray((res.data as Record<string, unknown>).members)
+				) {
+					setRulesMembers(
+						(res.data as Record<string, unknown>).members as FactionMember[],
+					);
+				}
+			}
+		} catch (err) {
+			console.error("Failed to load faction members for rules:", err);
+		} finally {
+			setIsLoadingRulesMembers(false);
+		}
+	};
+
+	const handleSaveContractRules = async (nextRules: MercRuleDraft[]) => {
+		if (!rulesTarget) return;
+		setIsSavingRules(true);
+		try {
+			const guildRoute = api.v2.guilds({ guildId });
+			if (!guildRoute) return;
+
+			const payload: Record<string, unknown> = { rules: nextRules };
+			const updatedFields: Partial<MercContract> = { rules: nextRules };
+			// An upcoming contract must activate early enough for any rule that
+			// starts before the war. This is only editable before the contract starts.
+			if (
+				!rulesTargetStarted &&
+				rulesTarget.warStatusAtCreation === "upcoming"
+			) {
+				const minutes = resolveContractStartMinutesBeforeWar(
+					nextRules,
+					rulesTarget.startMinutesBeforeWar ?? null,
+				);
+				payload.startMinutesBeforeWar = minutes;
+				updatedFields.startMinutesBeforeWar = minutes;
+				if (rulesTarget.warStart) {
+					const startTime = new Date(
+						rulesTarget.warStart * 1000 - (minutes ?? 0) * 60 * 1000,
+					).toISOString();
+					payload.startTime = startTime;
+					updatedFields.startTime = startTime;
+				}
+			}
+
+			const res = await guildRoute.merc
+				.contracts({ contractId: rulesTarget.id })
+				.put(payload as never);
+			if (res.error) {
+				const errMsg =
+					typeof res.error.value === "string"
+						? res.error.value
+						: ((res.error.value as { error?: string })?.error ??
+							"Failed to save rules.");
+				toast(errMsg, "error");
+				return;
+			}
+
+			const updated: MercContract = { ...rulesTarget, ...updatedFields };
+			setRulesTarget(updated);
+			setContracts((prev) =>
+				prev.map((contract) =>
+					contract.id === updated.id ? updated : contract,
+				),
+			);
+			if (createdContractResult?.id === updated.id) {
+				setCreatedContractResult((prev) =>
+					prev ? { ...prev, contract: updated } : prev,
+				);
+			}
+			toast(
+				nextRules.length === 0
+					? "All rules removed. The contract's main terms now apply to every target."
+					: `Saved ${nextRules.length} rule${nextRules.length === 1 ? "" : "s"}.`,
+				"success",
+			);
+		} catch (err) {
+			toast(
+				err instanceof Error ? err.message : "Failed to save rules.",
+				"error",
+			);
+		} finally {
+			setIsSavingRules(false);
 		}
 	};
 
@@ -1542,6 +1653,19 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 												title="Copy Receipt Link"
 											>
 												<Copy className="size-3.5" />
+											</Button>
+											<Button
+												variant="outline"
+												size="sm"
+												onClick={() => openRulesManager(contract)}
+												className="h-8 px-2.5 text-xs font-semibold border-border/80 hover:bg-muted cursor-pointer"
+												title="Manage Rules"
+											>
+												<Sliders className="size-3.5 mr-1" />
+												Rules
+												{contract.rules?.length
+													? ` (${contract.rules.length})`
+													: ""}
 											</Button>
 											{canEdit && (
 												<Button
@@ -1955,6 +2079,40 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 										<Copy className="size-4" />
 									</Button>
 								</div>
+							</div>
+
+							<div className="p-3.5 rounded-xl bg-muted/20 border border-border/60 space-y-2.5">
+								<p className="text-xs font-semibold text-foreground font-mono uppercase tracking-wider">
+									Next: Add Rules (optional)
+								</p>
+								<p className="text-[11px] text-muted-foreground">
+									Rules let a specific group of targets be bought on different
+									terms for this same faction. Add them now, or later from the
+									contract's Rules button.
+								</p>
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									onClick={() => {
+										const target =
+											createdContractResult.contract ??
+											contracts.find((c) => c.id === createdContractResult.id);
+										if (target) {
+											setIsModalOpen(false);
+											setCreatedContractResult(null);
+											void openRulesManager(target);
+										} else
+											toast(
+												"Contract is still loading. Try again in a moment.",
+												"error",
+											);
+									}}
+									className="h-9 text-xs font-semibold cursor-pointer"
+								>
+									<Plus className="size-3.5 mr-1" />
+									Add Rule
+								</Button>
 							</div>
 
 							<div className="flex flex-col sm:flex-row gap-2.5 pt-2">
@@ -2528,17 +2686,14 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 											/>
 										</div>
 
-										<MercRuleSetEditor
-											rules={rules}
-											onChange={setRules}
-											factionMembers={factionMembers}
-											defaultHitPrice={Math.max(0, Number(hitPrice) || 0)}
-											defaultStrickenPrice={Math.max(
-												0,
-												Number(strickenHitPrice) || 0,
-											)}
-											description="Each rule is a complete mini-contract: matching, timing, mode, payouts, and exclusions are specific to that rule."
-										/>
+										<p className="text-[11px] text-muted-foreground pt-3 border-t border-border/40">
+											These terms apply to every target. Once the contract is
+											saved, use{" "}
+											<span className="font-semibold text-foreground">
+												Add Rule
+											</span>{" "}
+											to give a specific group of targets its own terms.
+										</p>
 
 										{/* Hit Payout Values */}
 										<div className="pt-3 border-t border-border/40 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -3118,19 +3273,6 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 									/>
 								</div>
 
-								<MercRuleSetEditor
-									rules={editRules}
-									onChange={setEditRules}
-									allowPriceEdit={!isContractStarted}
-									factionMembers={editFactionMembers}
-									defaultHitPrice={Math.max(0, Number(editHitPrice) || 0)}
-									defaultStrickenPrice={Math.max(
-										0,
-										Number(editStrickenHitPrice) || 0,
-									)}
-									description="Targets already posted keep the rule they matched. Reordering changes which rule wins for future targets."
-								/>
-
 								{/* Hit Payout Values */}
 								<div className="pt-3 border-t border-border/40 grid grid-cols-1 sm:grid-cols-2 gap-4">
 									<div>
@@ -3290,6 +3432,72 @@ export function MercContractsPage({ guildId }: MercContractsPageProps) {
 							) : (
 								"Save Changes"
 							)}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			{/* Rules are managed in their own dialog, separate from the contract form. */}
+			<Dialog
+				open={rulesTarget !== null}
+				onOpenChange={(open) => {
+					if (!open) setRulesTarget(null);
+				}}
+			>
+				<DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto rounded-2xl">
+					<DialogHeader>
+						<DialogTitle className="text-base font-bold">
+							Rules — {rulesTarget?.factionName ?? "Contract"}
+						</DialogTitle>
+						<p className="text-[11px] text-muted-foreground">
+							{rulesTarget?.rules?.length ?? 0} rule
+							{(rulesTarget?.rules?.length ?? 0) === 1 ? "" : "s"} for this
+							faction.{" "}
+							{rulesTargetStarted
+								? "This contract has started: target filters and order can still be changed, but rules and payouts are locked."
+								: "The first rule whose filters match a target wins. Changes are saved to this contract immediately."}
+						</p>
+					</DialogHeader>
+
+					{isLoadingRulesMembers ? (
+						<p className="text-[11px] text-muted-foreground">
+							Loading faction members…
+						</p>
+					) : null}
+					{isSavingRules ? (
+						<p className="text-[11px] text-emerald-400">Saving rules…</p>
+					) : null}
+
+					{rulesTarget ? (
+						<MercRulesManager
+							rules={rulesTarget.rules ?? []}
+							onChange={handleSaveContractRules}
+							factionMembers={rulesMembers}
+							allowAdd={!rulesTargetStarted}
+							allowDelete={!rulesTargetStarted}
+							allowPriceEdit={!rulesTargetStarted}
+							defaultHitPrice={rulesTarget.hitPrice}
+							defaultStrickenPrice={rulesTarget.strickenHitPrice ?? 4_000_000}
+							defaultRuleMode={rulesTarget.mode}
+							defaultRuleStrickenMode={
+								rulesTarget.terms.strickenMode === "preferred"
+									? "preferred"
+									: rulesTarget.terms.strickenMode === "only"
+										? "only"
+										: "none"
+							}
+							description="Each rule is its own form. Saved rules apply to this faction's targets only."
+						/>
+					) : null}
+
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="outline"
+							onClick={() => setRulesTarget(null)}
+							className="rounded-xl text-xs font-semibold cursor-pointer"
+						>
+							Done
 						</Button>
 					</DialogFooter>
 				</DialogContent>
