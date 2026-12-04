@@ -1343,9 +1343,61 @@ export async function createMercContract(
 	};
 }
 
+/** Legacy columns derived from an update payload and its (optional) rule set. */
+export interface MercContractUpdateFields {
+	/** Normalized rules to persist, or null when the caller did not supply them. */
+	rules: MercContractRule[] | null;
+	terms: MercContractHitTerms | undefined;
+	mode: MercContractMode;
+	hitPrice: number | undefined;
+	strickenHitPrice: number | null | undefined;
+}
+
 /**
- * Updates an existing mercenary contract.
+ * Resolve the legacy term/mode/rate columns for a contract update.
+ *
+ * A supplied rule set mirrors its first rule into the legacy columns so legacy
+ * readers and the receipt show the highest-priority rule's rate. That mirror is
+ * only a default for fields the caller did not explicitly edit: the terms edit
+ * sends the unchanged rules back verbatim, so letting the old first rule win
+ * here made base-field saves silently succeed without changing anything.
  */
+export function resolveMercContractUpdateFields(
+	updates: Partial<MercContract>,
+	fallbackMode: MercContractMode,
+): MercContractUpdateFields {
+	const rules =
+		updates.rules !== undefined ? normalizeMercRules(updates.rules) : null;
+	const primaryRule = rules?.[0] ?? null;
+
+	return {
+		rules,
+		terms:
+			updates.terms !== undefined
+				? updates.terms
+				: primaryRule
+					? {
+							statuses: primaryRule.statuses,
+							idleDurationMinutes: primaryRule.idleDurationMinutes,
+							offlineDurationMinutes: primaryRule.offlineDurationMinutes,
+							strickenMode: primaryRule.strickenMode,
+							levelRange: primaryRule.levelRange,
+						}
+					: undefined,
+		mode:
+			updates.mode !== undefined
+				? normalizeMercContractMode(updates.mode)
+				: (primaryRule?.mode ?? normalizeMercContractMode(fallbackMode)),
+		hitPrice:
+			updates.hitPrice !== undefined ? updates.hitPrice : primaryRule?.hitPrice,
+		strickenHitPrice:
+			updates.strickenHitPrice !== undefined
+				? updates.strickenHitPrice
+				: primaryRule?.strickenHitPrice,
+	};
+}
+
+/** Updates an existing mercenary contract. */
 export async function updateMercContract(
 	guildId: string,
 	contractId: string,
@@ -1409,33 +1461,17 @@ export async function updateMercContract(
 		}
 	}
 
-	const nextMode =
-		updates.mode !== undefined
-			? normalizeMercContractMode(updates.mode)
-			: normalizeMercContractMode(existingRow.mode);
-
-	// A provided rule set is authoritative: mirror its first rule into the
-	// legacy columns exactly as createMercContract does, so a legacy reader and
-	// the receipt keep showing the rate the highest-priority rule pays.
-	const nextRules =
-		updates.rules !== undefined ? normalizeMercRules(updates.rules) : null;
-	const primaryRule = nextRules && nextRules.length > 0 ? nextRules[0] : null;
-	const effectiveTerms = primaryRule
-		? {
-				statuses: primaryRule.statuses,
-				idleDurationMinutes: primaryRule.idleDurationMinutes,
-				offlineDurationMinutes: primaryRule.offlineDurationMinutes,
-				strickenMode: primaryRule.strickenMode,
-				levelRange: primaryRule.levelRange,
-			}
-		: updates.terms;
-	const effectiveMode = primaryRule ? primaryRule.mode : nextMode;
-	const effectiveHitPrice = primaryRule
-		? primaryRule.hitPrice
-		: updates.hitPrice;
-	const effectiveStrickenHitPrice = primaryRule
-		? primaryRule.strickenHitPrice
-		: updates.strickenHitPrice;
+	const {
+		rules: nextRules,
+		terms: effectiveTerms,
+		mode: effectiveMode,
+		hitPrice: effectiveHitPrice,
+		strickenHitPrice: effectiveStrickenHitPrice,
+	} = resolveMercContractUpdateFields(
+		updates,
+		normalizeMercContractMode(existingRow.mode),
+	);
+	const primaryRule = nextRules?.[0] ?? null;
 
 	const [updated] = await db
 		.update(mercContracts)
