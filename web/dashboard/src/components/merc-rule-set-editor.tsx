@@ -10,7 +10,6 @@ import { useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
 	Dialog,
 	DialogContent,
@@ -19,6 +18,11 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+
+import {
+	type MercMember,
+	MercTargetTermsFields,
+} from "./merc-target-terms-fields";
 
 export type MercRuleMode = "hospitalize" | "assist" | "mug";
 export type MercRuleStrickenMode = "none" | "preferred" | "only";
@@ -98,24 +102,12 @@ export function mercRulesClash(a: MercRuleDraft, b: MercRuleDraft): boolean {
 	);
 }
 
-const STRICKEN_LABELS: Record<MercRuleStrickenMode, string> = {
-	none: "Not needed - standard finishing hit pays the standard rate",
-	preferred:
-		"Needed, normal hits allowed - stricken pays more, standard still pays",
-	only: "Stricken only - standard finishing hits are recorded but pay $0",
-};
-
-const MODE_LABELS: Record<MercRuleMode, string> = {
-	hospitalize: "Hospitalize (finishing hit)",
-	assist: "Assist (chip, client finishes)",
-	mug: "Mug (finishing hit must be Mugged)",
-};
-
-type RuleMember = { id: number; name: string; level: number };
+type RuleMember = MercMember;
 
 /**
- * The fields for exactly one rule. Used by the standalone rule dialog — a rule
- * is its own form rather than a nested block inside the contract form.
+ * The fields for exactly one rule. A rule is its own form rather than a nested
+ * block inside the contract form, but it uses the exact same target-terms UI as
+ * the base contract so the two flows stay visually and behaviourally identical.
  *
  * `allowPriceEdit` also gates mode/stricken: those are payout-relevant and the
  * API locks them on started contracts. Clients never get to change them either.
@@ -131,9 +123,6 @@ export function MercRuleFields({
 	factionMembers?: RuleMember[];
 	allowPriceEdit?: boolean;
 }) {
-	const patch = (next: Partial<MercRuleDraft>) =>
-		onChange({ ...value, ...next });
-
 	return (
 		<div className="space-y-4">
 			<label className="text-xs text-muted-foreground space-y-1 block">
@@ -142,262 +131,46 @@ export function MercRuleFields({
 					aria-label="Rule name"
 					placeholder="e.g. High level idle targets"
 					value={value.name ?? ""}
-					onChange={(e) => patch({ name: e.target.value || null })}
+					onChange={(e) => onChange({ ...value, name: e.target.value || null })}
 					className="h-9 text-xs"
 				/>
 			</label>
 
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-				{(["online", "idle", "offline"] as const).map((status) => (
-					<label
-						key={status}
-						className="flex items-center gap-2 text-xs capitalize"
-					>
-						<Checkbox
-							checked={value.statuses[status]}
-							onCheckedChange={(checked) =>
-								patch({
-									statuses: {
-										...value.statuses,
-										[status]: checked === true,
-									},
-								})
-							}
-						/>
-						{status}
-					</label>
-				))}
-			</div>
+			<MercTargetTermsFields
+				value={{ ...value, excludedMembers: value.excludedMembers ?? [] }}
+				onChange={(patch) => onChange({ ...value, ...patch })}
+				idPrefix="rule-term"
+				lockMode={!allowPriceEdit}
+				lockPricing={!allowPriceEdit}
+				members={factionMembers}
+				note={
+					<>
+						This rule overrides the contract defaults for the targets it
+						matches. The first matching rule wins; unmatched targets use the
+						contract defaults.
+					</>
+				}
+			/>
 
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-				<label className="text-xs text-muted-foreground space-y-1">
-					<span>Idle minimum (minutes)</span>
-					<Input
-						type="number"
-						min={1}
-						disabled={!value.statuses.idle}
-						value={value.idleDurationMinutes ?? 15}
-						onChange={(e) =>
-							patch({ idleDurationMinutes: Number(e.target.value) || 15 })
-						}
-						className="h-9 text-xs"
-					/>
-				</label>
-				<label className="text-xs text-muted-foreground space-y-1">
-					<span>Offline minimum (minutes, blank = none)</span>
-					<Input
-						type="number"
-						min={1}
-						disabled={!value.statuses.offline}
-						placeholder="None"
-						value={value.offlineDurationMinutes ?? ""}
-						onChange={(e) =>
-							patch({
-								offlineDurationMinutes: e.target.value
-									? Math.max(1, Number(e.target.value))
-									: null,
-							})
-						}
-						className="h-9 text-xs"
-					/>
-				</label>
-				<label className="text-xs text-muted-foreground space-y-1">
-					<span>Min level</span>
-					<Input
-						type="number"
-						min={1}
-						max={100}
-						value={value.levelRange[0]}
-						onChange={(e) =>
-							patch({
-								levelRange: [
-									Math.max(1, Number(e.target.value) || 1),
-									value.levelRange[1],
-								],
-							})
-						}
-						className="h-9 text-xs"
-					/>
-				</label>
-				<label className="text-xs text-muted-foreground space-y-1">
-					<span>Max level</span>
-					<Input
-						type="number"
-						min={1}
-						max={100}
-						value={value.levelRange[1]}
-						onChange={(e) =>
-							patch({
-								levelRange: [
-									value.levelRange[0],
-									Math.min(100, Number(e.target.value) || 100),
-								],
-							})
-						}
-						className="h-9 text-xs"
-					/>
-				</label>
-				<label className="text-xs text-muted-foreground space-y-1 sm:col-span-2">
-					<span>Start mins before war (blank = contract default)</span>
-					<Input
-						type="number"
-						min={0}
-						max={1440}
-						placeholder="Contract default"
-						value={value.startMinutesBeforeWar ?? ""}
-						onChange={(e) =>
-							patch({
-								startMinutesBeforeWar: e.target.value
-									? Math.max(0, Number(e.target.value))
-									: null,
-							})
-						}
-						className="h-9 text-xs"
-					/>
-				</label>
-			</div>
-
-			<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-				<label className="text-xs text-muted-foreground space-y-1">
-					<span>Mode / required result</span>
-					<select
-						value={value.mode}
-						disabled={!allowPriceEdit}
-						onChange={(e) => {
-							const nextMode = e.target.value as MercRuleMode;
-							patch({
-								mode: nextMode,
-								strickenMode:
-									nextMode === "assist" ? "none" : value.strickenMode,
-							});
-						}}
-						className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-xs disabled:opacity-50"
-					>
-						<option value="hospitalize">{MODE_LABELS.hospitalize}</option>
-						<option value="assist">{MODE_LABELS.assist}</option>
-						<option value="mug">{MODE_LABELS.mug}</option>
-					</select>
-				</label>
-				<label className="text-xs text-muted-foreground space-y-1">
-					<span>Stricken hits</span>
-					<select
-						value={value.strickenMode}
-						disabled={!allowPriceEdit || value.mode === "assist"}
-						onChange={(e) =>
-							patch({ strickenMode: e.target.value as MercRuleStrickenMode })
-						}
-						className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-xs disabled:opacity-50"
-					>
-						{(["none", "preferred", "only"] as const).map((option) => (
-							<option key={option} value={option}>
-								{STRICKEN_LABELS[option]}
-							</option>
-						))}
-					</select>
-				</label>
-			</div>
-
-			{allowPriceEdit ? (
-				<div className="grid grid-cols-2 gap-3">
-					<label className="text-xs text-muted-foreground space-y-1">
-						<span>Standard payout ($)</span>
-						<Input
-							type="number"
-							min={0}
-							value={value.hitPrice}
-							onChange={(e) =>
-								patch({ hitPrice: Math.max(0, Number(e.target.value) || 0) })
-							}
-							className="h-9 text-xs"
-						/>
-					</label>
-					<label className="text-xs text-muted-foreground space-y-1">
-						<span>Stricken payout ($)</span>
-						<Input
-							type="number"
-							min={0}
-							placeholder="Not offered"
-							disabled={value.strickenMode === "none"}
-							value={value.strickenHitPrice ?? ""}
-							onChange={(e) =>
-								patch({
-									strickenHitPrice: e.target.value
-										? Math.max(0, Number(e.target.value))
-										: null,
-								})
-							}
-							className="h-9 text-xs"
-						/>
-					</label>
-				</div>
-			) : (
-				<div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-muted/20 p-2.5 text-[11px] text-muted-foreground">
-					<span className="font-mono">
-						${value.hitPrice.toLocaleString()} / hit
-					</span>
-					{value.strickenHitPrice != null && (
-						<span className="font-mono">
-							· ${value.strickenHitPrice.toLocaleString()} stricken
-						</span>
-					)}
-					<span>(rates and mode are fixed for this contract)</span>
-				</div>
-			)}
-
-			<div className="space-y-2">
-				<div className="flex items-center justify-between gap-2">
-					<span className="text-xs text-muted-foreground">
-						Excluded targets for this rule
-					</span>
-					<span className="text-[10px] font-mono text-muted-foreground">
-						{(value.excludedMembers ?? []).length} excluded
-					</span>
-				</div>
-				<div className="max-h-40 overflow-y-auto rounded-lg border border-border/60 divide-y divide-border/30">
-					{factionMembers.length === 0 ? (
-						<p className="px-2 py-2 text-[11px] text-muted-foreground">
-							No faction members available to exclude.
-						</p>
-					) : (
-						factionMembers.map((member) => {
-							const excluded = (value.excludedMembers ?? []).includes(
-								member.id,
-							);
-							return (
-								<label
-									key={member.id}
-									className="flex items-center gap-2 px-2 py-1.5 text-xs cursor-pointer hover:bg-muted/40"
-								>
-									<Checkbox
-										checked={excluded}
-										onCheckedChange={(checked) =>
-											patch({
-												excludedMembers: excluded
-													? (value.excludedMembers ?? []).filter(
-															(id) => id !== member.id,
-														)
-													: [...(value.excludedMembers ?? []), member.id],
-											})
-										}
-									/>
-									<span
-										className={
-											excluded
-												? "text-rose-300 line-through"
-												: "text-foreground"
-										}
-									>
-										{member.name}
-									</span>
-									<span className="ml-auto font-mono text-[10px] text-muted-foreground">
-										[{member.id}] · Lvl {member.level}
-									</span>
-								</label>
-							);
+			<label className="text-xs text-muted-foreground space-y-1 block">
+				<span>Start mins before war (blank = contract default)</span>
+				<Input
+					type="number"
+					min={0}
+					max={1440}
+					placeholder="Contract default"
+					value={value.startMinutesBeforeWar ?? ""}
+					onChange={(e) =>
+						onChange({
+							...value,
+							startMinutesBeforeWar: e.target.value
+								? Math.max(0, Number(e.target.value))
+								: null,
 						})
-					)}
-				</div>
-			</div>
+					}
+					className="h-9 text-xs"
+				/>
+			</label>
 		</div>
 	);
 }
