@@ -6,9 +6,14 @@ import {
 	type CapitalPublicTradesPage,
 } from "@sentinel/schemas";
 import { ArrowUpRight, TrendingUp } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
-import { PerformanceChart } from "../components/PerformanceChart";
+// Lazy: pulls in recharts; keep it out of the initial bundle.
+const PerformanceChart = lazy(() =>
+	import("../components/PerformanceChart").then((m) => ({
+		default: m.PerformanceChart,
+	})),
+);
 import {
 	Button,
 	EmptyState,
@@ -275,10 +280,16 @@ function BookOverview({ book }: { book: Book }) {
 									</Tabs>
 								}
 							>
-								<PerformanceChart
-									points={performancePoints}
-									granularity={granularity}
-								/>
+								<Suspense
+									fallback={
+										<div className="h-56 w-full animate-pulse rounded bg-muted" />
+									}
+								>
+									<PerformanceChart
+										points={performancePoints}
+										granularity={granularity}
+									/>
+								</Suspense>
 							</SectionCard>
 						</div>
 					</div>

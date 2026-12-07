@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
 	bigint,
 	boolean,
@@ -116,6 +117,15 @@ export const factionAttackLogs = pgTable(
 		index("idx_faction_attack_logs_defender_faction").on(
 			table.defenderFactionId,
 			table.endedAt,
+		),
+		// Hit-counter hydration filters on coalesce(ended_at, started_at);
+		// without matching the expression, no index can serve that range.
+		index("idx_faction_attack_logs_war_hits").on(
+			table.factionId,
+			table.direction,
+			table.isRankedWar,
+			table.defenderFactionId,
+			sql`coalesce(${table.endedAt}, ${table.startedAt})`,
 		),
 	],
 );

@@ -1,5 +1,5 @@
 import { Menu, Moon, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
 import { PageLoader } from "@/components/PageLoader";
 import { Badge } from "@/components/ui/badge";
@@ -33,7 +33,13 @@ import { RecruitmentPage } from "../pages/RecruitmentPage";
 import { RwChannelsPage } from "../pages/RwChannelsPage";
 import { StocksPage } from "../pages/StocksPage";
 import SubversiveCalendarPage from "../pages/SubversiveCalendarPage";
-import { TeamBreakdownPage } from "../pages/TeamBreakdownPage";
+// Lazy: this page pulls in recharts, the heaviest single dependency;
+// keep it out of the initial chunk for every other guild page.
+const TeamBreakdownPage = lazy(() =>
+	import("../pages/TeamBreakdownPage").then((m) => ({
+		default: m.TeamBreakdownPage,
+	})),
+);
 import TerritoryPage from "../pages/TerritoryPage";
 import { UnauthorizedPage } from "../pages/UnauthorizedPage";
 import { UnconfiguredPage } from "../pages/UnconfiguredPage";
@@ -410,7 +416,11 @@ function ElimsGuildShellInner({
 			return <ElimsReportPage />;
 		}
 		if (subPath === "/team-breakdown") {
-			return <TeamBreakdownPage />;
+			return (
+				<Suspense fallback={<PageLoader label="Loading team breakdown..." />}>
+					<TeamBreakdownPage />
+				</Suspense>
+			);
 		}
 		if (subPath === "/item-requests") {
 			return <ItemRequestsPage />;

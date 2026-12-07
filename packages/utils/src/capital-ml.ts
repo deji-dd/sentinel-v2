@@ -6,8 +6,9 @@
  * the rule. The same feature vector is used offline (training) and online (the
  * engine), so a model can never drift from its training definition.
  *
- * No dataset, no training loop and no model file live here — those are in
- * `scripts/capital-ml-train.ts` and the `capital_ml_*` tables.
+ * No dataset, no training loop and no model file live here — training is
+ * done offline (the one-off training script was removed from the repo;
+ * see git history) against the `capital_ml_*` tables.
  */
 import type { CapitalCandle, CapitalStockFeatures } from "./capital-signals";
 

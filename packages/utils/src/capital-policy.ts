@@ -20,7 +20,7 @@
  *   18.3% CAGR, Sharpe 5.6, max drawdown 1.05%, 79.5% win rate, +0.50R
  *   average, 10-day hold. The old 4%-stop/mean-exit ladder is 18.9% / 4.9 /
  *   1.6% / 79% / +0.13R, so it deploys more but earns a quarter of the R per
- *   trade. See `scripts/capital-ladder-backtest.ts`.
+ *   trade.
  * - 1/3 off at +1R, full exit at +2R: a 1:1 trim and a 2:1 rest, instead of a
  *   stored +2R target the ladder never used.
  * - 7 positions × 12% max = 84% ≤ 85% max equity, so every floor slot can
