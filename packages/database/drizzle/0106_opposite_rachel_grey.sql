@@ -1,0 +1,1 @@
+CREATE INDEX "idx_faction_attack_logs_war_hits" ON "faction_attack_logs" USING btree ("faction_id","direction","is_ranked_war","defender_faction_id",coalesce("ended_at", "started_at"));

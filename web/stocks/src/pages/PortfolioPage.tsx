@@ -5,9 +5,14 @@ import type {
 	CapitalWithdrawalQuote,
 } from "@sentinel/schemas";
 import { Loader2, Wallet } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
-import { PerformanceChart } from "../components/PerformanceChart";
+// Lazy: pulls in recharts; keep it out of the initial bundle.
+const PerformanceChart = lazy(() =>
+	import("../components/PerformanceChart").then((m) => ({
+		default: m.PerformanceChart,
+	})),
+);
 import {
 	Button,
 	CheckboxField,
@@ -316,7 +321,13 @@ export function PortfolioPage() {
 					title="Fund performance"
 					description="The public unit-price line. Your own return includes your lots' payouts and is shown above."
 				>
-					<PerformanceChart points={portfolio?.performance ?? []} />
+					<Suspense
+						fallback={
+							<div className="h-56 w-full animate-pulse rounded bg-muted" />
+						}
+					>
+						<PerformanceChart points={portfolio?.performance ?? []} />
+					</Suspense>
 				</SectionCard>
 			</div>
 
