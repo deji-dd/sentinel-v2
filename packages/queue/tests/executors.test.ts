@@ -155,9 +155,9 @@ describe("QueuedExecutor", () => {
 		expect(isSchedulerOriginJob({ id: "scheduled-stocks-ml-train" })).toBe(
 			true,
 		);
-		expect(
-			isSchedulerOriginJob({ id: "scheduled:subversive:contract" }),
-		).toBe(true);
+		expect(isSchedulerOriginJob({ id: "scheduled:subversive:contract" })).toBe(
+			true,
+		);
 		expect(isSchedulerOriginJob({ id: "oneoff-request-1" })).toBe(false);
 		expect(
 			isSchedulerOriginJob({
