@@ -40,13 +40,13 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",
-			data: { payload: { workerName: "personal:log_manager" } },
+			data: { payload: { workerName: "elims:team_tracker" } },
 		});
 
 		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "personal:log_manager", forceRun: true }]);
+		expect(inserted).toEqual([{ id: "elims:team_tracker", forceRun: true }]);
 		expect(schedulerModule.triggerWorkerByName).toHaveBeenCalledWith(
-			"personal:log_manager",
+			"elims:team_tracker",
 		);
 	});
 
@@ -55,11 +55,11 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",
-			data: { payload: { workerName: "personal:log_manager" } },
+			data: { payload: { workerName: "elims:team_tracker" } },
 		});
 
 		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "personal:log_manager", forceRun: true }]);
+		expect(inserted).toEqual([{ id: "elims:team_tracker", forceRun: true }]);
 	});
 
 	test("force_run_worker for a BullMQ-scheduled worker arms the DB flag and promotes its next tick", async () => {

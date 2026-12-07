@@ -681,6 +681,18 @@ building it for all nine.
 > overlapping scans. 27 of 35 active workers tick from Redis; the
 > only remaining runners are the 8 active adaptive workers (§7.4)
 > plus the two env-disabled elims workers.
+> **Update (adaptive wave):** the 7 remaining adaptive workers are
+> tiered BullMQ workers on the shared ladder (60s idle for all;
+> territory/chain quantise their computed cadence up to
+> 60/30/15/10/5, ranked_war 60/15/1, contract 60/1, feeds 60/5
+> with faction-feed catch-up quantising to the 1s tier). The
+> worker processor switches tiers from handler-returned epochs
+> and guards overlapping cycles of tiered workers; boot reconcile
+> seeds the idle tier and never resets an existing active tier.
+> personal:log_manager migrated as a plain 60s every-slot
+> (backfill removed). All 35 active workers now tick from Redis;
+> the only runner definitions left are the two env-disabled elims
+> workers (dormant until the Sept 2027 event).
 > **Operator decisions (2026-12-07):** snapshot_ingestion migrates to
 > an explicit daily cron at 05:00 UTC (after the 04:00 maintenance
 > window); recruitment's forceRun-flag coupling gets redesigned

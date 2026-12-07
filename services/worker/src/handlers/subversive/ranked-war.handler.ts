@@ -684,7 +684,8 @@ export async function runRankedWarTrackingCycle(): Promise<number> {
 		logger.debug(
 			"No active API key available for Subversive Ranked War cycle.",
 		);
-		return Date.now() + 30_000;
+		// Idle tier is 60s for every tiered worker (adaptive wave).
+		return Date.now() + 60_000;
 	}
 
 	// Shares the managed client's limiter so the 1s war cycle is counted against
@@ -699,7 +700,7 @@ export async function runRankedWarTrackingCycle(): Promise<number> {
 		string,
 		{ war: CurrentWarInfo; opponents: RankedWarOpponent[] }
 	> = {};
-	let nextCadenceMs = 30_000;
+	let nextCadenceMs = 60_000; // idle tier (see tier ladder in @sentinel/queue)
 
 	// Resolved for every family faction up front, and therefore from a single
 	// query that covers all of them. Resolving per faction inside the loop would

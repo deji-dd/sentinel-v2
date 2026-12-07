@@ -38,6 +38,10 @@ export type WorkerDefinition = {
 	 * at scheduler boot by `lib/bullmq-schedulers.ts` (WP3); no runner
 	 * is started for such workers. Flipping back to `"runner"` is the
 	 * rollback path — boot reconcile removes the Redis definition.
+	 * Tiered (adaptive) workers are also `"bullmq"`: their active
+	 * scheduler is one Redis tier at a time, resolved via
+	 * `WORKER_BULLMQ_TIERS` in `@sentinel/queue` (the `schedule` field
+	 * below is then only the legacy runner fallback shape).
 	 */
 	scheduleSource?: "runner" | "bullmq";
 	schedule: RunnerSchedule;
@@ -109,6 +113,11 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "torn:territory_activity",
 		lane: "fast",
+		// Adaptive wave: tiered BullMQ (60/30/15/10/5 ladder in
+		// @sentinel/queue WORKER_BULLMQ_TIERS; handler cadence
+		// quantises up). The interval schedule below is the legacy
+		// runner fallback shape only.
+		scheduleSource: "bullmq",
 		description: "15-second high-frequency territory and war assault monitor",
 		schedule: { type: "interval", seconds: 15 },
 	},
@@ -133,6 +142,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "personal:log_manager",
 		lane: "standard",
+		// Fixed-interval wave: backfill/reset feature removed, so the
+		// plain 60s every-slot is the whole cadence now.
+		scheduleSource: "bullmq",
 		description:
 			"1-minute continuous personal log ingestion and backfill engine",
 		schedule: { type: "interval", seconds: 60 },
@@ -219,6 +231,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:ffscouter_crawler",
 		lane: "fast",
+		// Adaptive wave: tiered BullMQ (60/15 tiers).
+		scheduleSource: "bullmq",
 		description:
 			"Adaptive (15s active / 60s idle) continuous target discovery crawler via FFScouter get-targets API (PAUSED FOR RANKED WAR)",
 		schedule: { type: "interval", seconds: 15 },
@@ -227,6 +241,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:ranked_war",
 		lane: "fast",
+		// Adaptive wave: tiered BullMQ (60 idle / 15 scheduled / 1 active).
+		scheduleSource: "bullmq",
 		description:
 			"30-second per-faction ranked war state auditor and monitoring engine (tracks the ranked war of every Subversive family faction concurrently)",
 		schedule: { type: "interval", seconds: 30 },
@@ -361,6 +377,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:chain_monitor",
 		lane: "fast",
+		// Adaptive wave: tiered BullMQ (60/30/15/10/5 ladder).
+		scheduleSource: "bullmq",
 		description:
 			"Adaptive (idle / 5s active) per-faction chain monitor: warns a configured role when a chain's timer is low, with three low-stat okay targets",
 		schedule: { type: "interval", seconds: 60 },
@@ -368,6 +386,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:contract",
 		lane: "fast",
+		// Adaptive wave: tiered BullMQ (60 idle / 1 active).
+		scheduleSource: "bullmq",
 		description:
 			"1-second continuous mercenary contract target monitoring, dibs alerts, and hospital lead tracker",
 		schedule: { type: "interval", seconds: 1 },
@@ -377,6 +397,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:faction_attack_feed",
 		lane: "fast",
+		// Adaptive wave: tiered BullMQ (60/5, catch-up burst quantises to 1s).
+		scheduleSource: "bullmq",
 		description:
 			"10-second shared /v2/faction/attacks ingester for the Subversive family factions (single source of truth for merc hit validation and Retal tracking)",
 		// Boot on the idle tier; the first cycle re-evaluates activity.
@@ -386,6 +408,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:personal_attack_feed",
 		lane: "fast",
+		// Adaptive wave: tiered BullMQ (60/5 tiers).
+		scheduleSource: "bullmq",
 		description:
 			"Owner personal-key /v2/user/attacks feed that records mercenary hits while the owner is between Subversive family factions",
 		schedule: { type: "interval", seconds: 60 },

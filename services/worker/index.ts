@@ -3,6 +3,7 @@ import {
 	closeAllQueues,
 	createHealthServer,
 	createLaneWorker,
+	ensureBullmqWorkerTier,
 	FAST_QUEUE_NAME,
 	getFastQueue,
 	getRpcStats,
@@ -14,6 +15,7 @@ import {
 	raceWithTimeout,
 	SLOW_QUEUE_NAME,
 	STANDARD_QUEUE_NAME,
+	WORKER_BULLMQ_TIERS,
 	WORKER_EVENT_QUEUE_NAME,
 	WORKER_RPC_QUEUE_NAME,
 } from "@sentinel/queue";
@@ -76,7 +78,12 @@ try {
 // failure, and the runner's retry hold remains the backstop for that case.
 // Cross-worker parallelism stays safe; lane concurrency bounds (fast 4 /
 // standard 4 / slow 1) bound DB/key-pool pressure while keeping long
-// sweeps from ever starving the fast loops.
+// sweeps from ever starving the fast loops. Tiered (adaptive) workers
+// additionally carry a processor-side in-flight guard below: BullMQ
+// creates the next iteration at pickup, so a cycle longer than its
+// tier interval would otherwise overlap itself.
+const tieredCyclesInFlight = new Set<string>();
+
 const processScheduledJob: Parameters<typeof createLaneWorker>[0] = async (
 	job,
 ) => {
@@ -87,18 +94,50 @@ const processScheduledJob: Parameters<typeof createLaneWorker>[0] = async (
 		throw new Error(`No handler registered for job "${job.name}"`);
 	}
 
-	return runQueuedJobHandler({
-		name: job.name,
-		deadlineAt: job.data.deadlineAt,
-		processedOn: job.processedOn,
-		// Empty on BullMQ job-scheduler templates (frozen data); fall
-		// back to the per-tick job id so logs/Sentry stay per-iteration.
-		correlationId: job.data.correlationId || String(job.id),
-		schedulerOrigin: isSchedulerOriginJob(job),
-		payload: job.data.payload,
-		handler,
-		onError: (error) => logger.error(`Handler "${job.name}" failed:`, error),
-	});
+	// Tier switching only applies to jobs from this worker's own tier
+	// schedulers (`repeat:<worker>:tier:<secs>:<millis>`): runner jobs,
+	// plain BullMQ jobs and force-run one-offs never trigger it, so
+	// un-migrated workers are unaffected while the wave rolls out.
+	const isTierJob =
+		WORKER_BULLMQ_TIERS[job.name] !== undefined &&
+		String(job.id).startsWith(`repeat:${job.name}:tier:`);
+	if (isTierJob && tieredCyclesInFlight.has(job.name)) {
+		logger.warn(
+			`Skipping overlapping tiered cycle for '${job.name}' (previous cycle still running).`,
+		);
+		return { ok: true };
+	}
+	if (isTierJob) tieredCyclesInFlight.add(job.name);
+	try {
+		const result = await runQueuedJobHandler({
+			name: job.name,
+			deadlineAt: job.data.deadlineAt,
+			processedOn: job.processedOn,
+			// Empty on BullMQ job-scheduler templates (frozen data); fall
+			// back to the per-tick job id so logs/Sentry stay per-iteration.
+			correlationId: job.data.correlationId || String(job.id),
+			schedulerOrigin: isSchedulerOriginJob(job),
+			payload: job.data.payload,
+			handler,
+			onError: (error) => logger.error(`Handler "${job.name}" failed:`, error),
+		});
+		// Adaptive handlers return their desired next-run epoch; on a
+		// tier job that becomes the tier switch (quantised up in the
+		// queue package). Switch failures never fail the cycle itself.
+		if (isTierJob && result.ok && typeof result.data === "number") {
+			try {
+				await ensureBullmqWorkerTier(
+					job.name,
+					Math.max(0, result.data - Date.now()),
+				);
+			} catch (err) {
+				logger.warn(`Could not switch BullMQ tier for '${job.name}':`, err);
+			}
+		}
+		return result;
+	} finally {
+		if (isTierJob) tieredCyclesInFlight.delete(job.name);
+	}
 };
 
 const laneWorkers = (["fast", "standard", "slow"] as const).map((lane) =>

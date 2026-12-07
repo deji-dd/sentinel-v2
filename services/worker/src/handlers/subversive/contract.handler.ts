@@ -1207,7 +1207,7 @@ export async function runMercContractTrackingCycle(
 	}
 
 	if (rows.length === 0) {
-		return Date.now() + 15_000;
+		return Date.now() + 60_000; // idle tier (see tier ladder in @sentinel/queue)
 	}
 
 	if (signal?.aborted) {
@@ -1364,7 +1364,7 @@ export async function runMercContractTrackingCycle(
 	}
 
 	if (relevantContracts.length === 0) {
-		return Date.now() + 15_000;
+		return Date.now() + 60_000; // idle tier (see tier ladder in @sentinel/queue)
 	}
 
 	const contractSummaryKey = relevantContracts

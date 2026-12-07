@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import {
 	createQueue,
 	createWorker,
+	ensureBullmqWorkerTier,
 	isSchedulerOriginJob,
 	type SentinelQueue,
 	type SentinelWorker,
@@ -387,6 +388,83 @@ integrationTest(
 				expect(again.bootstrapped).toEqual([]);
 				await sleep(400);
 				expect(tickCount).toBe(1);
+			} finally {
+				await worker?.close().catch(() => {});
+				await queue?.obliterate({ force: true }).catch(() => {});
+				await queue?.close().catch(() => {});
+			}
+		});
+	},
+	20_000,
+);
+
+integrationTest(
+	"tiered worker seeds the idle tier, then ensureTier switches it live (adaptive wave)",
+	async () => {
+		await withRedisSocket(async () => {
+			const queueName = `sentinel-wp-adaptive-${crypto.randomUUID()}`;
+			const def: BullmqWorkerDefinition = {
+				id: "subversive:contract",
+				lane: "fast",
+				schedule: { type: "interval", seconds: 60 },
+			};
+			let tickCount = 0;
+			let queue: SentinelQueue | undefined;
+			let worker: SentinelWorker | undefined;
+			try {
+				queue = createQueue(queueName);
+				worker = createWorker(
+					async (job) =>
+						runQueuedJobHandler({
+							name: job.name,
+							deadlineAt: job.data.deadlineAt,
+							processedOn: job.processedOn,
+							correlationId: job.data.correlationId || String(job.id),
+							schedulerOrigin: isSchedulerOriginJob(job),
+							payload: job.data.payload,
+							handler: async () => {
+								tickCount++;
+							},
+						}),
+					queueName,
+					{ concurrency: 1 },
+				);
+				const created = await reconcileBullmqSchedulers([def], {
+					queueForLane: () => queue as SentinelQueue,
+					registeredWorkerIds: [def.id],
+				});
+				expect(created.created).toEqual([def.id]);
+				const seeded = await (queue as SentinelQueue).getJobScheduler(
+					"subversive:contract:tier:60",
+				);
+				expect(seeded?.next).toBeGreaterThan(Date.now());
+				expect(
+					await (queue as SentinelQueue).getJobScheduler(
+						"subversive:contract:tier:1",
+					),
+				).toBeUndefined();
+				// The seeded every-tier fires its first job immediately.
+				await waitFor(() => tickCount >= 1, 5_000, "seed tick");
+
+				// Switch to the 1s tier (what the worker hook does with a
+				// handler-returned +1000ms epoch): old tier removed, new
+				// tier ticking.
+				const switched = await ensureBullmqWorkerTier(
+					"subversive:contract",
+					1_000,
+					{ queueForLane: () => queue as SentinelQueue },
+				);
+				expect(switched).toMatchObject({
+					activeTierSeconds: 1,
+					changed: true,
+				});
+				expect(
+					await (queue as SentinelQueue).getJobScheduler(
+						"subversive:contract:tier:60",
+					),
+				).toBeUndefined();
+				const before = tickCount;
+				await waitFor(() => tickCount >= before + 2, 4_000, "tier-1 ticks");
 			} finally {
 				await worker?.close().catch(() => {});
 				await queue?.obliterate({ force: true }).catch(() => {});
