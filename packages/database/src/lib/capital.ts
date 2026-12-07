@@ -796,8 +796,8 @@ export async function expireCapitalOrders(
 /**
  * Cross-process mutex for one capital engine cycle.
  *
- * The cron runner is non-reentrant inside its process, but the smoke-test IPC
- * handler calls the cycle directly and can race a cron tick. The lock uses a
+ * The cron runner is non-reentrant inside its process, but the smoke-test RPC handler in the
+ * worker calls the cycle directly and can race a cron tick. The lock uses a
  * dedicated reserved connection because PostgreSQL advisory locks are
  * session-scoped, not transaction-scoped.
  */

@@ -1,11 +1,12 @@
 import {
-	type IpcUserShopliftingAlertsPayload,
 	USER_SHOPLIFTING_ALERT_CONDITION_LABELS,
 	type UserShopliftingAlertCondition,
 	type UserShopliftingAlertEvent,
+	type UserShopliftingAlertsPayload,
 } from "@sentinel/schemas";
 import type { Client, EmbedBuilder } from "discord.js";
 
+import { isDmClosedError } from "./dm-errors";
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
 
@@ -105,18 +106,6 @@ function chunk<T>(items: T[], size: number): T[][] {
 }
 
 /**
- * Replies to a delivery failure caused by the user, not by us.
- *
- * Discord reports a closed DM channel as `50007`/`50278`, which is the expected
- * outcome for someone who has DMs disabled. It is a warning, never a retry.
- */
-function isDmClosedError(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const code = (error as { code?: unknown }).code;
-	return code === 50007 || code === 50278;
-}
-
-/**
  * Delivers personal shoplifting alerts by DM.
  *
  * One message per user, batched across that user's alerts so several shops going
@@ -127,7 +116,7 @@ function isDmClosedError(error: unknown): boolean {
  */
 export async function handleUserShopliftingAlerts(
 	client: Client,
-	payload: IpcUserShopliftingAlertsPayload,
+	payload: UserShopliftingAlertsPayload,
 ): Promise<number> {
 	const alerts = payload.alerts ?? [];
 	if (alerts.length === 0) return 0;

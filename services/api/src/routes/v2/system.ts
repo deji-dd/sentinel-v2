@@ -1,5 +1,11 @@
 import { apiKeys, db, desc, eq, users, userSessions } from "@sentinel/database";
-import { encryptApiKey, hashApiKey, TornApiClient } from "@sentinel/torn-api";
+import {
+	encryptApiKey,
+	hashApiKey,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
+	TornApiClient,
+} from "@sentinel/torn-api";
 import { Elysia, t } from "elysia";
 
 import { env } from "../../config/env";
@@ -110,10 +116,7 @@ export const systemRoutes = new Elysia({ prefix: "/system" })
 				};
 			}
 
-			const keyHash = hashApiKey(
-				trimmedKey,
-				process.env.API_KEY_HASH_PEPPER ?? "",
-			);
+			const keyHash = hashApiKey(trimmedKey, requireApiKeyHashPepper());
 
 			// Check duplicate key
 			const [existingKey] = await db
@@ -139,6 +142,8 @@ export const systemRoutes = new Elysia({ prefix: "/system" })
 				}>("user/", {
 					apiKey: trimmedKey,
 					queryParams: { selections: "profile" },
+					// Interactive enrolment verification: fail fast.
+					maxAttempts: 1,
 				});
 				tornUserId = profile?.player_id ?? null;
 				playerName = profile?.name ?? `Player ${tornUserId}`;
@@ -157,10 +162,7 @@ export const systemRoutes = new Elysia({ prefix: "/system" })
 				};
 			}
 
-			const keyEncrypted = encryptApiKey(
-				trimmedKey,
-				process.env.ENCRYPTION_KEY ?? "",
-			);
+			const keyEncrypted = encryptApiKey(trimmedKey, requireEncryptionKey());
 			const keyType = body.keyType ?? "system";
 
 			const [inserted] = await db

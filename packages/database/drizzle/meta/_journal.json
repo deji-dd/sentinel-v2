@@ -701,6 +701,34 @@
 			"when": 1796298955970,
 			"tag": "0099_nifty_sebastian_shaw",
 			"breakpoints": true
+		},
+		{
+			"idx": 100,
+			"version": "7",
+			"when": 1796418934198,
+			"tag": "0100_open_gwen_stacy",
+			"breakpoints": true
+		},
+		{
+			"idx": 101,
+			"version": "7",
+			"when": 1796419383192,
+			"tag": "0101_futuristic_excalibur",
+			"breakpoints": true
+		},
+		{
+			"idx": 102,
+			"version": "7",
+			"when": 1796553531451,
+			"tag": "0102_past_charles_xavier",
+			"breakpoints": true
+		},
+		{
+			"idx": 103,
+			"version": "7",
+			"when": 1796607944520,
+			"tag": "0103_needy_marten_broadcloak",
+			"breakpoints": true
 		}
 	]
 }

@@ -17,19 +17,19 @@ import {
 	resolveMercStrickenTerms,
 	updateMercContract,
 } from "@sentinel/database";
-import { notifyBotAction } from "@sentinel/utils/ipc";
-import { Elysia, t } from "elysia";
-
-import { resolveDiscordTornUser } from "../../lib/resolve-discord-torn-user";
-import {
-	requestMercClaimTarget,
-	requestMercReleaseTarget,
-} from "../../lib/scheduler-ipc";
 import {
 	getNextSubversiveUserKey,
 	markSubversiveKeyDisabled,
 	recordSubversiveKeySuccess,
-} from "../../lib/subversive-key-pool";
+} from "@sentinel/torn-api";
+import { Elysia, t } from "elysia";
+
+import { notifyBotAction } from "../../lib/bot-events";
+import { resolveDiscordTornUser } from "../../lib/resolve-discord-torn-user";
+import {
+	requestMercClaimTarget,
+	requestMercReleaseTarget,
+} from "../../lib/service-client";
 
 interface ParsedWar {
 	id: number;

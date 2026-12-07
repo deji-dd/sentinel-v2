@@ -21,6 +21,7 @@ import {
 	userStockAlertConditionNeedsThreshold,
 } from "@sentinel/schemas";
 import { tornApi } from "@sentinel/torn-api";
+import { TtlMemo } from "@sentinel/utils";
 
 import { logger } from "./logger";
 
@@ -47,11 +48,13 @@ export interface StockOption {
  */
 const STOCK_UNIVERSE_TTL_MS = 10 * 60_000;
 
-let cachedUniverse: { stocks: StockOption[]; expiresAt: number } | null = null;
+const cachedUniverse = new TtlMemo<StockOption[]>({
+	ttlMs: STOCK_UNIVERSE_TTL_MS,
+});
 
 /** Test seam: forgets the memoised stock universe. */
 export function clearStockUniverseCache(): void {
-	cachedUniverse = null;
+	cachedUniverse.clear();
 }
 
 /**
@@ -64,9 +67,8 @@ export function clearStockUniverseCache(): void {
  * are unavailable does the caller have to tell the user to try again later.
  */
 export async function fetchStockUniverse(): Promise<StockOption[]> {
-	if (cachedUniverse && cachedUniverse.expiresAt > Date.now()) {
-		return cachedUniverse.stocks;
-	}
+	const hit = cachedUniverse.get();
+	if (hit) return hit;
 
 	let stocks: StockOption[] = [];
 
@@ -96,8 +98,11 @@ export async function fetchStockUniverse(): Promise<StockOption[]> {
 		stocks = await fetchStockUniverseFromTorn();
 	}
 
+	// An empty universe is not cached: the next call retries against the
+	// reference table / live lookup instead of serving an empty picker
+	// for the whole TTL.
 	if (stocks.length > 0) {
-		cachedUniverse = { stocks, expiresAt: Date.now() + STOCK_UNIVERSE_TTL_MS };
+		cachedUniverse.set(stocks);
 	}
 
 	return stocks;

@@ -10,8 +10,8 @@ import {
 
 import { createBaseEmbed, createErrorEmbed, EMBED_COLORS } from "../lib/embeds";
 import { sendGuildAuditLog } from "../lib/guild-logger";
-import { streamBulkVerificationRequest } from "../lib/ipc";
 import { logger } from "../lib/logger";
+import { streamBulkVerificationRequest } from "../lib/worker-requests";
 
 function createProgressEmbed(
 	processed: number,
@@ -107,9 +107,16 @@ export const verifyallCommand = {
 		// Mark guild as actively running bulk verification
 		activeGuildBulkVerifications.add(guildId);
 
-		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+		// Hoisted above the try so the catch path can also stop queued
+		// progress edits from overwriting the error embed.
+		let isFinished = false;
+		let editQueue: Promise<void> = Promise.resolve();
 
 		try {
+			// Inside the try: a deferReply rejection (expired token,
+			// transient Discord failure) must still release the guard
+			// in the finally below, not leak it until bot restart.
+			await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 			// 4. Fetch all members in the Discord guild (excluding bot accounts)
 			const guildMembers = await interaction.guild.members.fetch();
 			const humanMembers = guildMembers.filter((m) => !m.user.bot);
@@ -173,9 +180,7 @@ export const verifyallCommand = {
 			};
 
 			let lastDiscordUpdate = 0;
-			let isFinished = false;
 			let highestProcessed = 0;
-			let editQueue = Promise.resolve();
 			const THROTTLE_MS = 2000;
 
 			const onProgress = async (progress: BulkVerificationProgressData) => {
@@ -222,7 +227,7 @@ export const verifyallCommand = {
 				});
 			};
 
-			// Send streaming bulk verification IPC request to worker engine with full guild members list.
+			// Send streaming bulk verification request to the worker main queue with full guild members list.
 			// Worker engine streams real-time progress chunks and resets sliding heartbeat inactivity timer.
 			const result = await streamBulkVerificationRequest(
 				{
@@ -238,7 +243,7 @@ export const verifyallCommand = {
 			// Mark as finished to discard any trailing progress callbacks
 			isFinished = true;
 			// Await all queued progress edits before rendering the final completion embed
-			await editQueue;
+			await editQueue.catch(() => {});
 
 			const embed = createBaseEmbed(
 				"Bulk Verification Complete",
@@ -262,10 +267,21 @@ export const verifyallCommand = {
 			await interaction.editReply({ embeds: [embed] });
 			await sendGuildAuditLog(interaction.client, guildId, embed);
 		} catch (error) {
+			// Stop queued progress edits first: they check isFinished and
+			// would otherwise overwrite this error embed after the fact.
+			// Await the edit queue so an edit already in flight lands
+			// BEFORE the error embed, not after it.
+			isFinished = true;
+			await editQueue.catch(() => {});
 			logger.error("Error executing verifyall command:", error);
 			const errMsg = error instanceof Error ? error.message : String(error);
 			const errorEmbed = createErrorEmbed("Bulk Verification Error", errMsg);
-			await interaction.editReply({ embeds: [errorEmbed] });
+			try {
+				await interaction.editReply({ embeds: [errorEmbed] });
+			} catch (editErr) {
+				// Interaction token may have expired during a long run.
+				logger.warn("Failed to post verifyall error embed:", editErr);
+			}
 			await sendGuildAuditLog(interaction.client, guildId, errorEmbed);
 		} finally {
 			activeGuildBulkVerifications.delete(guildId);

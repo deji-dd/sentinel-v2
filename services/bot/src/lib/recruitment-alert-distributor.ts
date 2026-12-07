@@ -1,6 +1,6 @@
 import type {
 	FactionMembersResponse,
-	IpcSubversiveRecruitmentAlertPayload,
+	SubversiveRecruitmentAlertPayload,
 } from "@sentinel/schemas";
 import { tornApi } from "@sentinel/torn-api";
 import {
@@ -74,7 +74,7 @@ export async function fetchFactionMemberRole(
  */
 export async function handleSubversiveRecruitmentAlert(
 	client: Client,
-	payload: IpcSubversiveRecruitmentAlertPayload,
+	payload: SubversiveRecruitmentAlertPayload,
 ): Promise<boolean> {
 	if (!payload.notificationChannelId) return false;
 

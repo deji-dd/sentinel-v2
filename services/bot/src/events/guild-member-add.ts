@@ -3,8 +3,8 @@ import { Events, type GuildMember } from "discord.js";
 
 import { createBaseEmbed, createErrorEmbed, EMBED_COLORS } from "../lib/embeds";
 import { sendGuildAuditLog } from "../lib/guild-logger";
-import { sendVerificationRequest } from "../lib/ipc";
 import { logger } from "../lib/logger";
+import { sendVerificationRequest } from "../lib/worker-requests";
 
 export const guildMemberAddEvent = {
 	name: Events.GuildMemberAdd,

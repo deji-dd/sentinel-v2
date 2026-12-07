@@ -34,6 +34,7 @@ import {
 import { generateCapitalNavChartPng } from "./capital-nav-chart";
 import { generateCapitalTradeChartPng } from "./capital-trade-chart";
 import { isDirectorUser } from "./director-auth";
+import { isDmClosedError } from "./dm-errors";
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
 
@@ -113,13 +114,6 @@ function buildDecisionRow(
 			.setURL(DESK_URL),
 	);
 	return row;
-}
-
-/** Discord's code for a user whose DMs are closed or who blocked the bot. */
-function isDmClosedError(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const code = (error as { code?: unknown }).code;
-	return code === 50007 || code === 50278;
 }
 
 async function sendToDestination(

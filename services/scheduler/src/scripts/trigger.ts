@@ -1,6 +1,6 @@
 import { asc, db, workerSchedules } from "@sentinel/database";
+import { enqueueSchedulerEvent } from "@sentinel/queue";
 import { Logger } from "@sentinel/utils";
-import { DEFAULT_IPC_SOCKET_PATH, IpcClient } from "@sentinel/utils/ipc";
 
 const logger = new Logger("WorkerTriggerCLI");
 
@@ -27,23 +27,14 @@ function w(text: string): void {
 	process.stdout.write(text);
 }
 
-// ─── IPC ─────────────────────────────────────────────────────────────────────
-
-function getSocketPath(): string {
-	return DEFAULT_IPC_SOCKET_PATH;
-}
+// ─── Scheduler events ────────────────────────────────────────────────────────
 
 /**
- * Sends a force_run_worker IPC message for the given worker name.
+ * Enqueues a force_run_worker scheduler event for the given worker name.
+ * The scheduler persists the forceRun flag and triggers the live runner.
  */
 async function sendTriggerIPC(workerName: string): Promise<void> {
-	const client = new IpcClient(getSocketPath());
-	client.send({
-		action: "force_run_worker",
-		data: { workerName },
-	});
-	await new Promise((resolve) => setTimeout(resolve, 250));
-	client.close();
+	await enqueueSchedulerEvent("force_run_worker", { workerName });
 }
 
 // ─── Date formatting ─────────────────────────────────────────────────────────
@@ -252,7 +243,7 @@ async function main() {
 		process.exit(0);
 	}
 
-	// ── Fire IPC sequentially ──
+	// ── Fire triggers sequentially ──
 	const targets = selectedIndices
 		.sort((a, b) => a - b)
 		.map((i) => {

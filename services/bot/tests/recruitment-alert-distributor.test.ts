@@ -1,6 +1,6 @@
 import { describe, expect, it, mock, spyOn } from "bun:test";
 
-import type { IpcSubversiveRecruitmentAlertPayload } from "@sentinel/schemas";
+import type { SubversiveRecruitmentAlertPayload } from "@sentinel/schemas";
 import { tornApi } from "@sentinel/torn-api";
 import type { Client, EmbedBuilder } from "discord.js";
 
@@ -48,7 +48,7 @@ describe("Subversive Recruitment Alert Distributor", () => {
 			},
 		} as unknown as Client;
 
-		const alertPayload: IpcSubversiveRecruitmentAlertPayload = {
+		const alertPayload: SubversiveRecruitmentAlertPayload = {
 			candidateId: "uuid-1",
 			playerId: 123456,
 			playerName: "JohnDoe",
@@ -118,7 +118,7 @@ describe("Subversive Recruitment Alert Distributor", () => {
 			},
 		} as unknown as Client;
 
-		const alertPayload: IpcSubversiveRecruitmentAlertPayload = {
+		const alertPayload: SubversiveRecruitmentAlertPayload = {
 			candidateId: "uuid-2",
 			playerId: 654321,
 			playerName: "JaneDoe",
@@ -173,7 +173,7 @@ describe("Subversive Recruitment Alert Distributor", () => {
 			},
 		} as unknown as Client;
 
-		const alertPayload: IpcSubversiveRecruitmentAlertPayload = {
+		const alertPayload: SubversiveRecruitmentAlertPayload = {
 			candidateId: "uuid-3",
 			playerId: 789012,
 			playerName: "MysteryPlayer",
@@ -223,7 +223,7 @@ describe("Subversive Recruitment Alert Distributor", () => {
 			},
 		} as unknown as Client;
 
-		const alertPayload: IpcSubversiveRecruitmentAlertPayload = {
+		const alertPayload: SubversiveRecruitmentAlertPayload = {
 			candidateId: "uuid-leader",
 			playerId: 999001,
 			playerName: "BossMan",
@@ -262,7 +262,7 @@ describe("Subversive Recruitment Alert Distributor", () => {
 			},
 		} as unknown as Client;
 
-		const alertPayload: IpcSubversiveRecruitmentAlertPayload = {
+		const alertPayload: SubversiveRecruitmentAlertPayload = {
 			candidateId: "uuid-co-leader",
 			playerId: 999002,
 			playerName: "RightHandMan",
@@ -317,7 +317,7 @@ describe("Subversive Recruitment Alert Distributor", () => {
 		})) as unknown as typeof tornApi.get);
 
 		try {
-			const alertPayload: IpcSubversiveRecruitmentAlertPayload = {
+			const alertPayload: SubversiveRecruitmentAlertPayload = {
 				candidateId: "uuid-fetch-leader",
 				playerId: 112233,
 				playerName: "FactionLeader",
@@ -381,7 +381,7 @@ describe("Subversive Recruitment Alert Distributor", () => {
 		})) as unknown as typeof tornApi.get);
 
 		try {
-			const alertPayload: IpcSubversiveRecruitmentAlertPayload = {
+			const alertPayload: SubversiveRecruitmentAlertPayload = {
 				candidateId: "uuid-fetch-member",
 				playerId: 445566,
 				playerName: "RegularGuy",

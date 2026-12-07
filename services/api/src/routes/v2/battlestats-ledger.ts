@@ -28,7 +28,7 @@ import {
 import { STAT_GAIN_LOG_IDS } from "@sentinel/utils";
 import { Elysia, t } from "elysia";
 
-import { requestBattlestatsLedgerReinitialize } from "../../lib/scheduler-ipc";
+import { requestBattlestatsLedgerReinitialize } from "../../lib/service-client";
 
 export async function getBattlestatsLedgerStateObject() {
 	const [record] = await db
@@ -683,15 +683,15 @@ export const battlestatsLedgerRoutes = new Elysia({
 			return {
 				success,
 				message: success
-					? "Battlestats ledger reinitialization dispatched to scheduler."
-					: "Could not dispatch to scheduler via IPC; command will apply on startup.",
+					? "Battlestats ledger reinitialization queued in the worker."
+					: "Could not enqueue the rebuild in the worker queue.",
 			};
 		},
 		{
 			detail: {
 				summary: "Reinitialize Battlestats Ledger",
 				description:
-					"Dispatches a command to the background scheduler to wipe and re-index battlestats records from historical personal logs.",
+					"Enqueues a worker job to wipe and re-index battlestats records from historical personal logs.",
 			},
 		},
 	)

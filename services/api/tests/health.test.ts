@@ -1,8 +1,66 @@
-import { describe, expect, it } from "bun:test";
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	spyOn,
+} from "bun:test";
+
+import * as queueModule from "@sentinel/queue";
 
 import { app } from "../src/app";
 
 describe("Elysia API Server - Health & In-House Session Auth", () => {
+	// The health route surfaces per-queue job counts from Redis; stub every
+	// queue getter with a fake whose counts this suite controls.
+	const queueCounts: Record<string, number> = {
+		waiting: 0,
+		active: 0,
+		completed: 0,
+		failed: 0,
+		delayed: 0,
+	};
+	let queueSpies: Array<ReturnType<typeof spyOn>> = [];
+	// finishedOn timestamps for the retained failed jobs the fake queue
+	// reports via getJobs (drives the recent-failure degraded path).
+	let failedJobFinishedOn: number[] = [];
+
+	beforeAll(() => {
+		const fakeQueue = {
+			getJobCounts: async () => ({ ...queueCounts }),
+			getJobs: async () =>
+				failedJobFinishedOn.map((finishedOn) => ({ finishedOn })),
+		} as never;
+		for (const getter of [
+			"getApiEventQueue",
+			"getBotEventQueue",
+			"getWorkerEventQueue",
+			"getWorkerRpcQueue",
+			"getSchedulerEventQueue",
+			"getFastQueue",
+			"getStandardQueue",
+			"getSlowQueue",
+		] as const) {
+			queueSpies.push(
+				spyOn(queueModule, getter).mockImplementation(() => fakeQueue),
+			);
+		}
+	});
+
+	afterAll(() => {
+		for (const spy of queueSpies) spy.mockRestore();
+		queueSpies = [];
+	});
+
+	beforeEach(() => {
+		// Queue-health counts are memoised for a few seconds (unauthenticated
+		// /health must stay cheap); these tests mutate the fake counts
+		// between cases, so drop the memo between them.
+		queueModule.clearQueueHealthCache();
+	});
+
 	it("GET /api/health returns 200 OK with system status", async () => {
 		const response = await app.handle(
 			new Request("http://localhost/api/health"),
@@ -14,11 +72,86 @@ describe("Elysia API Server - Health & In-House Session Auth", () => {
 		expect(data.status).toBe("ok");
 		expect(typeof data.timestamp).toBe("string");
 		expect(typeof data.uptime).toBe("number");
-		expect(typeof data.environment).toBe("string");
-		expect(typeof data.host).toBe("string");
-		expect(typeof data.platform).toBe("string");
-		expect(typeof data.arch).toBe("string");
-		expect(typeof data.bunVersion).toBe("string");
+		// Published-port payload carries no fingerprinting fields.
+		expect(data).not.toHaveProperty("environment");
+		expect(data).not.toHaveProperty("host");
+		expect(data).not.toHaveProperty("platform");
+		expect(data).not.toHaveProperty("arch");
+		expect(data).not.toHaveProperty("bunVersion");
+		expect(data.attentionNeeded).toBe(false);
+
+		const tornRateLimit = data.tornRateLimit as {
+			totals: {
+				requests: number;
+				waits: number;
+				totalWaitMs: number;
+				breaches: number;
+			};
+		};
+		// The published-port payload is aggregate-only: no pid/hostname/
+		// startedAt and no per-user counters leak from the full snapshot.
+		expect(tornRateLimit).not.toHaveProperty("pid");
+		expect(tornRateLimit).not.toHaveProperty("hostname");
+		expect(tornRateLimit).not.toHaveProperty("startedAt");
+		expect(tornRateLimit).not.toHaveProperty("users");
+		expect(typeof tornRateLimit.totals.requests).toBe("number");
+		expect(typeof tornRateLimit.totals.waits).toBe("number");
+		expect(typeof tornRateLimit.totals.totalWaitMs).toBe("number");
+		expect(typeof tornRateLimit.totals.breaches).toBe("number");
+	});
+
+	it("GET /api/health stays live (200 + attentionNeeded) for retained old failures", async () => {
+		queueCounts.failed = 3;
+		failedJobFinishedOn = [Date.now() - 60 * 60_000];
+		try {
+			const response = await app.handle(
+				new Request("http://localhost/api/health"),
+			);
+
+			// Liveness/attention split: retained failures that are not recent
+			// must not degrade the service (bot-events keeps its last 100).
+			expect(response.status).toBe(200);
+			const data = (await response.json()) as {
+				status: string;
+				attentionNeeded: boolean;
+				queues: Record<
+					string,
+					{ failed: number; recentFailed?: number } | null
+				>;
+			};
+			expect(data.status).toBe("ok");
+			expect(data.attentionNeeded).toBe(true);
+			expect(data.queues["bot-events"]?.failed).toBe(3);
+			expect(data.queues["bot-events"]?.recentFailed).toBe(0);
+		} finally {
+			queueCounts.failed = 0;
+			failedJobFinishedOn = [];
+		}
+	});
+
+	it("GET /api/health degrades to 503 on recent failures", async () => {
+		queueCounts.failed = 1;
+		failedJobFinishedOn = [Date.now() - 1_000];
+		try {
+			const response = await app.handle(
+				new Request("http://localhost/api/health"),
+			);
+
+			expect(response.status).toBe(503);
+			const data = (await response.json()) as {
+				status: string;
+				queues: Record<
+					string,
+					{ failed: number; recentFailed?: number } | null
+				>;
+			};
+			expect(data.status).toBe("degraded");
+			expect(data.queues["bot-events"]?.failed).toBe(1);
+			expect(data.queues["bot-events"]?.recentFailed).toBe(1);
+		} finally {
+			queueCounts.failed = 0;
+			failedJobFinishedOn = [];
+		}
 	});
 
 	it("GET / serves index.html static SPA asset", async () => {

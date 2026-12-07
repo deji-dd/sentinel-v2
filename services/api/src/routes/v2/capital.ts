@@ -73,8 +73,9 @@ import {
 } from "../../lib/capital-service";
 import {
 	notifySchedulerForceRun,
-	sendSchedulerRequest,
-} from "../../lib/scheduler-ipc";
+	requestCapitalSmokeTest,
+	sendCapitalTestAlert,
+} from "../../lib/service-client";
 import { authPlugin, type AuthUser } from "../../middleware/auth";
 
 /** Resolves the caller to a live-book investor, or null for admins/strangers. */
@@ -1335,7 +1336,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		}
 		const book = parseBook(params.book, set);
 		if (!book) return { success: false, error: "Invalid book." };
-		const delivered = await notifySchedulerForceRun("capital:engine").catch(
+		const delivered = await notifySchedulerForceRun("stocks:engine").catch(
 			() => false,
 		);
 		return { success: delivered, book };
@@ -1346,18 +1347,13 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			return { success: false, error: "Admin access required." };
 		}
 		try {
-			const result = await sendSchedulerRequest(
-				"capital_test_alert",
-				{ book: "paper" },
-				10_000,
-			);
+			const result = await sendCapitalTestAlert("paper");
 			return { success: true, result };
 		} catch (error) {
 			set.status = 503;
 			return {
 				success: false,
-				error:
-					error instanceof Error ? error.message : "Scheduler is unreachable.",
+				error: error instanceof Error ? error.message : "Bot is unreachable.",
 			};
 		}
 	})
@@ -1379,20 +1375,14 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				return { success: false, error: "Admin access required." };
 			}
 			try {
-				const report = await sendSchedulerRequest(
-					"capital_smoke_test",
-					{ startingCash: body.startingCash ?? null },
-					180_000,
-				);
+				const report = await requestCapitalSmokeTest(body.startingCash ?? null);
 				return { success: true, report };
 			} catch (error) {
 				set.status = 503;
 				return {
 					success: false,
 					error:
-						error instanceof Error
-							? error.message
-							: "Scheduler is unreachable.",
+						error instanceof Error ? error.message : "Worker is unreachable.",
 				};
 			}
 		},

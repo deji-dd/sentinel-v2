@@ -5,12 +5,14 @@ import {
 	type ElimsItemRequestConfig,
 	eq,
 	getArmoryStock,
+	getElimsGuildConfig,
+	getElimsItemRequestsConfig,
 	getHolderStock,
 	getStockHolders,
 	getUnassignedStock,
 	reclaimStockFromHolder,
+	saveElimsItemRequestsConfig,
 	type StockHolderAllocation,
-	systemStates,
 	type WhitelistedItem,
 } from "@sentinel/database";
 import {
@@ -36,8 +38,6 @@ import {
 import { resolveTornItem } from "./elims-armory-storage";
 import { createErrorEmbed, createSuccessEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
-
-const ELIMS_ITEM_REQUESTS_CONFIG_ID = "elims:item_requests_config";
 
 export {
 	assignStockToHolder,
@@ -222,21 +222,13 @@ async function performStockHoldersChannelSync(
 	guildId?: string,
 ): Promise<void> {
 	try {
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = state?.data as unknown as ElimsItemRequestConfig | undefined;
+		const config = await getElimsItemRequestsConfig();
 
 		if (!config?.stockHoldersChannelId) return;
 
 		let targetGuildId = guildId;
 		if (!targetGuildId) {
-			const [guildState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, "elims:guild_config"));
-			const guildData = guildState?.data as { guildId?: string } | undefined;
+			const guildData = await getElimsGuildConfig();
 			targetGuildId = guildData?.guildId ?? client.guilds.cache.first()?.id;
 		}
 		if (!targetGuildId) return;
@@ -406,22 +398,7 @@ async function performStockHoldersChannelSync(
 			updatedAt: new Date().toISOString(),
 		};
 
-		await db
-			.insert(systemStates)
-			.values({
-				id: ELIMS_ITEM_REQUESTS_CONFIG_ID,
-				init: true,
-				data: updatedConfig as unknown as Record<string, unknown>,
-				createdAt: new Date(),
-				updatedAt: new Date(),
-			})
-			.onConflictDoUpdate({
-				target: systemStates.id,
-				set: {
-					data: updatedConfig as unknown as Record<string, unknown>,
-					updatedAt: new Date(),
-				},
-			});
+		await saveElimsItemRequestsConfig(updatedConfig);
 	} catch (err) {
 		logger.error("Error in performStockHoldersChannelSync:", err);
 	}
@@ -435,11 +412,7 @@ export async function handleStockHolderAssignButton(
 	interaction: ButtonInteraction,
 ): Promise<void> {
 	try {
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = state?.data as unknown as ElimsItemRequestConfig | undefined;
+		const config = await getElimsItemRequestsConfig();
 
 		if (!hasManagerPermission(interaction, config)) {
 			await interaction.reply({
@@ -582,11 +555,7 @@ export async function handleStockHolderModalSubmit(
 		} catch {}
 
 		// Resolve item canonical name
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = state?.data as unknown as ElimsItemRequestConfig | undefined;
+		const config = await getElimsItemRequestsConfig();
 		const itemInfo = await resolveTornItem(itemId, config?.allowedItems);
 
 		const isTest = false;
@@ -642,11 +611,7 @@ export async function handleStockHolderReclaimButton(
 	interaction: ButtonInteraction,
 ): Promise<void> {
 	try {
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = state?.data as unknown as ElimsItemRequestConfig | undefined;
+		const config = await getElimsItemRequestsConfig();
 
 		if (!hasManagerPermission(interaction, config)) {
 			await interaction.reply({

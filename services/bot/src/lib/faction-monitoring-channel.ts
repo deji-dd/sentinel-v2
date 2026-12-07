@@ -4,6 +4,7 @@ import {
 	eq,
 	guildConfigs,
 	guildMonitoredFactions,
+	inArray,
 	isNotNull,
 } from "@sentinel/database";
 import type { FactionMember } from "@sentinel/schemas";
@@ -17,8 +18,8 @@ import {
 } from "discord.js";
 
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
-import { sendFetchFactionMembersRequest } from "./ipc/server";
 import { logger } from "./logger";
+import { sendFetchFactionMembersRequest } from "./worker-requests";
 
 const ITEMS_PER_PAGE = 15;
 
@@ -330,15 +331,29 @@ export async function updateFactionRevivesChannel(
 						),
 					});
 
+		// Verify the monitoring module once per distinct guild up front
+		// (one inArray) instead of a findFirst per monitor inside the loop.
+		const monitoringGuildIds = [
+			...new Set(
+				monitors
+					.filter((m) => m.revivesChannelId && m.revivesEnabled)
+					.map((m) => m.guildId),
+			),
+		];
+		const guildConfigById = new Map(
+			(
+				await (monitoringGuildIds.length > 0
+					? db.query.guildConfigs.findMany({
+							where: inArray(guildConfigs.guildId, monitoringGuildIds),
+						})
+					: Promise.resolve([]))
+			).map((config) => [config.guildId, config]),
+		);
+
 		for (const monitor of monitors) {
 			if (!monitor.revivesChannelId || !monitor.revivesEnabled) continue;
 
-			// Verify that the guild has the monitoring module enabled
-			const guildConfig = await db.query.guildConfigs.findFirst({
-				where: eq(guildConfigs.guildId, monitor.guildId),
-			});
-
-			if (!guildConfig?.moduleMonitoring) {
+			if (!guildConfigById.get(monitor.guildId)?.moduleMonitoring) {
 				continue;
 			}
 
@@ -364,7 +379,7 @@ export async function updateFactionRevivesChannel(
 					continue;
 				}
 
-				// Use pushed members from scheduler or query on-demand via IPC
+				// Use pushed members from the worker or query on-demand via worker-rpc
 				const rawMembers =
 					preloadedData && preloadedData.factionId === monitor.factionId
 						? preloadedData.members

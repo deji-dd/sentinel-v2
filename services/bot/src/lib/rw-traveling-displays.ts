@@ -37,7 +37,7 @@ import { logger } from "./logger";
  * outside Torn — flying to a country, or already sitting in one.
  *
  * Like the primary displays, the bot is a pure renderer — the scheduler groups
- * both away rosters and pushes them over IPC. Nothing here reads Torn.
+ * both away rosters and pushes them over the bot-events queue. Nothing here reads Torn.
  *
  * The secondary channel carries two persistent embeds: the opponent board and
  * our own faction's board. Each has one bold field per active destination plus

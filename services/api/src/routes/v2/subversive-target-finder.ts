@@ -13,10 +13,16 @@ import type { UserProfileResponse } from "@sentinel/schemas";
 import {
 	decryptApiKey,
 	encryptApiKey,
+	getEncryptionKey,
 	getFFScouterTargets,
 	getPlayerStats,
 	hashApiKey,
+	isKeyUnavailable,
 	isValidApiKey,
+	markSubversiveKeyDisabled,
+	recordSubversiveKeySuccess,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
 	TEMPORARY_DISABLE_ERROR_CODES,
 	TORN_ERROR_CODES,
 	tornApi,
@@ -35,11 +41,6 @@ import {
 } from "@sentinel/utils";
 import { type Context, Elysia, t } from "elysia";
 
-import {
-	markSubversiveKeyDisabled,
-	recordSubversiveKeySuccess,
-	subversiveKeyHealthManager,
-} from "../../lib/subversive-key-pool";
 import {
 	type CachedUserSession,
 	type CurrentWarInfo,
@@ -195,7 +196,7 @@ function describeTornError(error: TornError): string {
 export async function resolveMemberApiKey(
 	session: CachedUserSession,
 ): Promise<string | null> {
-	const masterKey = process.env.ENCRYPTION_KEY ?? "";
+	const masterKey = getEncryptionKey();
 
 	const decrypt = (encrypted?: string | null): string | null => {
 		if (!encrypted || !masterKey) return null;
@@ -224,19 +225,20 @@ export async function resolveMemberApiKey(
 }
 
 /**
- * True while the member's key is inside a Torn-imposed cooldown. Both trackers
- * are consulted: this service's Subversive pool and the Torn client that marks
- * keys on the errors it observes directly.
+ * True while the member's key is inside a Torn-imposed cooldown. Both
+ * trackers share one key-health state now (see sharedKeyHealthState in
+ * @sentinel/torn-api), so the shared predicate covers cooldowns marked
+ * by the Subversive pool and by the Torn client alike.
  */
 function isMemberKeyCoolingDown(apiKey: string): boolean {
-	return (
-		subversiveKeyHealthManager.isKeyTemporarilyDisabled(apiKey) ||
-		tornApi.keyHealthManager.isKeyTemporarilyDisabled(apiKey)
-	);
+	return isKeyUnavailable(apiKey);
 }
 
 function generateUserToken(tornId: number, apiKeyHash: string): string {
-	const masterKey = process.env.ENCRYPTION_KEY ?? "";
+	// Signing with an empty HMAC key would mint forgeable session
+	// tokens; requireEncryptionKey throws instead (registration already
+	// failed closed at encryptApiKey before reaching this point).
+	const masterKey = requireEncryptionKey();
 	const sig = createHmac("sha256", masterKey)
 		.update(`${tornId}:${apiKeyHash}`)
 		.digest("hex")
@@ -269,7 +271,10 @@ export async function resolveUserSession(
 
 	if (!userRow) return null;
 
-	const masterKey = process.env.ENCRYPTION_KEY ?? "";
+	const masterKey = getEncryptionKey();
+	// Fail closed: with no master key the expected signature would be
+	// computable by anyone, so no session resolves.
+	if (!masterKey) return null;
 	const expectedSig = createHmac("sha256", masterKey)
 		.update(`${tornId}:${userRow.apiKeyHash}`)
 		.digest("hex")
@@ -325,6 +330,8 @@ export const subversiveTargetFinderRoutes = new Elysia({
 				profile = await client.getRaw<TornProfileResponse>("user/", {
 					apiKey: trimmedKey,
 					queryParams: { selections: "profile" },
+					// Interactive enrolment verification: fail fast.
+					maxAttempts: 1,
 				});
 			} catch (err) {
 				const msg =
@@ -341,6 +348,8 @@ export const subversiveTargetFinderRoutes = new Elysia({
 				battlestats = await client.getRaw<TornBattlestatsResponse>("user/", {
 					apiKey: trimmedKey,
 					queryParams: { selections: "battlestats" },
+					// Enrolment probe (public keys fall through to FFScouter): fail fast.
+					maxAttempts: 1,
 				});
 			} catch {
 				// Key is Public Access only. Fall back to FFScouter below.
@@ -412,9 +421,9 @@ export const subversiveTargetFinderRoutes = new Elysia({
 				bsScore = 100;
 			}
 
-			const pepper = process.env.API_KEY_HASH_PEPPER ?? "";
+			const pepper = requireApiKeyHashPepper();
 			const apiKeyHash = hashApiKey(trimmedKey, pepper);
-			const masterKey = process.env.ENCRYPTION_KEY ?? "";
+			const masterKey = requireEncryptionKey();
 			const apiKeyEncrypted = encryptApiKey(trimmedKey, masterKey);
 
 			const token = generateUserToken(tornId, apiKeyHash);
@@ -1018,7 +1027,7 @@ export const subversiveTargetFinderRoutes = new Elysia({
 			return { success: false, error: "User record not found." };
 		}
 
-		const masterKey = process.env.ENCRYPTION_KEY ?? "";
+		const masterKey = getEncryptionKey();
 		let plainApiKey: string;
 		try {
 			plainApiKey = decryptApiKey(userRow.apiKeyEncrypted, masterKey);
@@ -1034,6 +1043,8 @@ export const subversiveTargetFinderRoutes = new Elysia({
 				{
 					apiKey: plainApiKey,
 					queryParams: { selections: "battlestats" },
+					// Interactive refresh: fail fast; the button retries.
+					maxAttempts: 1,
 				},
 			);
 
@@ -1103,7 +1114,7 @@ export const subversiveTargetFinderRoutes = new Elysia({
 			// outage cannot turn every poll into another outbound request.
 			warStateFallbackAt.set(factionId, Date.now());
 			try {
-				const masterKey = process.env.ENCRYPTION_KEY ?? "";
+				const masterKey = getEncryptionKey();
 				const plainKey = decryptApiKey(session.apiKeyEncrypted, masterKey);
 				if (plainKey && plainKey.length === 16) {
 					const client = new TornApiClient();

@@ -1,12 +1,13 @@
 import {
-	type IpcSubversiveStockAlertsPayload,
-	type IpcUserStockAlertsPayload,
 	type StockAlertEvent,
 	stockAlertPeriod,
+	type SubversiveStockAlertsPayload,
 	type UserStockAlertEvent,
+	type UserStockAlertsPayload,
 } from "@sentinel/schemas";
 import type { Client, EmbedBuilder, TextChannel } from "discord.js";
 
+import { isDmClosedError } from "./dm-errors";
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
 
@@ -263,11 +264,11 @@ function chunk<T>(items: T[], size: number): T[][] {
  * limit) so a market-wide move produces a single post instead of a burst of
  * individual ones. A delivery failure is logged and reported rather than thrown:
  * the caller has no retry, and dropping the batch is preferable to taking down the
- * IPC dispatch loop.
+ * bot-events dispatch loop.
  */
 export async function handleSubversiveStockAlerts(
 	client: Client,
-	payload: IpcSubversiveStockAlertsPayload,
+	payload: SubversiveStockAlertsPayload,
 ): Promise<boolean> {
 	const alerts = payload.alerts ?? [];
 	if (!payload.notificationChannelId || alerts.length === 0) return false;
@@ -303,20 +304,6 @@ export async function handleSubversiveStockAlerts(
 }
 
 /**
- * Replies to a delivery failure caused by the user, not by us.
- *
- * Discord reports a closed DM channel as `50007`. That is the expected outcome for
- * someone who has DMs disabled or has never opened a conversation with the bot, so
- * it is reported as a warning rather than an error — and it must never be retried,
- * because nothing about the next cycle would change it.
- */
-function isDmClosedError(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const code = (error as { code?: unknown }).code;
-	return code === 50007 || code === 50278;
-}
-
-/**
  * Delivers personal stock alerts by DM.
  *
  * One message per user, batched across that user's alerts so several conditions
@@ -328,7 +315,7 @@ function isDmClosedError(error: unknown): boolean {
  */
 export async function handleUserStockAlerts(
 	client: Client,
-	payload: IpcUserStockAlertsPayload,
+	payload: UserStockAlertsPayload,
 ): Promise<number> {
 	const alerts = payload.alerts ?? [];
 	if (alerts.length === 0) return 0;

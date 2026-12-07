@@ -220,7 +220,7 @@ export interface StockAlertMarketContext {
 	ranges: StockAlertRangeContext[];
 }
 
-/** A single alertable event, shared by the worker, IPC transport and the bot. */
+/** A single alertable event, shared by the worker and the bot. */
 export interface StockAlertEvent {
 	type: "change" | "high" | "low" | "flow";
 	/** Stable identity for the alert kind, e.g. `change:30`, `high:7d`. */
@@ -510,7 +510,7 @@ export interface UserStockAlertSubscription {
 	updatedAt?: string;
 }
 
-/** One triggered subscription, carried over IPC to the bot for delivery. */
+/** One triggered subscription, carried over the bot-events queue to the bot for delivery. */
 export interface UserStockAlertEvent {
 	subscriptionId: string;
 	/** Discord snowflake of the user to DM. */

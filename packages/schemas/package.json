@@ -8,5 +8,8 @@
 	},
 	"private": true,
 	"devDependencies": {},
-	"peerDependencies": {}
+	"peerDependencies": {},
+	"dependencies": {
+		"valibot": "latest"
+	}
 }

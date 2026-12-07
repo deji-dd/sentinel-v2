@@ -32,7 +32,7 @@ import { logger } from "./logger";
  * lists opponents our members can revive, this one lists teammates who can be
  * revived by us, so revivers have a single place to look. Like every other
  * ranked-war display the bot is a pure renderer: the scheduler reads the own
- * roster and pushes it over IPC, and nothing here reads Torn.
+ * roster and pushes it over the bot-events queue, and nothing here reads Torn.
  *
  * One persistent paginated embed per faction, tracked under
  * `RW_FRIENDLY_CATEGORY` so it can never collide with the four primary rows or
@@ -152,7 +152,7 @@ export function buildFriendlyPayload(
 	return { embeds: [embed], components };
 }
 
-/** In-memory roster per faction, kept fresh by each IPC push. */
+/** In-memory roster per faction, kept fresh by each queued push. */
 interface CachedFriendlyRoster {
 	factionName: string;
 	members: RwFriendlyLine[];

@@ -1,7 +1,7 @@
 /**
  * Train the capital meta-label model (operator command).
  *
- * The `capital:ml:train` scheduler worker retrains monthly, so this command is
+ * The `stocks:ml:train` scheduler worker retrains monthly, so this command is
  * only for an immediate run or an experiment.
  *
  * USAGE
@@ -9,8 +9,7 @@
  *   bun run capital:ml:train --activate # store it for shadow logging
  *   bun run capital:ml:train --l2=1 --min-auc=0.55
  */
-import { closeDatabase } from "../packages/database";
-import { trainCapitalMlModel } from "../services/scheduler/src/lib/capital-ml-train";
+import { closeDatabase, trainCapitalMlModel } from "@sentinel/database";
 
 function parseFlags(argv: string[]) {
 	const flags = new Map<string, string | true>();

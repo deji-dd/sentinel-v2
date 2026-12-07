@@ -39,39 +39,40 @@ import {
 } from "@sentinel/database";
 import {
 	encryptApiKey,
+	getNextSubversiveUserKey,
+	hasActiveSubversiveKeys,
 	hashApiKey,
 	isValidApiKey,
+	markSubversiveKeyDisabled,
+	recordSubversiveKeySuccess,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
 	TornApiClient,
 } from "@sentinel/torn-api";
 import {
 	describeSubversiveFamilyFactions,
 	getSubversiveFactionName,
 	isSubversiveFamilyFaction,
+	TtlCache,
 } from "@sentinel/utils";
 import { Elysia, t } from "elysia";
 
 import { env } from "../../config/env";
 import {
-	deauthorizeGuildViaIpc,
 	notifyBotAction,
-	syncAuthorizedGuildsViaIpc,
-	syncFactionMapViaIpc,
-	syncFactionMonitoringViaIpc,
-	syncGuildCommandsViaIpc,
-	syncReactionRolesViaIpc,
-} from "../../lib/bot-ipc";
-import { getBotGuilds } from "../../lib/discord-auth";
-import { notifySchedulerForceRun } from "../../lib/scheduler-ipc";
+	notifyGuildDeauthorized,
+	syncAuthorizedGuilds,
+	syncFactionMap,
+	syncFactionMonitoring,
+	syncGuildCommands,
+	syncReactionRoles,
+} from "../../lib/bot-events";
+import { fetchDiscordApi, getBotGuilds } from "../../lib/discord-auth";
+import { notifySchedulerForceRun } from "../../lib/service-client";
 import {
 	guildStockAlertManager,
 	StockAlertConfigError,
 } from "../../lib/stock-alert-config-manager";
-import {
-	getNextSubversiveUserKey,
-	hasActiveSubversiveKeys,
-	markSubversiveKeyDisabled,
-	recordSubversiveKeySuccess,
-} from "../../lib/subversive-key-pool";
 import { authPlugin } from "../../middleware/auth";
 
 interface DiscordGuild {
@@ -116,42 +117,27 @@ interface DiscordRole {
 const MANAGE_GUILD = 0x20;
 const ADMINISTRATOR = 0x8;
 
-async function fetchDiscordApi<T>(
-	endpoint: string,
-	authHeader: string,
-): Promise<T | null> {
-	try {
-		const res = await fetch(`https://discord.com/api/v10${endpoint}`, {
-			headers: { Authorization: authHeader },
-		});
-		if (!res.ok) return null;
-		return (await res.json()) as T;
-	} catch {
-		return null;
-	}
-}
+// `fetchDiscordApi` is imported from lib/discord-auth (the shared,
+// timeout-bounded helper) — a local copy here previously had to be
+// patched in lockstep with it.
 
 // In-memory cache for Discord member lookups (30s TTL)
-const memberCache = new Map<
-	string,
-	{ member: DiscordGuildMember | null; expiresAt: number }
->();
+const memberCache = new TtlCache<string, DiscordGuildMember | null>({
+	ttlMs: 30_000,
+});
 
 function getCachedMember(
 	cacheKey: string,
 ): DiscordGuildMember | null | undefined {
-	const cached = memberCache.get(cacheKey);
-	if (cached && cached.expiresAt > Date.now()) {
-		return cached.member;
-	}
-	return undefined;
+	// A cached null (lookup miss) is a hit; undefined means not cached.
+	return memberCache.get(cacheKey);
 }
 
 function setCachedMember(
 	cacheKey: string,
 	member: DiscordGuildMember | null,
 ): void {
-	memberCache.set(cacheKey, { member, expiresAt: Date.now() + 30_000 });
+	memberCache.set(cacheKey, member);
 }
 
 export async function verifyGuildAdmin(
@@ -634,7 +620,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			}
 
 			await authorizeGuild(guildId);
-			void syncAuthorizedGuildsViaIpc(guildId);
+			void syncAuthorizedGuilds(guildId);
 
 			const clientId = env.DISCORD_CLIENT_ID;
 			const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&scope=bot%20applications.commands&guild_id=${guildId}&disable_guild_select=true`;
@@ -674,7 +660,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			}
 
 			await deauthorizeGuild(guildId);
-			void deauthorizeGuildViaIpc(guildId);
+			void notifyGuildDeauthorized(guildId);
 
 			return {
 				success: true,
@@ -868,11 +854,11 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				.where(eq(guildConfigs.guildId, params.guildId));
 
 			if (hasModuleUpdates) {
-				void syncGuildCommandsViaIpc(params.guildId);
+				void syncGuildCommands(params.guildId);
 			}
 
 			if (body.factionListChannelId !== undefined) {
-				void syncFactionMapViaIpc(params.guildId);
+				void syncFactionMap(params.guildId);
 			}
 
 			return { success: true };
@@ -962,7 +948,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					.set({ ...updates, updatedAt: new Date() })
 					.where(eq(guildConfigs.guildId, params.guildId));
 
-				void syncGuildCommandsViaIpc(params.guildId);
+				void syncGuildCommands(params.guildId);
 			}
 
 			return {
@@ -1103,8 +1089,8 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			return {
 				success: true,
 				message: delivered
-					? "Stock alert check triggered immediately via scheduler IPC."
-					: "Scheduler IPC unreachable; the check will execute on the next 5-minute cycle.",
+					? "Stock alert check triggered immediately via scheduler queue."
+					: "Scheduler queue unreachable; the check will execute on the next 5-minute cycle.",
 			};
 		},
 		{
@@ -1251,7 +1237,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					serverTypes.faction !== params.guildId &&
 					requestedType !== "faction");
 
-			const pepper = process.env.API_KEY_HASH_PEPPER ?? "";
+			const pepper = requireApiKeyHashPepper();
 			const keyHash = hashApiKey(trimmedKey, pepper);
 
 			const [existingKey] = await db
@@ -1285,6 +1271,8 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				}>("user/", {
 					apiKey: trimmedKey,
 					queryParams: { selections: "profile" },
+					// Interactive enrolment verification: fail fast.
+					maxAttempts: 1,
 				});
 				tornUserId = profile?.player_id ?? null;
 				playerName = profile?.name ?? `Player ${tornUserId}`;
@@ -1311,6 +1299,8 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						await client.getRaw("faction/", {
 							apiKey: trimmedKey,
 							queryParams: { selections: "attacks" },
+							// Permission probe on an interactive enrolment: fail fast.
+							maxAttempts: 1,
 						});
 					} catch (attackErr) {
 						const attackMsg =
@@ -1351,7 +1341,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				}
 			}
 
-			const masterKey = process.env.ENCRYPTION_KEY ?? "";
+			const masterKey = requireEncryptionKey();
 			const keyEncrypted = encryptApiKey(trimmedKey, masterKey);
 
 			const donatedTag =
@@ -1655,6 +1645,9 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					tag_image?: string;
 				}>(`faction/${factionIdNum}`, {
 					queryParams: { selections: "basic" },
+					// Interactive read with a stale-DB fallback: fail fast
+					// rather than sleeping through rate-limit retries.
+					maxAttempts: 1,
 				});
 
 				if (!basic?.name) {
@@ -2106,7 +2099,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				user?.username ?? "admin",
 			);
 
-			// If Upcoming Contracts channel is configured, announce contract via bot IPC
+			// If Upcoming Contracts channel is configured, announce contract via the bot-events queue
 			const channelConfig = await getMercChannelConfig(params.guildId);
 			if (channelConfig.upcomingContracts) {
 				const [gConfig] = await db
@@ -3200,7 +3193,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				.from(reactionRoleMappings)
 				.where(eq(reactionRoleMappings.messageId, messageId));
 
-			void syncReactionRolesViaIpc(params.guildId);
+			void syncReactionRoles(params.guildId);
 
 			return {
 				success: true,
@@ -3288,7 +3281,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				.from(reactionRoleMappings)
 				.where(eq(reactionRoleMappings.messageId, params.messageId));
 
-			void syncReactionRolesViaIpc(params.guildId);
+			void syncReactionRoles(params.guildId);
 
 			return {
 				success: true,
@@ -3349,7 +3342,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				.delete(reactionRoleMessages)
 				.where(eq(reactionRoleMessages.id, params.messageId));
 
-			void syncReactionRolesViaIpc(params.guildId);
+			void syncReactionRoles(params.guildId);
 
 			return { success: true };
 		},
@@ -3424,6 +3417,8 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					tag?: string;
 				}>(`faction/${body.factionId}`, {
 					queryParams: { selections: "basic" },
+					// Interactive validation fetch: fail fast.
+					maxAttempts: 1,
 				});
 
 				if (basic?.name) {
@@ -3455,7 +3450,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				.returning();
 
 			if (created?.revivesEnabled && created.revivesChannelId) {
-				void syncFactionMonitoringViaIpc(params.guildId, created.id);
+				void syncFactionMonitoring(params.guildId, created.id);
 			}
 
 			return { success: true, monitored: created };
@@ -3520,7 +3515,7 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 				.returning();
 
 			if (updated?.revivesEnabled && updated.revivesChannelId) {
-				void syncFactionMonitoringViaIpc(params.guildId, params.monitorId);
+				void syncFactionMonitoring(params.guildId, params.monitorId);
 			}
 
 			return { success: true, monitored: updated };

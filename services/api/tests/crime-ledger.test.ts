@@ -1,11 +1,30 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 
 import { crimeActionMappings, db, eq } from "@sentinel/database";
 
 import { app } from "../src/app";
-import * as schedulerIpc from "../src/lib/scheduler-ipc";
+import * as schedulerIpc from "../src/lib/service-client";
 
 describe("Elysia API Server - Crime Ledger Routes", () => {
+	// These requests carry no API key, so they rely on the crime-ledger
+	// route's test-auth bypass (`authenticateCrimeLedgerRequest` allows
+	// keyless requests only when NODE_ENV === "test"). Set that explicitly
+	// here rather than implicitly depending on the test runner/ambient
+	// environment providing it — another suite leaking a different
+	// NODE_ENV into this shared bun-test process must not flip these
+	// requests to 401.
+	let origNodeEnv: string | undefined;
+	beforeAll(() => {
+		origNodeEnv = process.env.NODE_ENV;
+		process.env.NODE_ENV = "test";
+	});
+	afterAll(() => {
+		if (origNodeEnv === undefined) {
+			delete process.env.NODE_ENV;
+		} else {
+			process.env.NODE_ENV = origNodeEnv;
+		}
+	});
 	it("GET /v2/system/crime-ledger/state returns state object", async () => {
 		const response = await app.handle(
 			new Request("http://localhost/v2/system/crime-ledger/state"),

@@ -162,30 +162,6 @@ export const tornGyms = pgTable("torn_gyms", {
 		.notNull(),
 });
 
-export const travelDestinations = pgTable("travel_destinations", {
-	id: text("id").primaryKey(),
-	name: text("name"),
-	stocks: jsonb("stocks").notNull(),
-	createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-	updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-});
-
-export const travelAreaMappings = pgTable("travel_area_mappings", {
-	id: integer("id").primaryKey(),
-	countryCode: text("country_code").notNull(),
-	name: text("name").notNull(),
-	createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-	updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-});
-
 export const tornUsers = pgTable("torn_users", {
 	tornId: integer("torn_id").primaryKey(),
 	name: text("name").notNull(),

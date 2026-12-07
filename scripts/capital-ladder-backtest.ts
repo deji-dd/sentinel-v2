@@ -1,7 +1,7 @@
 /**
  * Backtests the *live* exit ladder against the stored daily candles.
  *
- * The research note in `docs/capital-ml-research.md` evaluated a weekly
+ * The research note in `docs/stocks-ml-research.md` evaluated a weekly
  * bottom-5 rebalance with no stops. The engine does something different: it
  * enters on the reversal score and manages each name with a frozen stop, a
  * +1R trim, a +2R target, a since-entry trail, a z-score exit and a time stop.
@@ -16,8 +16,7 @@
  * daily features; intraday stops are approximated with the day's low/high.
  */
 
-import postgres from "postgres";
-
+import { createSqlClient } from "../packages/database";
 import {
 	CAPITAL_CONFIDENCE,
 	CAPITAL_ENTRY_STOP,
@@ -258,15 +257,7 @@ function pct(value: number): string {
 }
 
 async function loadDailyCandles(): Promise<Map<number, CapitalCandle[]>> {
-	const sql = postgres({
-		host: process.env.POSTGRES_HOST || "/tmp",
-		port: Number(process.env.POSTGRES_PORT || 5432),
-		database: process.env.POSTGRES_DB || "sentinel_db",
-		username: process.env.POSTGRES_USER || "sentinel_user",
-		password:
-			process.env.POSTGRES_PASSWORD ||
-			"e63af385d45ae76c4a8b90b995c2cf1d8c0cf6ca444d3985",
-	});
+	const sql = createSqlClient();
 	const rows = await sql<CandleRow[]>`
 		SELECT stock_id, bucket_start, open, high, low, close, shares
 		FROM capital_market_candles

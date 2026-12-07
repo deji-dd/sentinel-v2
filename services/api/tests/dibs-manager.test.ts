@@ -8,7 +8,7 @@ import {
 	spyOn,
 } from "bun:test";
 
-import * as botIpc from "../src/lib/bot-ipc";
+import * as botIpc from "../src/lib/bot-events";
 import { subversiveDibsManager } from "../src/lib/dibs-manager";
 import { dibsMessageStore } from "../src/lib/dibs-message-store";
 import { dibsRecordStore } from "../src/lib/dibs-record-store";

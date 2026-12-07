@@ -531,16 +531,16 @@ export async function generateDirectorBriefing(
 		.filter((part) => part.length > 0)
 		.join("\n\n");
 
-	// ---- Console ------------------------------------------------------------
+	// ---- Log ------------------------------------------------------------------
 	logger.info("================ EXECUTIVE BRIEFING ================");
-	console.log(advisorText);
-	console.log("\n================ COMPANY DETAILS ================");
-	console.log(detailsBlock);
-	console.log(
+	logger.info(advisorText);
+	logger.info("\n================ COMPANY DETAILS ================");
+	logger.info(detailsBlock);
+	logger.info(
 		"\n================ WEEK-TO-DATE LOGS (MON–SUN) ================",
 	);
-	console.log(wtdTable);
-	console.log(wtdSummaryText);
+	logger.info(wtdTable);
+	logger.info(wtdSummaryText);
 	logger.info("====================================================");
 
 	// ---- Deliver ------------------------------------------------------------
@@ -645,7 +645,7 @@ export async function generateEmployeePositioning(
 	const discordMessages = splitDiscordMessages([header, text].join("\n\n"));
 
 	logger.info("================ EMPLOYEE POSITIONING ================");
-	console.log(text);
+	logger.info(text);
 	logger.info("=====================================================");
 
 	const discordToken = process.env.DISCORD_TOKEN;

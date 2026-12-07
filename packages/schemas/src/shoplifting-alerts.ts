@@ -242,7 +242,7 @@ export interface UserShopliftingAlertSubscription {
 /** Which way a monitored security condition just crossed. */
 export type UserShopliftingAlertTransition = "down" | "up";
 
-/** One triggered subscription, carried over IPC to the bot for delivery. */
+/** One triggered subscription, carried over the bot-events queue to the bot for delivery. */
 export interface UserShopliftingAlertEvent {
 	subscriptionId: string;
 	discordUserId: string;

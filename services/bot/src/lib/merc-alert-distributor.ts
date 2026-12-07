@@ -17,6 +17,7 @@ import {
 	normalizeMercContractMode,
 	normalizeMercStrickenMode,
 } from "@sentinel/database";
+import type { MercTargetAlertData } from "@sentinel/schemas";
 import {
 	ActionRowBuilder,
 	AttachmentBuilder,
@@ -606,40 +607,13 @@ function buildMercTargetActionRow(
 	return row;
 }
 
-export interface MercTargetAlertData {
-	targetId: number;
-	targetName: string;
-	targetLevel: number;
-	estimatedBs: number;
-	hospitalUntil: number | null;
-	status: "open" | "claimed";
-	claimedBy?: {
-		discordId: string;
-		discordTag: string;
-		tornId?: number;
-		tornName?: string;
-	};
-	claimedAt?: number;
-	/**
-	 * How the contract treats stricken finishing hits. Drives the eligibility
-	 * and preference notices on the alert, since the alert is what a mercenary
-	 * acts on — the contract announcement was posted once and is easy to miss.
-	 */
-	strickenMode?: MercStrickenMode;
-	/**
-	 * Contract mode. Drives the "do not finish" warning on the alert, since the
-	 * alert is what a mercenary acts on — the contract announcement was posted
-	 * once and is easy to have missed.
-	 */
-	mode?: MercContractMode;
-	/** Rule identity and payouts carried from the scheduler so the alert shows
-	 * exactly the terms the mercenary is accepting. */
-	ruleId?: string | null;
-	ruleName?: string | null;
-	hitPrice?: number;
-	strickenHitPrice?: number | null;
-	rwCooldownUntil?: number | null;
-}
+/**
+ * The target-alert snapshot shape lives in `@sentinel/schemas` (with the
+ * valibot guard that validates it at the bot-event boundary); the
+ * re-export keeps existing imports in this service unchanged. Its
+ * `strickenMode`/`mode` fields drive the notices built below.
+ */
+export type { MercTargetAlertData };
 
 /**
  * The alert's mode warning, appended to the description.

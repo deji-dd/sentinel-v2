@@ -10,8 +10,8 @@ import {
 
 import { createBaseEmbed, createErrorEmbed, EMBED_COLORS } from "../lib/embeds";
 import { sendGuildAuditLog } from "../lib/guild-logger";
-import { sendVerificationRequest } from "../lib/ipc";
 import { logger } from "../lib/logger";
+import { sendVerificationRequest } from "../lib/worker-requests";
 
 export const verifyCommand = {
 	module: "verification" as const,
@@ -83,7 +83,7 @@ export const verifyCommand = {
 		try {
 			const targetMember = await interaction.guild.members.fetch(targetUserId);
 
-			// 3. Send IPC job request to worker engine
+			// 3. Send verification job request to the worker via worker-rpc
 			const jobData: VerificationRequest = {
 				guildId,
 				channelId: interaction.channelId,

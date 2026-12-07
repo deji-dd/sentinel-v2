@@ -32,8 +32,11 @@ import {
 } from "@sentinel/schemas";
 import {
 	encryptApiKey,
+	hasActiveSubversiveKeys,
 	hashApiKey,
 	isValidApiKey,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
 	TornApiClient,
 } from "@sentinel/torn-api";
 import {
@@ -52,7 +55,7 @@ import {
 } from "../../lib/chain-config-manager";
 import { subversiveDibsManager } from "../../lib/dibs-manager";
 import { dibsMessageStore } from "../../lib/dibs-message-store";
-import { fetchDiscordApi } from "../../lib/discord-auth";
+import { fetchDiscordApi, getBotGuilds } from "../../lib/discord-auth";
 import { resolveDiscordTornUser } from "../../lib/resolve-discord-torn-user";
 import {
 	RwChannelConflictError,
@@ -61,7 +64,7 @@ import {
 import {
 	notifySchedulerForceRun,
 	notifySchedulerResetRecruitment,
-} from "../../lib/scheduler-ipc";
+} from "../../lib/service-client";
 import {
 	categoryTitle,
 	FACTION_CALENDAR_CATEGORIES,
@@ -73,7 +76,6 @@ import {
 	TORN_CALENDAR_ACCENT,
 	UPCOMING_WINDOW_DAYS,
 } from "../../lib/subversive-calendar";
-import { hasActiveSubversiveKeys } from "../../lib/subversive-key-pool";
 import { authPlugin } from "../../middleware/auth";
 import { verifyGuildAdmin } from "./guilds";
 import {
@@ -182,56 +184,11 @@ function resolveDibsFactionForTarget(targetId: number): number | undefined {
 	return subversiveDibsManager.getDibsByTargetId(targetId)?.factionId;
 }
 
-// In-memory cache for Discord member lookups (30s TTL)
-const memberCache = new Map<
-	string,
-	{ member: DiscordGuildMember | null; expiresAt: number }
->();
-
-// In-memory cache for Discord bot guilds (60s TTL)
-let cachedBotGuilds: { guilds: DiscordGuild[]; expiresAt: number } | null =
-	null;
-let inFlightBotGuildsPromise: Promise<DiscordGuild[] | null> | null = null;
-
-async function getBotGuilds(
-	botToken: string,
-	forceFresh = false,
-): Promise<DiscordGuild[]> {
-	if (
-		!forceFresh &&
-		cachedBotGuilds &&
-		cachedBotGuilds.expiresAt > Date.now()
-	) {
-		return cachedBotGuilds.guilds;
-	}
-
-	if (inFlightBotGuildsPromise) {
-		const res = await inFlightBotGuildsPromise;
-		if (res && res.length > 0) return res;
-	}
-
-	inFlightBotGuildsPromise = fetchDiscordApi<DiscordGuild[]>(
-		"/users/@me/guilds",
-		`Bot ${botToken}`,
-	);
-
-	try {
-		const guilds = await inFlightBotGuildsPromise;
-		if (guilds && Array.isArray(guilds) && guilds.length > 0) {
-			cachedBotGuilds = {
-				guilds,
-				expiresAt: Date.now() + 60 * 1000,
-			};
-			return guilds;
-		}
-		if (cachedBotGuilds) {
-			return cachedBotGuilds.guilds;
-		}
-		return guilds ?? [];
-	} finally {
-		inFlightBotGuildsPromise = null;
-	}
-}
+// The bot-guilds list (60s TTL, stale-on-error) is the shared
+// `getBotGuilds` from lib/discord-auth; this route used to keep its own
+// identical copy. There is deliberately no local member cache here:
+// `verifySubversiveAdmin` delegates to guilds.ts's `verifyGuildAdmin`,
+// which owns the (shared) member-lookup cache.
 
 function getBotInviteUrl(guildId?: string): string {
 	const clientId = env.DISCORD_CLIENT_ID;
@@ -951,8 +908,6 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 				configuredByUsername: user.username,
 			});
 
-			memberCache.clear();
-
 			return {
 				success: true,
 				guildId,
@@ -999,10 +954,6 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 					hasAdminAccess: user.role === "owner",
 					reason: "not_configured",
 				};
-			}
-
-			if (user.discordId) {
-				memberCache.delete(`${configData.guildId}:${user.discordId}`);
 			}
 
 			const hasAdminAccess = await verifySubversiveAdmin(user);
@@ -1429,15 +1380,13 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 				};
 			}
 
-			const delivered = await notifySchedulerForceRun(
-				"subversive:recruitment_worker",
-			);
+			const delivered = await notifySchedulerForceRun("subversive:recruitment");
 
 			return {
 				success: true,
 				message: delivered
-					? "Recruitment scan triggered immediately via scheduler IPC."
-					: "Scheduler IPC unreachable; scan will execute on next 5-minute cycle.",
+					? "Recruitment scan triggered immediately via scheduler queue."
+					: "Scheduler queue unreachable; scan will execute on next 5-minute cycle.",
 			};
 		},
 		{
@@ -1621,8 +1570,6 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 						},
 					});
 			}
-
-			memberCache.clear();
 
 			return {
 				success: true,
@@ -2509,7 +2456,7 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 				};
 			}
 
-			const pepper = process.env.API_KEY_HASH_PEPPER ?? "";
+			const pepper = requireApiKeyHashPepper();
 			const keyHash = hashApiKey(trimmedKey, pepper);
 
 			const [existingKey] = await db
@@ -2539,6 +2486,8 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 				}>("user/", {
 					apiKey: trimmedKey,
 					queryParams: { selections: "profile" },
+					// Interactive enrolment verification: fail fast.
+					maxAttempts: 1,
 				});
 				tornUserId = profile?.player_id ?? null;
 				playerName = profile?.name ?? `Player ${tornUserId}`;
@@ -2557,7 +2506,7 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 				};
 			}
 
-			const masterKey = process.env.ENCRYPTION_KEY ?? "";
+			const masterKey = requireEncryptionKey();
 			const keyEncrypted = encryptApiKey(trimmedKey, masterKey);
 
 			const [inserted] = await db

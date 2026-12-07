@@ -55,7 +55,7 @@ is never swept away because it carries no claim/release buttons.
   hospital queue the moment its timer reaches zero, while its dibs is still
   live for the post-hospital lock window.
 
-## Discord IPC
+## Discord bot events
 
 `sync_dibs_requests_board` carries `{ channelId, factionId, requests, dibs }`
 from the API to the bot. Claim/release interactions keep their existing

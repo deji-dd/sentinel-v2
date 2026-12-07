@@ -5,6 +5,7 @@ import {
 	eq,
 	getAllianceGuildId,
 	guildConfigs,
+	inArray,
 	isNull,
 	or,
 } from "@sentinel/database";
@@ -13,6 +14,8 @@ import {
 	encryptApiKey,
 	hashApiKey,
 	PublicKeyRequiredError,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
 	verifyPublicApiKey,
 } from "@sentinel/torn-api";
 import {
@@ -251,7 +254,7 @@ export async function handleAllianceKeyDonationModalSubmit(
 			return;
 		}
 
-		const keyHash = hashApiKey(rawKey, process.env.API_KEY_HASH_PEPPER ?? "");
+		const keyHash = hashApiKey(rawKey, requireApiKeyHashPepper());
 
 		const [sameKey] = await db
 			.select({ donatedByDiscordId: allianceApiKeys.donatedByDiscordId })
@@ -296,7 +299,7 @@ export async function handleAllianceKeyDonationModalSubmit(
 			return;
 		}
 
-		const encrypted = encryptApiKey(rawKey, process.env.ENCRYPTION_KEY ?? "");
+		const encrypted = encryptApiKey(rawKey, requireEncryptionKey());
 		const existingForDonor = await db
 			.select({ id: allianceApiKeys.id })
 			.from(allianceApiKeys)
@@ -331,8 +334,13 @@ export async function handleAllianceKeyDonationModalSubmit(
 					updatedAt: new Date(),
 				})
 				.where(eq(allianceApiKeys.id, primary.id));
-			for (const row of redundant) {
-				await db.delete(allianceApiKeys).where(eq(allianceApiKeys.id, row.id));
+			if (redundant.length > 0) {
+				await db.delete(allianceApiKeys).where(
+					inArray(
+						allianceApiKeys.id,
+						redundant.map((row) => row.id),
+					),
+				);
 			}
 		} else {
 			await db.insert(allianceApiKeys).values({

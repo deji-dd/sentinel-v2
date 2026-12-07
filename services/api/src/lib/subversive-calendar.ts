@@ -7,7 +7,7 @@ import {
 	subversiveCalendarEvents,
 	tornCalendarActivities,
 } from "@sentinel/database";
-import { Logger } from "@sentinel/utils";
+import { Logger, TtlMemo } from "@sentinel/utils";
 
 const logger = new Logger("SubversiveCalendar");
 
@@ -437,9 +437,14 @@ export interface TornCalendarResult {
 	source: TornCalendarSource;
 }
 
-/** Cached snapshot of every official Torn activity, unfiltered by year. */
-let cachedTornCalendar: TornCalendarResult | null = null;
-let cachedTornCalendarAt = 0;
+/**
+ * Cached snapshot of every official Torn activity, unfiltered by year.
+ * The TTL is chosen per snapshot at store time (see `tornCacheTtlMs`):
+ * the constructor value is only the populated-snapshot default.
+ */
+const tornCalendarCache = new TtlMemo<TornCalendarResult>({
+	ttlMs: 24 * 60 * 60 * 1000,
+});
 
 /** The scheduler rewrites the table once a day, so a populated snapshot ages slowly. */
 const TORN_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours TTL
@@ -467,8 +472,7 @@ export function tornCacheTtlMs(result: TornCalendarResult): number {
 
 /** Drops the in-process snapshot. Exported for tests. */
 export function resetTornCalendarCache(): void {
-	cachedTornCalendar = null;
-	cachedTornCalendarAt = 0;
+	tornCalendarCache.clear();
 }
 
 /**
@@ -488,13 +492,7 @@ export async function getTornCalendarEvents(options?: {
 	year?: number;
 	forceFresh?: boolean;
 }): Promise<TornCalendarResult> {
-	const now = Date.now();
-	const cached =
-		!options?.forceFresh &&
-		cachedTornCalendar &&
-		now - cachedTornCalendarAt < tornCacheTtlMs(cachedTornCalendar)
-			? cachedTornCalendar
-			: null;
+	const cached = options?.forceFresh ? undefined : tornCalendarCache.get();
 
 	if (cached) {
 		return {
@@ -521,15 +519,15 @@ export async function getTornCalendarEvents(options?: {
 			),
 		);
 
-		cachedTornCalendar = {
+		const result: TornCalendarResult = {
 			events,
 			source: events.length > 0 ? "database" : "unavailable",
 		};
-		cachedTornCalendarAt = now;
+		tornCalendarCache.set(result, tornCacheTtlMs(result));
 
 		return {
 			events: filterEventsByYear(events, options?.year),
-			source: cachedTornCalendar.source,
+			source: result.source,
 		};
 	} catch (err) {
 		logger.warn(
@@ -539,8 +537,11 @@ export async function getTornCalendarEvents(options?: {
 		// Cache the failure too, otherwise a broken/missing table turns every
 		// calendar request into another failing query. `tornCacheTtlMs` keeps this
 		// to a short retry rather than a day-long outage.
-		cachedTornCalendar = { events: [], source: "unavailable" };
-		cachedTornCalendarAt = now;
+		const unavailable: TornCalendarResult = {
+			events: [],
+			source: "unavailable",
+		};
+		tornCalendarCache.set(unavailable, tornCacheTtlMs(unavailable));
 
 		return { events: [], source: "unavailable" };
 	}

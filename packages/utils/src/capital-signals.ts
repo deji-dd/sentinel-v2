@@ -495,7 +495,7 @@ function scoreMomentumStock(
 }
 
 /**
- * Reversal alpha. The 5.5-year study (docs/capital-ml-research.md) found a
+ * Reversal alpha. The 5.5-year study (docs/stocks-ml-research.md) found a
  * monotonic cross-sectional reversion: the biggest 20-day losers outperform and
  * momentum is anti-predictive. This score ranks names by how far they are
  * stretched below their own mean, weighted by shares-outstanding inflow, and

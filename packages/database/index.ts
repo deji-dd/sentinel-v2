@@ -33,10 +33,20 @@ export function createSqlClient(): postgres.Sql {
 	const host = process.env.POSTGRES_HOST || defaultHost;
 	const database = process.env.POSTGRES_DB || "sentinel_db";
 	const username = process.env.POSTGRES_USER || "sentinel_user";
-	const password =
-		process.env.POSTGRES_PASSWORD ||
-		"e63af385d45ae76c4a8b90b995c2cf1d8c0cf6ca444d3985";
 	const port = Number(process.env.POSTGRES_PORT || 5432);
+	// No password fallback: a hardcoded default that silently authenticates
+	// against a differently-configured database (or, worse, the production
+	// one from a stray local run) is exactly the failure this used to hide.
+	// DATABASE_URL (which may embed credentials or use socket trust auth)
+	// remains the alternative to POSTGRES_PASSWORD.
+	const password = process.env.POSTGRES_PASSWORD;
+	if (!customUrl && !password) {
+		throw new Error(
+			"POSTGRES_PASSWORD is required when DATABASE_URL is not set. " +
+				"Set it in the environment (.env / compose env_file) — refusing to " +
+				"default to a hardcoded database password.",
+		);
+	}
 
 	if (customUrl) {
 		const socketMatch = customUrl.match(/@(%2[fF][^/]+)/);
@@ -100,6 +110,9 @@ export * from "./src/lib/alerts";
 export * from "./src/lib/bounty-state";
 export * from "./src/lib/capital";
 export * from "./src/lib/capital-ml";
+export * from "./src/lib/capital-ml-train";
+export * from "./src/lib/elims-config";
+export * from "./src/lib/elims-power";
 export * from "./src/lib/elims-stock";
 export * from "./src/lib/ffscouter-cache";
 export * from "./src/lib/guilds";
@@ -107,5 +120,7 @@ export * from "./src/lib/merc-hit-policy";
 export * from "./src/lib/merc-rules";
 export * from "./src/lib/personal-live-state";
 export * from "./src/lib/personal-reference";
+export * from "./src/lib/retention-sweeps";
+export * from "./src/lib/stock-history";
 export * from "./src/lib/worker-state";
 export * from "./src/schema";

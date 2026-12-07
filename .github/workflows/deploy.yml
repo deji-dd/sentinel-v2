@@ -55,7 +55,7 @@ jobs:
         with:
           # Kept in lockstep with the pinned Bun image in the Dockerfile so
           # CI and the runtime image cannot drift apart.
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Install Dependencies
         run: bun install --frozen-lockfile

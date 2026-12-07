@@ -20,6 +20,7 @@ import {
 	subversiveGuildConfigs,
 } from "../schema/subversive";
 import { systemStates } from "../schema/system";
+import { parseElimsGuildConfigData } from "./elims-config";
 import {
 	type MercContractMode,
 	mercStrickenFlagsFromMode,
@@ -93,6 +94,9 @@ export const DEFAULT_SERVER_TYPES: ServerTypeMapping = {
 
 let authorizedGuildsCache = new Set<string>();
 let elimsGuildIdCache: string | null = null;
+/** When `elimsGuildIdCache` was populated; the async check revalidates past the TTL. */
+let elimsGuildIdCacheAt = 0;
+const ELIMS_GUILD_ID_CACHE_TTL_MS = 60_000;
 let mercGuildIdCache: string | null = null;
 let cacheInitialized = false;
 
@@ -134,10 +138,26 @@ export async function getElimsGuildId(): Promise<string | null> {
 			.from(systemStates)
 			.where(eq(systemStates.id, "elims:guild_config"));
 
-		const data = row?.data as { guildId?: string } | undefined;
-		elimsGuildIdCache = data?.guildId ?? null;
+		// A pre-setup row (`init=false`, e.g. provisioned by
+		// `ensureTargetGuildConfigs`) may already carry a guildId in its
+		// data payload, but the tournament is not configured until setup
+		// flips `init` — the deleted per-route helper gated on this, and
+		// giveaways routes lost that check when they moved to this getter.
+		if (!row?.init) {
+			elimsGuildIdCache = null;
+			return null;
+		}
+
+		const data = parseElimsGuildConfigData(row.data);
+		elimsGuildIdCache = data?.guildId || null;
+		elimsGuildIdCacheAt = Date.now();
 		return elimsGuildIdCache;
 	} catch {
+		// Drop the cached id on error, like the `init=false` path
+		// above: returning null while leaving the old cache in place
+		// let `isTargetGuild()` keep trusting the previous guild
+		// through a DB outage.
+		elimsGuildIdCache = null;
 		return null;
 	}
 }
@@ -160,21 +180,23 @@ export function isAllianceGuild(guildId: string | null | undefined): boolean {
 }
 
 /**
- * Synchronous check whether a guild is the active Elims tournament server.
- */
-export function isElimsGuild(guildId: string | null | undefined): boolean {
-	if (!guildId) return false;
-	return elimsGuildIdCache === guildId;
-}
-
-/**
  * Asynchronous check whether a guild is the active Elims tournament server.
+ * (The former synchronous `isElimsGuild` cache-only check had no callers
+ * and silently answered "not elims" on a cold cache — removed.)
  */
 export async function isElimsGuildAsync(
 	guildId: string | null | undefined,
 ): Promise<boolean> {
 	if (!guildId) return false;
-	if (elimsGuildIdCache === guildId) return true;
+	// Fresh cache hits short-circuit; a stale match revalidates so
+	// repointing the elims guild in config takes effect within the TTL
+	// instead of never (the cache previously had no expiry at all).
+	if (
+		elimsGuildIdCache === guildId &&
+		Date.now() - elimsGuildIdCacheAt < ELIMS_GUILD_ID_CACHE_TTL_MS
+	) {
+		return true;
+	}
 	const current = await getElimsGuildId();
 	return current === guildId;
 }
@@ -280,15 +302,9 @@ export async function getSubversiveGuildId(): Promise<string | null> {
 }
 
 /**
- * Synchronous check whether a guild is the active Subversive Alliance server.
- */
-export function isSubversiveGuild(guildId: string | null | undefined): boolean {
-	if (!guildId) return false;
-	return subversiveGuildIdCache === guildId;
-}
-
-/**
  * Asynchronous check whether a guild is the active Subversive Alliance server.
+ * (The former synchronous cache-only variant had no callers — removed,
+ * same rationale as `isElimsGuild`.)
  */
 export async function isSubversiveGuildAsync(
 	guildId: string | null | undefined,
@@ -324,15 +340,9 @@ export async function getMercGuildId(): Promise<string | null> {
 }
 
 /**
- * Synchronous check whether a guild is the active Mercenary Guild server.
- */
-export function isMercGuild(guildId: string | null | undefined): boolean {
-	if (!guildId) return false;
-	return mercGuildIdCache === guildId || DEFAULT_SERVER_TYPES.merc === guildId;
-}
-
-/**
  * Asynchronous check whether a guild is the active Mercenary Guild server.
+ * (The former synchronous cache-only variant had no callers — removed,
+ * same rationale as `isElimsGuild`.)
  */
 export async function isMercGuildAsync(
 	guildId: string | null | undefined,
@@ -596,7 +606,15 @@ export async function getTargetGuildIds(): Promise<string[]> {
 export function isTargetGuild(guildId: string | null | undefined): boolean {
 	if (!guildId) return false;
 	if (authorizedGuildsCache.has(guildId)) return true;
-	if (elimsGuildIdCache === guildId) return true;
+	// The elims leg honours the same TTL as isElimsGuildAsync: a stale
+	// cache entry (guild repointed/deconfigured) must not be trusted
+	// forever by synchronous callers.
+	if (
+		elimsGuildIdCache === guildId &&
+		Date.now() - elimsGuildIdCacheAt < ELIMS_GUILD_ID_CACHE_TTL_MS
+	) {
+		return true;
+	}
 	if (!cacheInitialized) {
 		const legacyIds = getLegacyEnvGuildIds();
 		if (legacyIds.length > 0) return legacyIds.includes(guildId);
@@ -611,12 +629,22 @@ export async function isTargetGuildAsync(
 	guildId: string | null | undefined,
 ): Promise<boolean> {
 	if (!guildId) return false;
-	if (elimsGuildIdCache === guildId) return true;
+	if (
+		elimsGuildIdCache === guildId &&
+		Date.now() - elimsGuildIdCacheAt < ELIMS_GUILD_ID_CACHE_TTL_MS
+	) {
+		return true;
+	}
 	if (authorizedGuildsCache.has(guildId)) return true;
 
 	// On cache miss, re-fetch from DB to guarantee fresh state across separate API and Bot processes
 	const freshIds = await getTargetGuildIds();
-	return freshIds.includes(guildId);
+	if (freshIds.includes(guildId)) return true;
+	// The elims leg is not part of the authorized-guilds set: always
+	// revalidate against the source row on a miss — a guild newly
+	// configured/repointed as elims (cache holding null or the previous
+	// guild) must be discovered here, not only a stale cache match.
+	return (await getElimsGuildId()) === guildId;
 }
 
 /**
@@ -717,24 +745,26 @@ export async function reconcileTargetGuildsAndModules(): Promise<GuildCleanupRes
 	const authoritativeIds = await getAuthoritativeConfiguredGuildIds();
 
 	// 1. Ensure all authoritative IDs exist in guild_configs and are marked authorized: true
-	for (const guildId of authoritativeIds) {
+	if (authoritativeIds.size > 0) {
 		await db
 			.insert(guildConfigs)
-			.values({
-				guildId,
-				authorized: true,
-				moduleVerification: true,
-				adminRoleIds: [],
-				verifiedRoleIds: [],
-				protectedRoleIds: [],
-				factionListMessageIds: [],
-				ttTerritoryIds: [],
-				ttFactionIds: [],
-				nicknameTemplate: "[{tag}] {name} [{id}]",
-				verifyOnJoin: false,
-				verifyCron: false,
-				verifyCronInterval: 24,
-			})
+			.values(
+				Array.from(authoritativeIds).map((guildId) => ({
+					guildId,
+					authorized: true,
+					moduleVerification: true,
+					adminRoleIds: [],
+					verifiedRoleIds: [],
+					protectedRoleIds: [],
+					factionListMessageIds: [],
+					ttTerritoryIds: [],
+					ttFactionIds: [],
+					nicknameTemplate: "[{tag}] {name} [{id}]",
+					verifyOnJoin: false,
+					verifyCron: false,
+					verifyCronInterval: 24,
+				})),
+			)
 			.onConflictDoUpdate({
 				target: guildConfigs.guildId,
 				set: { authorized: true, updatedAt: new Date() },
@@ -743,46 +773,42 @@ export async function reconcileTargetGuildsAndModules(): Promise<GuildCleanupRes
 
 	// 2. Scan all existing guildConfigs and deactivate any orphaned guilds
 	const allConfigs = await db.query.guildConfigs.findMany();
-	const deauthorized: string[] = [];
-	let deactivatedCount = 0;
-
-	for (const config of allConfigs) {
-		if (!authoritativeIds.has(config.guildId)) {
-			const hadActiveModules =
+	const deauthorized = allConfigs
+		.filter((config) => !authoritativeIds.has(config.guildId))
+		.filter(
+			(config) =>
 				config.authorized ||
 				config.verifyCron ||
 				config.moduleVerification ||
 				config.moduleMonitoring ||
 				config.moduleTerritory ||
 				config.moduleReactionRoles ||
-				config.moduleGiveaways;
+				config.moduleGiveaways,
+		)
+		.map((config) => config.guildId);
+	const deactivatedCount = deauthorized.length;
 
-			if (hadActiveModules) {
-				await db
-					.update(guildConfigs)
-					.set({
-						authorized: false,
-						verifyCron: false,
-						moduleVerification: false,
-						moduleMonitoring: false,
-						moduleTerritory: false,
-						moduleReactionRoles: false,
-						moduleGiveaways: false,
-						updatedAt: new Date(),
-					})
-					.where(eq(guildConfigs.guildId, config.guildId));
+	if (deauthorized.length > 0) {
+		await db
+			.update(guildConfigs)
+			.set({
+				authorized: false,
+				verifyCron: false,
+				moduleVerification: false,
+				moduleMonitoring: false,
+				moduleTerritory: false,
+				moduleReactionRoles: false,
+				moduleGiveaways: false,
+				updatedAt: new Date(),
+			})
+			.where(inArray(guildConfigs.guildId, deauthorized));
 
-				await db
-					.update(guildMonitoredFactions)
-					.set({
-						revivesEnabled: false,
-					})
-					.where(eq(guildMonitoredFactions.guildId, config.guildId));
-
-				deauthorized.push(config.guildId);
-				deactivatedCount++;
-			}
-		}
+		await db
+			.update(guildMonitoredFactions)
+			.set({
+				revivesEnabled: false,
+			})
+			.where(inArray(guildMonitoredFactions.guildId, deauthorized));
 	}
 
 	// 3. Update the in-memory cache

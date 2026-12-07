@@ -58,7 +58,7 @@ async function formatFactionLink(
 }
 
 /**
- * Handles incoming territory IPC events from worker and dispatches alert embeds
+ * Handles incoming territory queue events from worker and dispatches alert embeds
  * to all Discord guilds configured with the territory module and matching filters.
  */
 export async function handleTerritoryAlert(

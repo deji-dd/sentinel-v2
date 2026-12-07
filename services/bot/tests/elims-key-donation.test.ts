@@ -1,6 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 
 import { db, elimsApiKeys, eq } from "@sentinel/database";
+import * as queueModule from "@sentinel/queue";
 import {
 	type ButtonInteraction,
 	ButtonStyle,
@@ -63,97 +64,82 @@ describe("Elims Key Donation Module", () => {
 		expect(textInput?.required).toBe(true);
 	});
 
-	it("sendElimsKeyVerificationRequest dispatches IPC request and resolves on valid response", async () => {
+	it("sendElimsKeyVerificationRequest dispatches worker RPC request and resolves on valid response", async () => {
 		const { sendElimsKeyVerificationRequest } =
-			await import("../src/lib/ipc/server");
-		const { workerIpcClient } = await import("../src/lib/ipc/listener");
+			await import("../src/lib/worker-requests");
 
-		let sentMessage: unknown = null;
-		const originalSend = workerIpcClient.send.bind(workerIpcClient);
-		workerIpcClient.send = ((msg: unknown) => {
-			sentMessage = msg;
-		}) as unknown as typeof workerIpcClient.send;
+		const captured: { action: string; payload: { apiKey: string } }[] = [];
+		const rpcSpy = spyOn(queueModule, "requestFromWorker").mockImplementation(
+			async (action, payload) => {
+				captured.push({
+					action,
+					payload: payload as { apiKey: string },
+				});
+				return { tornId: 999111, tornName: "IpcVerifiedPlayer" } as never;
+			},
+		);
 
 		try {
-			const promise = sendElimsKeyVerificationRequest("1234567890123456", 2000);
+			const result = await sendElimsKeyVerificationRequest(
+				"1234567890123456",
+				2000,
+			);
 
-			expect(sentMessage).not.toBeNull();
-			const req = sentMessage as {
-				action: string;
-				requestId: string;
-				data: { apiKey: string };
-			};
-			expect(req.action).toBe("elims_verify_key_request");
-			expect(req.data.apiKey).toBe("1234567890123456");
-
-			// Simulate worker responding back over IPC
-			// Trigger the listener via workerIpcClient onMessage
-			const { pendingElimsVerifyKeyRequests } =
-				await import("../src/lib/ipc/listener");
-			const pending = pendingElimsVerifyKeyRequests.get(req.requestId);
-			expect(pending).toBeDefined();
-
-			pending?.resolve({ tornId: 999111, tornName: "IpcVerifiedPlayer" });
-
-			const result = await promise;
+			expect(captured[0]?.action).toBe("elims_verify_key");
+			expect(captured[0]?.payload.apiKey).toBe("1234567890123456");
 			expect(result.tornId).toBe(999111);
 			expect(result.tornName).toBe("IpcVerifiedPlayer");
 		} finally {
-			workerIpcClient.send = originalSend;
+			rpcSpy.mockRestore();
 		}
 	});
 
-	it("sendElimsUserResolutionRequest dispatches IPC request and resolves user", async () => {
+	it("sendElimsUserResolutionRequest dispatches worker RPC request and resolves user", async () => {
 		const { sendElimsUserResolutionRequest } =
-			await import("../src/lib/ipc/server");
-		const { workerIpcClient, pendingElimsResolveUserRequests } =
-			await import("../src/lib/ipc/listener");
+			await import("../src/lib/worker-requests");
 
-		let sentMessage: unknown = null;
-		const originalSend = workerIpcClient.send.bind(workerIpcClient);
-		workerIpcClient.send = ((msg: unknown) => {
-			sentMessage = msg;
-		}) as unknown as typeof workerIpcClient.send;
+		const captured: {
+			action: string;
+			payload: { discordId: string; guildId: string };
+		}[] = [];
+		const rpcSpy = spyOn(queueModule, "requestFromWorker").mockImplementation(
+			async (action, payload) => {
+				captured.push({
+					action,
+					payload: payload as { discordId: string; guildId: string },
+				});
+				return {
+					user: {
+						tornId: 888222,
+						tornName: "IpcResolvedPlayer",
+						competition: {
+							name: "Elimination",
+							score: 10,
+							team: "Team A",
+							attacks: 5,
+						},
+						networth: 1000000,
+					},
+				} as never;
+			},
+		);
 
 		try {
-			const promise = sendElimsUserResolutionRequest(
+			const result = await sendElimsUserResolutionRequest(
 				"11223344",
 				"guild_test_77",
 				2000,
 			);
 
-			expect(sentMessage).not.toBeNull();
-			const req = sentMessage as {
-				action: string;
-				requestId: string;
-				data: { discordId: string; guildId: string };
-			};
-			expect(req.action).toBe("elims_resolve_user_request");
-			expect(req.data.discordId).toBe("11223344");
-			expect(req.data.guildId).toBe("guild_test_77");
-
-			const pending = pendingElimsResolveUserRequests.get(req.requestId);
-			expect(pending).toBeDefined();
-
-			pending?.resolve({
-				tornId: 888222,
-				tornName: "IpcResolvedPlayer",
-				competition: {
-					name: "Elimination",
-					score: 10,
-					team: "Team A",
-					attacks: 5,
-				},
-				networth: 1000000,
-			});
-
-			const result = await promise;
+			expect(captured[0]?.action).toBe("elims_resolve_user");
+			expect(captured[0]?.payload.discordId).toBe("11223344");
+			expect(captured[0]?.payload.guildId).toBe("guild_test_77");
 			expect(result).not.toBeNull();
 			expect(result?.tornId).toBe(888222);
 			expect(result?.tornName).toBe("IpcResolvedPlayer");
 			expect(result?.competition?.team).toBe("Team A");
 		} finally {
-			workerIpcClient.send = originalSend;
+			rpcSpy.mockRestore();
 		}
 	});
 
@@ -166,23 +152,18 @@ describe("Elims Key Donation Module", () => {
 			"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 		process.env.API_KEY_HASH_PEPPER = "test-pepper";
 
-		// Intercept IPC
-		const { workerIpcClient, pendingElimsVerifyKeyRequests } =
-			await import("../src/lib/ipc/listener");
-		const originalSend = workerIpcClient.send.bind(workerIpcClient);
-		workerIpcClient.send = ((msg: unknown) => {
-			const req = msg as {
-				action: string;
-				requestId: string;
-				data: { apiKey: string };
-			};
-			if (req.action === "elims_verify_key_request") {
-				pendingElimsVerifyKeyRequests.get(req.requestId)?.resolve({
-					tornId: 777111,
-					tornName: "KeyDonatorPlayer",
-				});
-			}
-		}) as unknown as typeof workerIpcClient.send;
+		// Intercept worker RPC
+		const rpcSpy = spyOn(queueModule, "requestFromWorker").mockImplementation(
+			async (action) => {
+				if (action === "elims_verify_key") {
+					return {
+						tornId: 777111,
+						tornName: "KeyDonatorPlayer",
+					} as never;
+				}
+				return null;
+			},
+		);
 
 		try {
 			// Pre-clean
@@ -267,7 +248,7 @@ describe("Elims Key Donation Module", () => {
 			};
 			expect(rejectObj.embeds[0]?.data.title).toBe("Already Registered");
 		} finally {
-			workerIpcClient.send = originalSend;
+			rpcSpy.mockRestore();
 			await db
 				.delete(elimsApiKeys)
 				.where(eq(elimsApiKeys.guildId, testGuildId));

@@ -16,11 +16,13 @@ import {
 	healAllianceKeyNames,
 	isValidApiKey,
 	PublicKeyRequiredError,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
 	verifyPublicApiKey,
 } from "@sentinel/torn-api";
 import { Elysia, t } from "elysia";
 
-import { syncAllianceKeyDonationViaIpc } from "../../lib/bot-ipc";
+import { syncAllianceKeyDonation } from "../../lib/bot-events";
 import { authPlugin } from "../../middleware/auth";
 import { verifyGuildAdmin } from "./guilds";
 
@@ -145,7 +147,7 @@ export const allianceRoutes = new Elysia({ prefix: "/alliance" })
 				};
 			}
 
-			const keyHash = hashApiKey(rawKey, process.env.API_KEY_HASH_PEPPER ?? "");
+			const keyHash = hashApiKey(rawKey, requireApiKeyHashPepper());
 			const [duplicate] = await db
 				.select({ id: allianceApiKeys.id })
 				.from(allianceApiKeys)
@@ -161,10 +163,7 @@ export const allianceRoutes = new Elysia({ prefix: "/alliance" })
 					guildId,
 					tornId: verified.tornId,
 					tornName: verified.tornName,
-					apiKeyEncrypted: encryptApiKey(
-						rawKey,
-						process.env.ENCRYPTION_KEY ?? "",
-					),
+					apiKeyEncrypted: encryptApiKey(rawKey, requireEncryptionKey()),
 					apiKeyHash: keyHash,
 					isValid: true,
 					invalidCount: 0,
@@ -305,7 +304,7 @@ export const allianceRoutes = new Elysia({ prefix: "/alliance" })
 				})
 				.where(eq(guildConfigs.guildId, guildId));
 
-			void syncAllianceKeyDonationViaIpc(guildId);
+			void syncAllianceKeyDonation(guildId);
 			return { success: true, channelId: newChannelId };
 		},
 		{
@@ -329,7 +328,7 @@ export const allianceRoutes = new Elysia({ prefix: "/alliance" })
 							: "Alliance server is not configured.",
 				};
 			}
-			void syncAllianceKeyDonationViaIpc(guildId);
+			void syncAllianceKeyDonation(guildId);
 			return { success: true };
 		},
 		{

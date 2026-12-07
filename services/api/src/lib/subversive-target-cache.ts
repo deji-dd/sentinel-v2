@@ -6,6 +6,11 @@ import {
 	subversiveTargetFinderTargets,
 	subversiveTargetFinderUsers,
 } from "@sentinel/database";
+import type {
+	CurrentWarInfo,
+	RankedWarOpponent,
+	WarState,
+} from "@sentinel/schemas";
 import { getPlayerStats } from "@sentinel/torn-api";
 import {
 	getSubversiveFactionName,
@@ -14,6 +19,10 @@ import {
 	PRIMARY_SUBVERSIVE_FACTION_ID,
 	resolveSubversiveFactionId,
 } from "@sentinel/utils";
+
+// Re-exported for existing importers of this module; the canonical
+// definitions live in @sentinel/schemas (shared with the worker producer).
+export type { CurrentWarInfo, RankedWarOpponent, WarState };
 
 const logger = new Logger("SubversiveTargetCache");
 
@@ -87,66 +96,6 @@ export interface MatchedTargetResult {
 	estimatedBs: number;
 	fairFight: number;
 	attackUrl: string;
-}
-
-export type WarState = "no_war" | "scheduled" | "active";
-
-export interface RankedWarOpponent {
-	id: number;
-	name: string;
-	level: number;
-	daysInFaction: number;
-	position: string;
-	isOnWall: boolean;
-	isInOc: boolean;
-	hasEarlyDischarge: boolean;
-	/**
-	 * Torn's standing "this player allows revives" permission flag, not a live
-	 * "is down right now" state. Must be combined with a Hospital status to
-	 * mean the player is actually revivable.
-	 *
-	 * Optional here because this payload arrives over IPC from the scheduler
-	 * and older workers omit it; the scheduler always populates it.
-	 */
-	isRevivable?: boolean;
-	/** Only populated for the key's own faction; "Unknown" for opponents. */
-	reviveSetting?: string;
-	lastAction: {
-		status: string;
-		timestamp: number;
-		relative: string;
-	};
-	status: {
-		description: string;
-		details: string | null;
-		state: string;
-		color: string;
-		until: number | null;
-		planeImageType?: string;
-	};
-	estimatedBs: number;
-	estimatedScore: number;
-}
-
-export interface CurrentWarInfo {
-	state: WarState;
-	warId: number | null;
-	start: number | null;
-	target: number | null;
-	winner: number | null;
-	opponent: {
-		id: number;
-		name: string;
-		score: number;
-		chain: number;
-	} | null;
-	subversive: {
-		id: number;
-		name: string;
-		score: number;
-		chain: number;
-	} | null;
-	lastUpdated: number;
 }
 
 /**

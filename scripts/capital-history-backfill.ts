@@ -1,7 +1,7 @@
 /**
  * Torn stock history backfill (operator command).
  *
- * The scheduler seeds itself on boot via the `capital:history` worker; this
+ * The scheduler seeds itself on boot via the `stocks:history` worker; this
  * command exists for larger one-off windows (e.g. years of minute bars), for a
  * dry run, and for anchor validation.
  *
@@ -23,7 +23,7 @@ import {
 	fetchTornStocks,
 	seedCapitalHistory,
 	validateStockAnchors,
-} from "../services/scheduler/src/lib/capital-history";
+} from "@sentinel/database";
 
 function resolveSetting(key: string): string | undefined {
 	const fromEnv = process.env[key];

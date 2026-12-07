@@ -3,7 +3,13 @@ import {
 	upsertPlayerStatCacheRaw,
 } from "@sentinel/database";
 
-import { Logger } from "../../utils";
+import {
+	CooldownMap,
+	Logger,
+	SlidingWindowLimiter,
+	TtlCache,
+	withRetry,
+} from "../../utils";
 
 const logger = new Logger("FFScouter");
 
@@ -13,14 +19,25 @@ export const FF_SCOUTER_RATE_LIMIT_WINDOW_MS = 60_000;
 export const FF_SCOUTER_COALESCE_DELAY_MS = 100;
 export const FF_SCOUTER_INITIAL_SERVICE_BACKOFF_MS = 30_000; // 30s base backoff on service outage
 export const FF_SCOUTER_MAX_SERVICE_BACKOFF_MS = 300_000; // 5 min max backoff
+/**
+ * Per-attempt fetch timeout for FFScouter HTTP calls. Without a signal a
+ * hung upstream parks the caller (and its lane slot / job deadline) for as
+ * long as the socket lives; 10s matches the other direct-fetch call sites
+ * and stays inside the tightest caller budget (the 15s-cadence FFScouter
+ * crawler). A timeout surfaces as a `TimeoutError`, which the retry loop
+ * treats like any other network failure.
+ */
+export const FF_SCOUTER_FETCH_TIMEOUT_MS = 10_000;
 
 /**
  * Service-level Circuit Breaker with Exponential Backoff for FFScouter.
  * Protects downstream callers and prevents hammering FFScouter during service outages (e.g. HTTP 500/503/429).
  */
+const CIRCUIT_BREAKER_KEY = "ffscouter";
+
 export class FFScouterCircuitBreaker {
 	private consecutiveFailures = 0;
-	private backoffUntil = 0;
+	private backoff = new CooldownMap<string>();
 	private initialBackoffMs: number;
 	private maxBackoffMs: number;
 
@@ -33,16 +50,13 @@ export class FFScouterCircuitBreaker {
 	}
 
 	isOpen(): boolean {
-		if (this.backoffUntil === 0) return false;
-		if (Date.now() >= this.backoffUntil) {
-			// Backoff expired — allow trial probe request through
-			return false;
-		}
-		return true;
+		// An expired backoff reads as closed — the next request is the trial
+		// probe that either restores health or re-trips the breaker.
+		return this.backoff.isActive(CIRCUIT_BREAKER_KEY);
 	}
 
 	getRemainingBackoffMs(): number {
-		return Math.max(0, this.backoffUntil - Date.now());
+		return this.backoff.remainingMs(CIRCUIT_BREAKER_KEY);
 	}
 
 	getConsecutiveFailures(): number {
@@ -50,13 +64,16 @@ export class FFScouterCircuitBreaker {
 	}
 
 	recordSuccess(): void {
-		if (this.consecutiveFailures > 0 || this.backoffUntil > 0) {
+		if (
+			this.consecutiveFailures > 0 ||
+			this.backoff.getUntil(CIRCUIT_BREAKER_KEY) !== undefined
+		) {
 			logger.info(
 				"FFScouter service health restored. Consecutive failures reset.",
 			);
 		}
 		this.consecutiveFailures = 0;
-		this.backoffUntil = 0;
+		this.backoff.delete(CIRCUIT_BREAKER_KEY);
 	}
 
 	recordFailure(error?: unknown): number {
@@ -65,17 +82,17 @@ export class FFScouterCircuitBreaker {
 			this.initialBackoffMs * 2 ** (this.consecutiveFailures - 1),
 			this.maxBackoffMs,
 		);
-		this.backoffUntil = Date.now() + backoffMs;
+		const backoffUntil = this.backoff.set(CIRCUIT_BREAKER_KEY, backoffMs);
 		const errMsg = error instanceof Error ? error.message : String(error);
 		logger.warn(
-			`FFScouter service failure #${this.consecutiveFailures} (${errMsg}). Entering exponential backoff for ${(backoffMs / 1000).toFixed(0)}s (until ${new Date(this.backoffUntil).toLocaleTimeString()}).`,
+			`FFScouter service failure #${this.consecutiveFailures} (${errMsg}). Entering exponential backoff for ${(backoffMs / 1000).toFixed(0)}s (until ${new Date(backoffUntil).toLocaleTimeString()}).`,
 		);
 		return backoffMs;
 	}
 
 	reset(): void {
 		this.consecutiveFailures = 0;
-		this.backoffUntil = 0;
+		this.backoff.clear();
 	}
 }
 
@@ -99,6 +116,8 @@ export class FFScouterApiError extends Error {
 	readonly code?: number;
 	readonly httpStatus?: number;
 	readonly isRetryable: boolean;
+	/** Server-directed retry delay (HTTP 429 `Retry-After`), when parsed. */
+	readonly retryAfterMs?: number;
 
 	constructor(
 		message: string,
@@ -106,6 +125,7 @@ export class FFScouterApiError extends Error {
 			code?: number;
 			httpStatus?: number;
 			isRetryable?: boolean;
+			retryAfterMs?: number;
 		},
 	) {
 		super(message);
@@ -113,6 +133,7 @@ export class FFScouterApiError extends Error {
 		this.code = options?.code;
 		this.httpStatus = options?.httpStatus;
 		this.isRetryable = options?.isRetryable ?? false;
+		this.retryAfterMs = options?.retryAfterMs;
 	}
 }
 
@@ -133,64 +154,39 @@ function isFFScouterErrorPayload(
  */
 export class FFScouterRateLimiter {
 	private maxRequests: number;
-	private windowMs: number;
-	private timestamps: number[] = [];
-	private queueChain: Promise<void> = Promise.resolve();
+	// Shared sliding-window state machine; this wrapper keeps the
+	// low-priority reservation policy and logging.
+	private limiter: SlidingWindowLimiter;
 
 	constructor(
 		maxRequests = FF_SCOUTER_RATE_LIMIT_MAX,
 		windowMs = FF_SCOUTER_RATE_LIMIT_WINDOW_MS,
 	) {
 		this.maxRequests = maxRequests;
-		this.windowMs = windowMs;
+		this.limiter = new SlidingWindowLimiter({ maxRequests, windowMs });
 	}
 
 	async waitIfNeeded(priority: "high" | "low" = "high"): Promise<void> {
-		const nextPromise = this.queueChain.then(async () => {
-			const now = Date.now();
-			const cutoff = now - this.windowMs;
-			this.timestamps = this.timestamps.filter((ts) => ts > cutoff);
-
-			// Low-priority background tasks reserve at least 6 slots for real-time user requests
-			const effectiveMax =
-				priority === "low"
-					? Math.max(1, this.maxRequests - 6)
-					: this.maxRequests;
-
-			if (this.timestamps.length >= effectiveMax) {
-				const oldest = this.timestamps[0];
-				if (oldest !== undefined) {
-					const delayNeeded = oldest + this.windowMs - now + 150; // 150ms buffer
-					if (delayNeeded > 0) {
-						logger.warn(
-							`FFScouter ${priority}-priority rate limit reached (${this.timestamps.length}/${effectiveMax} in 60s). Pausing for ${(delayNeeded / 1000).toFixed(2)}s...`,
-						);
-						await new Promise<void>((resolve) =>
-							setTimeout(resolve, delayNeeded),
-						);
-					}
-				}
-			}
-
-			const postWaitNow = Date.now();
-			const freshCutoff = postWaitNow - this.windowMs;
-			this.timestamps = this.timestamps.filter((ts) => ts > freshCutoff);
-			this.timestamps.push(postWaitNow);
+		// Low-priority background tasks reserve at least 6 slots for real-time user requests
+		const effectiveMax =
+			priority === "low" ? Math.max(1, this.maxRequests - 6) : this.maxRequests;
+		await this.limiter.acquire("global", {
+			limit: effectiveMax,
+			safetyBufferMs: 150,
+			onPause: ({ delayMs, windowCount, limit }) => {
+				logger.warn(
+					`FFScouter ${priority}-priority rate limit reached (${windowCount}/${limit} in 60s). Pausing for ${(delayMs / 1000).toFixed(2)}s...`,
+				);
+			},
 		});
-
-		this.queueChain = nextPromise.catch(() => {});
-		return nextPromise;
 	}
 
 	getRequestCount(): number {
-		const cutoff = Date.now() - this.windowMs;
-		this.timestamps = this.timestamps.filter((ts) => ts > cutoff);
-		return this.timestamps.length;
+		return this.limiter.getCount("global");
 	}
 
 	reset(): void {
-		this.timestamps = [];
-		this.queueChain = Promise.resolve();
+		this.limiter.reset();
 	}
 }
 
@@ -249,6 +245,8 @@ export interface FetchRetryOptions {
 	maxRetries?: number;
 	initialBackoffMs?: number;
 	maxBackoffMs?: number;
+	/** Per-attempt fetch timeout. Defaults to {@link FF_SCOUTER_FETCH_TIMEOUT_MS}. */
+	timeoutMs?: number;
 }
 
 /**
@@ -270,138 +268,143 @@ export async function fetchFFScouterBatchWithRetry(
 	const maxRetries = options?.maxRetries ?? 3;
 	const initialBackoffMs = options?.initialBackoffMs ?? 1000;
 	const maxBackoffMs = options?.maxBackoffMs ?? 30_000;
+	const timeoutMs = options?.timeoutMs ?? FF_SCOUTER_FETCH_TIMEOUT_MS;
 
 	const targets = batch.join(",");
 	const url = `https://ffscouter.com/api/v1/get-stats?key=${encodeURIComponent(apiKey)}&targets=${targets}`;
 
-	let lastError: unknown;
-
-	for (let attempt = 0; attempt <= maxRetries; attempt++) {
-		await ffScouterRateLimiter.waitIfNeeded();
-
-		try {
-			const res = await fetch(url, {
-				headers: {
-					Accept: "application/json",
-					"User-Agent": "Sentinel/2.0 (FFScouter Client)",
-				},
-			});
-
-			if (!res.ok) {
-				const errorText = await res.text().catch(() => "Unknown HTTP error");
-				let parsedCode: number | undefined;
-				let parsedMsg = errorText;
-
-				try {
-					const json = JSON.parse(errorText) as unknown;
-					if (isFFScouterErrorPayload(json)) {
-						parsedMsg = json.error;
-						if (typeof (json as { code?: unknown }).code === "number") {
-							parsedCode = (json as { code: number }).code;
-						}
-					}
-				} catch {
-					// Response body was not JSON
-				}
-
-				const isRetryable =
-					res.status === 429 || (res.status >= 500 && res.status < 600);
-
-				const err = new FFScouterApiError(
-					parsedCode !== undefined
-						? `FFScouter error (code ${parsedCode}): ${parsedMsg}`
-						: `FFScouter request failed with HTTP ${res.status}: ${parsedMsg}`,
-					{
-						code: parsedCode,
-						httpStatus: res.status,
-						isRetryable,
+	try {
+		return await withRetry(
+			async () => {
+				await ffScouterRateLimiter.waitIfNeeded();
+				const res = await fetch(url, {
+					headers: {
+						Accept: "application/json",
+						"User-Agent": "Sentinel/2.0 (FFScouter Client)",
 					},
-				);
+					// Fresh signal per attempt: a hung upstream must not park
+					// this attempt (and its retries) indefinitely.
+					signal: AbortSignal.timeout(timeoutMs),
+				});
 
-				if (!isRetryable || attempt === maxRetries) {
-					logger.error(
-						`FFScouter API returned HTTP ${res.status}: ${parsedMsg}`,
+				if (!res.ok) {
+					const errorText = await res.text().catch(() => "Unknown HTTP error");
+					let parsedCode: number | undefined;
+					let parsedMsg = errorText;
+
+					try {
+						const json = JSON.parse(errorText) as unknown;
+						if (isFFScouterErrorPayload(json)) {
+							parsedMsg = json.error;
+							if (typeof (json as { code?: unknown }).code === "number") {
+								parsedCode = (json as { code: number }).code;
+							}
+						}
+					} catch {
+						// Response body was not JSON
+					}
+
+					const isRetryable =
+						res.status === 429 || (res.status >= 500 && res.status < 600);
+
+					const err = new FFScouterApiError(
+						parsedCode !== undefined
+							? `FFScouter error (code ${parsedCode}): ${parsedMsg}`
+							: `FFScouter request failed with HTTP ${res.status}: ${parsedMsg}`,
+						{
+							code: parsedCode,
+							httpStatus: res.status,
+							isRetryable,
+							retryAfterMs:
+								res.status === 429
+									? parseRetryAfterMs(res.headers.get("Retry-After"))
+									: undefined,
+						},
 					);
+
+					if (!isRetryable) {
+						logger.error(
+							`FFScouter API returned HTTP ${res.status}: ${parsedMsg}`,
+						);
+					}
+					// Retryable or not, withRetry owns the classification, the
+					// Retry-After/formula delay and the retry logging below.
 					throw err;
 				}
 
-				let delayMs = Math.min(
-					initialBackoffMs * 2 ** attempt + Math.floor(Math.random() * 250),
-					maxBackoffMs,
-				);
-
-				if (res.status === 429) {
-					const retryAfter = res.headers.get("Retry-After");
-					if (retryAfter) {
-						const seconds = Number.parseInt(retryAfter, 10);
-						if (!Number.isNaN(seconds) && seconds > 0) {
-							delayMs = seconds * 1000 + 200;
-						} else {
-							const parsedDate = Date.parse(retryAfter);
-							if (!Number.isNaN(parsedDate)) {
-								delayMs = Math.max(0, parsedDate - Date.now()) + 200;
-							}
-						}
-					}
-					logger.warn(
-						`FFScouter rate limited (HTTP 429). Retrying in ${(delayMs / 1000).toFixed(2)}s (attempt ${attempt + 1}/${maxRetries})...`,
-					);
-				} else {
-					logger.warn(
-						`FFScouter server error (HTTP ${res.status}). Retrying in ${(delayMs / 1000).toFixed(2)}s (attempt ${attempt + 1}/${maxRetries})...`,
-					);
+				const data = (await res.json()) as unknown;
+				if (Array.isArray(data)) {
+					ffScouterCircuitBreaker.recordSuccess();
+					return data as FFScouterTargetResult[];
 				}
 
-				await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-				continue;
-			}
+				if (isFFScouterErrorPayload(data)) {
+					const parsedCode =
+						typeof (data as { code?: unknown }).code === "number"
+							? (data as { code: number }).code
+							: undefined;
+					throw new FFScouterApiError(`FFScouter error: ${data.error}`, {
+						code: parsedCode,
+						httpStatus: 200,
+						isRetryable: false,
+					});
+				}
 
-			const data = (await res.json()) as unknown;
-			if (Array.isArray(data)) {
-				ffScouterCircuitBreaker.recordSuccess();
-				return data as FFScouterTargetResult[];
-			}
-
-			if (isFFScouterErrorPayload(data)) {
-				const parsedCode =
-					typeof (data as { code?: unknown }).code === "number"
-						? (data as { code: number }).code
-						: undefined;
-				throw new FFScouterApiError(`FFScouter error: ${data.error}`, {
-					code: parsedCode,
-					httpStatus: 200,
-					isRetryable: false,
-				});
-			}
-
-			logger.warn("Unexpected FFScouter response format:", data);
-			return [];
-		} catch (err) {
-			if (err instanceof FFScouterApiError && !err.isRetryable) {
-				throw err;
-			}
-
-			lastError = err;
-			if (attempt === maxRetries) {
-				logger.error("Failed to query FFScouter API after retries:", err);
-				ffScouterCircuitBreaker.recordFailure(err);
-				break;
-			}
-
-			const delayMs = Math.min(
-				initialBackoffMs * 2 ** attempt + Math.floor(Math.random() * 250),
-				maxBackoffMs,
-			);
-			logger.warn(
-				`FFScouter request network failure (${err instanceof Error ? err.message : String(err)}). Retrying in ${(delayMs / 1000).toFixed(2)}s (attempt ${attempt + 1}/${maxRetries})...`,
-			);
-			await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+				logger.warn("Unexpected FFScouter response format:", data);
+				return [];
+			},
+			{
+				retries: maxRetries,
+				initialDelayMs: initialBackoffMs,
+				maxDelayMs: maxBackoffMs,
+				jitterMs: 250,
+				shouldRetry: (error) =>
+					error instanceof FFScouterApiError ? error.isRetryable : true,
+				onRetry: ({ error, attempt, delayMs }) => {
+					if (error instanceof FFScouterApiError) {
+						if (error.httpStatus === 429) {
+							logger.warn(
+								`FFScouter rate limited (HTTP 429). Retrying in ${(delayMs / 1000).toFixed(2)}s (attempt ${attempt}/${maxRetries})...`,
+							);
+						} else {
+							logger.warn(
+								`FFScouter server error (HTTP ${error.httpStatus}). Retrying in ${(delayMs / 1000).toFixed(2)}s (attempt ${attempt}/${maxRetries})...`,
+							);
+						}
+					} else {
+						logger.warn(
+							`FFScouter request network failure (${error instanceof Error ? error.message : String(error)}). Retrying in ${(delayMs / 1000).toFixed(2)}s (attempt ${attempt}/${maxRetries})...`,
+						);
+					}
+				},
+			},
+		);
+	} catch (err) {
+		// Non-retryable API errors already logged at the throw site and fail
+		// fast without tripping the breaker (key/account problems are not a
+		// service outage). Exhausted retries mean the service is down:
+		// log, trip the circuit breaker, and surface the last error.
+		if (err instanceof FFScouterApiError && !err.isRetryable) {
+			throw err;
 		}
+		logger.error("Failed to query FFScouter API after retries:", err);
+		ffScouterCircuitBreaker.recordFailure(err);
+		throw err instanceof Error
+			? err
+			: new Error(`FFScouter request failed: ${String(err)}`);
 	}
+}
 
-	throw lastError instanceof Error
-		? lastError
-		: new Error(`FFScouter request failed: ${String(lastError)}`);
+/** Parses an HTTP `Retry-After` value (delta-seconds or HTTP-date) to ms. */
+function parseRetryAfterMs(value: string | null): number | undefined {
+	if (!value) return undefined;
+	const seconds = Number.parseInt(value, 10);
+	if (!Number.isNaN(seconds) && seconds > 0) return seconds * 1000 + 200;
+	const parsedDate = Date.parse(value);
+	if (!Number.isNaN(parsedDate)) {
+		return Math.max(0, parsedDate - Date.now()) + 200;
+	}
+	return undefined;
 }
 
 /**
@@ -640,12 +643,13 @@ export async function flushFFScouterBatcher(): Promise<void> {
  * because a newly fetched stat is written back by whichever caller fetched it and
  * must remain visible to the others.
  */
-const playerStatMemo = new Map<
-	number,
-	{ result: Record<string, unknown>; cachedAt: number }
->();
-const PLAYER_STAT_MEMO_TTL_MS = 60_000;
-const MAX_PLAYER_STAT_MEMO_ENTRIES = 20_000;
+// Bounded TTL cache on the shared lru-cache wrapper: reads refresh recency,
+// so hot players survive eviction (the hand-rolled map evicted the oldest
+// *inserted* entry regardless of hits — FIFO, not the LRU it claimed).
+const playerStatMemo = new TtlCache<number, Record<string, unknown>>({
+	ttlMs: 60_000,
+	max: 20_000,
+});
 
 /** Test seam: drops the process-wide positive stat memo. */
 export function clearPlayerStatMemo(): void {
@@ -686,16 +690,14 @@ export async function getPlayerStats(
 	}
 
 	// 1. Serve any ids this process looked up recently without touching the DB.
-	const memoNow = Date.now();
 	const cachedResults: FFScouterTargetResult[] = [];
 	const idsNeedingDbCheck: number[] = [];
 
 	for (const id of uniqueIds) {
 		const memoised = playerStatMemo.get(id);
-		if (memoised && memoNow - memoised.cachedAt < PLAYER_STAT_MEMO_TTL_MS) {
-			cachedResults.push(memoised.result as unknown as FFScouterTargetResult);
+		if (memoised !== undefined) {
+			cachedResults.push(memoised as unknown as FFScouterTargetResult);
 		} else {
-			if (memoised) playerStatMemo.delete(id);
 			idsNeedingDbCheck.push(id);
 		}
 	}
@@ -715,11 +717,7 @@ export async function getPlayerStats(
 	for (const id of idsNeedingDbCheck) {
 		const hit = cacheHits.get(id);
 		if (hit) {
-			if (playerStatMemo.size >= MAX_PLAYER_STAT_MEMO_ENTRIES) {
-				const oldest = playerStatMemo.keys().next().value;
-				if (oldest !== undefined) playerStatMemo.delete(oldest);
-			}
-			playerStatMemo.set(id, { result: hit, cachedAt: memoNow });
+			playerStatMemo.set(id, hit);
 			cachedResults.push(hit as unknown as FFScouterTargetResult);
 		} else {
 			staleIds.push(id);
@@ -856,6 +854,7 @@ export async function getFFScouterTargets(
 			Accept: "application/json",
 			"User-Agent": "Sentinel/2.0 (FFScouter Client)",
 		},
+		signal: AbortSignal.timeout(FF_SCOUTER_FETCH_TIMEOUT_MS),
 	});
 
 	if (!res.ok) {

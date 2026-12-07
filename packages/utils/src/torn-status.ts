@@ -36,7 +36,7 @@ export const TORN_STATE_ABROAD = "Abroad";
 
 /**
  * The fields needed to place a player, so both a full Torn `UserStatus` and the
- * trimmed status carried by the ranked-war IPC payload can be classified.
+ * trimmed status carried by the ranked-war api-events payload can be classified.
  */
 export interface TornStatusLike {
 	state?: string | null;

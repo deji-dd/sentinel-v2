@@ -7,10 +7,13 @@ import {
 	elimsItemRequests,
 	eq,
 	getArmoryStock,
+	getElimsGuildConfig,
+	getElimsItemRequestsConfig,
 	getStockHolders,
 	ne,
 	or,
-	systemStates,
+	parseElimsItemRequestConfigData,
+	saveElimsItemRequestsConfig,
 } from "@sentinel/database";
 import type {
 	ResolvedElimsUser,
@@ -41,15 +44,12 @@ import {
 	createSuccessEmbed,
 	EMBED_COLORS,
 } from "./embeds";
-import { sendElimsUserResolutionRequest } from "./ipc/server";
 import { logger } from "./logger";
 import {
 	parseSingleSentLog,
 	validateSentLogAgainstRequest,
 } from "./torn-log-parser";
-
-const ELIMS_CONFIG_ID = "elims:guild_config";
-const ELIMS_ITEM_REQUESTS_CONFIG_ID = "elims:item_requests_config";
+import { sendElimsUserResolutionRequest } from "./worker-requests";
 
 export const XANAX_ITEM_ID = "206";
 const XANAX_REGEX = /\bxanax\b/i;
@@ -273,7 +273,7 @@ export async function getRequesterRejectedHistory(
 
 /**
  * Resolves a Discord user's live Torn identity, competition stats, and networth.
- * Delegates the lookup to the scheduler worker engine over IPC.
+ * Delegates the lookup to the worker service over worker-rpc.
  */
 export async function resolveElimsUser(
 	discordId: string,
@@ -291,24 +291,15 @@ export async function updateElimsItemRequestsChannel(
 	incomingConfig?: Record<string, unknown>,
 ): Promise<void> {
 	try {
-		const [guildState] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-		const guildData = guildState?.data as { guildId?: string } | undefined;
+		const guildData = await getElimsGuildConfig();
 		const guildId = targetGuildId || guildData?.guildId;
 		if (!guildId) return;
 
 		let config: ElimsItemRequestConfig | null = null;
 		if (incomingConfig) {
-			config = incomingConfig as unknown as ElimsItemRequestConfig;
+			config = parseElimsItemRequestConfigData(incomingConfig);
 		} else {
-			const [reqState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-			config = reqState?.data as unknown as ElimsItemRequestConfig | null;
+			config = await getElimsItemRequestsConfig();
 		}
 
 		if (!config?.requestChannelId) return;
@@ -394,22 +385,7 @@ export async function updateElimsItemRequestsChannel(
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.insert(systemStates)
-				.values({
-					id: ELIMS_ITEM_REQUESTS_CONFIG_ID,
-					init: true,
-					data: updatedConfig as unknown as Record<string, unknown>,
-					createdAt: new Date(),
-					updatedAt: new Date(),
-				})
-				.onConflictDoUpdate({
-					target: systemStates.id,
-					set: {
-						data: updatedConfig as unknown as Record<string, unknown>,
-						updatedAt: new Date(),
-					},
-				});
+			await saveElimsItemRequestsConfig(updatedConfig);
 		}
 	} catch (err) {
 		logger.error("Error updating Elims Item Requests channel embed:", err);
@@ -423,11 +399,7 @@ export async function handleItemRequestButton(
 	interaction: ButtonInteraction,
 ): Promise<void> {
 	try {
-		const [reqState] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = reqState?.data as unknown as ElimsItemRequestConfig | null;
+		const config = await getElimsItemRequestsConfig();
 
 		const activeItems = config?.allowedItems?.filter((i) => !i.disabled) ?? [];
 		if (!config || activeItems.length === 0) {
@@ -544,11 +516,7 @@ export async function handleItemRequestCategorySelect(
 		const selectedCategory = interaction.values[0];
 		if (!selectedCategory) return;
 
-		const [reqState] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = reqState?.data as unknown as ElimsItemRequestConfig | null;
+		const config = await getElimsItemRequestsConfig();
 
 		if (!config) return;
 
@@ -651,11 +619,7 @@ export async function handleItemRequestItemSelect(
 		const selectedItemId = interaction.values[0];
 		if (!selectedItemId || !interaction.guildId) return;
 
-		const [reqState] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = reqState?.data as unknown as ElimsItemRequestConfig | null;
+		const config = await getElimsItemRequestsConfig();
 
 		if (config?.blacklistedUserIds?.includes(interaction.user.id)) {
 			const embed = createErrorEmbed(
@@ -818,11 +782,7 @@ export async function handleItemRequestModalSubmit(
 			return;
 		}
 
-		const [reqState] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = reqState?.data as unknown as ElimsItemRequestConfig | null;
+		const config = await getElimsItemRequestsConfig();
 
 		if (config?.blacklistedUserIds?.includes(interaction.user.id)) {
 			const embed = createErrorEmbed(
@@ -1134,11 +1094,7 @@ export async function handleItemGrantingButton(
 		const [actionType, requestId] = interaction.customId.split(":");
 		if (!requestId) return;
 
-		const [reqState] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = reqState?.data as unknown as ElimsItemRequestConfig | null;
+		const config = await getElimsItemRequestsConfig();
 
 		// Verify officer / manager permission
 		const member = interaction.member;
@@ -1705,11 +1661,7 @@ export async function handleItemVerifySendModalSubmit(
 		// Update Granting Channel Embed
 		if (request.grantingMessageId) {
 			try {
-				const [state] = await db
-					.select()
-					.from(systemStates)
-					.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-				const config = state?.data as unknown as ElimsItemRequestConfig | null;
+				const config = await getElimsItemRequestsConfig();
 
 				if (config?.grantingChannelId) {
 					const channel = await interaction.client.channels

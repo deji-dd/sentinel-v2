@@ -11,9 +11,12 @@
 		"db:migrate": "bun --filter @sentinel/database db:migrate",
 		"test": "bun test",
 		"merc:backfill": "bun run scripts/merc-backfill-hits.ts",
+		"queue-admin": "bun run scripts/queue-admin.ts",
 		"scheduler:start": "NODE_ENV=production bun run services/scheduler/index.ts",
 		"scheduler:dev": "NODE_ENV=development bun --watch run services/scheduler/index.ts",
-		"scheduler:prod-profile": "NODE_ENV=production DISABLED_WORKERS=\"elims:team_tracker,elims:member_stats_worker\" bun run services/scheduler/index.ts",
+		"scheduler:prod-profile": "NODE_ENV=production DISABLED_WORKERS=\"elims:team_tracker,elims:member_stats\" bun run services/scheduler/index.ts",
+		"worker:start": "NODE_ENV=production bun run services/worker/index.ts",
+		"worker:dev": "NODE_ENV=development bun --watch run services/worker/index.ts",
 		"bot:start": "NODE_ENV=production bun run services/bot/index.ts",
 		"bot:dev": "NODE_ENV=development bun --watch run services/bot/index.ts",
 		"api:start": "NODE_ENV=production bun run services/api/index.ts",
@@ -24,15 +27,13 @@
 		"tt-selector:dev": "bun --filter @sentinel/tt-selector dev",
 		"stocks:build": "bun --filter @sentinel/stocks build",
 		"stocks:dev": "bun --filter @sentinel/stocks dev",
-		"yaba:build": "bun --filter @sentinel/yaba build",
-		"yaba:dev": "bun --filter @sentinel/yaba dev",
 		"capital:backtest": "bun run scripts/capital-ladder-backtest.ts",
 		"capital:ml:audit": "bun run scripts/capital-ml-audit.ts",
 		"capital:ml:train": "bun run scripts/capital-ml-train.ts",
 		"stocks:backfill": "bun run scripts/capital-history-backfill.ts",
 		"subversive-dashboard:build": "bun run dashboard:build",
 		"subversive-dashboard:dev": "bun run dashboard:dev",
-		"web:build": "bun --filter \"@sentinel/dashboard\" --filter \"@sentinel/tt-selector\" --filter \"@sentinel/stocks\" --filter \"@sentinel/yaba\" --parallel build",
+		"web:build": "bun --filter \"@sentinel/dashboard\" --filter \"@sentinel/tt-selector\" --filter \"@sentinel/stocks\" --parallel build",
 		"trigger": "bun run services/scheduler/src/scripts/trigger.ts",
 		"refresh:alliances": "bun run scripts/refresh-faction-alliances.ts",
 		"torn-types:generate": "bun --bun openapi-typescript https://www.torn.com/swagger/openapi.json -o packages/schemas/src/torn/swagger.ts",
@@ -56,5 +57,5 @@
 		"typescript": "latest"
 	},
 	"peerDependencies": {},
-	"packageManager": "bun@1.4.4"
+	"packageManager": "bun@1.4.5"
 }

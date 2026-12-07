@@ -1,15 +1,23 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import { db, eq, workerSchedules } from "@sentinel/database";
+import type { JobExecutionRequest, JobExecutor } from "@sentinel/queue";
 
 import { ScheduledRunner } from "../src/lib/scheduler";
+
+type TestHandler = (signal?: AbortSignal) => Promise<number | boolean | void>;
+
+/** Test-local executor that runs a handler directly with the request signal. */
+function handlerExecutor(handler: TestHandler): JobExecutor {
+	return { execute: (request) => handler(request.signal) };
+}
 
 describe("ScheduledRunner Engine", () => {
 	test("initializes with interval schedule", () => {
 		const runner = new ScheduledRunner({
 			worker: "test:interval",
 			schedule: { type: "interval", seconds: 60 },
-			handler: async () => {},
+			executor: handlerExecutor(async () => {}),
 		});
 
 		expect(runner).toBeDefined();
@@ -19,7 +27,7 @@ describe("ScheduledRunner Engine", () => {
 		const runner = new ScheduledRunner({
 			worker: "test:cron",
 			schedule: { type: "cron", pattern: "0 3 * * *", timezone: "Etc/UTC" },
-			handler: async () => {},
+			executor: handlerExecutor(async () => {}),
 		});
 
 		expect(runner).toBeDefined();
@@ -36,9 +44,9 @@ describe("ScheduledRunner Engine", () => {
 				timezone: "Europe/London",
 			},
 			bootRun: true,
-			handler: async () => {
+			executor: handlerExecutor(async () => {
 				executed = true;
-			},
+			}),
 		});
 
 		await runner.start();
@@ -55,9 +63,9 @@ describe("ScheduledRunner Engine", () => {
 		const runner = new ScheduledRunner({
 			worker: "test:trigger",
 			schedule: { type: "interval", seconds: 3600 },
-			handler: async () => {
+			executor: handlerExecutor(async () => {
 				executed = true;
-			},
+			}),
 		});
 
 		runner.triggerNow();
@@ -77,10 +85,10 @@ describe("ScheduledRunner Engine", () => {
 				initialBackoffMs: 200,
 				maxBackoffMs: 1000,
 			},
-			handler: async () => {
+			executor: handlerExecutor(async () => {
 				callCount++;
 				throw new Error("Simulated transient failure");
-			},
+			}),
 		});
 
 		runner.triggerNow();
@@ -103,7 +111,7 @@ describe("ScheduledRunner Engine", () => {
 		const runner = new ScheduledRunner({
 			worker: "test:status",
 			schedule: { type: "interval", seconds: 120 },
-			handler: async () => {},
+			executor: handlerExecutor(async () => {}),
 		});
 
 		const status = runner.getStatus();
@@ -119,7 +127,7 @@ describe("ScheduledRunner Engine", () => {
 			worker: "test:timeout",
 			schedule: { type: "interval", seconds: 300 },
 			timeoutMs: 50,
-			handler: async (signal) => {
+			executor: handlerExecutor(async (signal) => {
 				await new Promise((resolve) => {
 					signal?.addEventListener("abort", () => {
 						aborted = true;
@@ -127,7 +135,7 @@ describe("ScheduledRunner Engine", () => {
 					});
 					setTimeout(resolve, 500);
 				});
-			},
+			}),
 		});
 
 		runner.triggerNow();
@@ -150,10 +158,10 @@ describe("ScheduledRunner Engine", () => {
 				initialBackoffMs: 200,
 				maxBackoffMs: 1000,
 			},
-			handler: async () => {
+			executor: handlerExecutor(async () => {
 				callCount++;
 				throw new Error("Simulated transient failure");
-			},
+			}),
 		});
 
 		runner.triggerNow();
@@ -182,11 +190,11 @@ describe("ScheduledRunner Engine", () => {
 				initialBackoffMs: 200,
 				maxBackoffMs: 1000,
 			},
-			handler: async () => {
+			executor: handlerExecutor(async () => {
 				callCount++;
 				// Never resolves: forces the 2000ms execution timeout.
 				await new Promise(() => {});
-			},
+			}),
 		});
 
 		runner.triggerNow();
@@ -204,5 +212,90 @@ describe("ScheduledRunner Engine", () => {
 		}
 		expect(callCount).toBe(1);
 		runner.stop();
+	});
+
+	test("custom executor receives execute call with correct request shape", async () => {
+		const received: JobExecutionRequest[] = [];
+		let handlerInvocations = 0;
+		const customHandler = async (signal?: AbortSignal) => {
+			handlerInvocations++;
+			expect(signal).toBeDefined();
+		};
+		const customExecutor: JobExecutor = {
+			execute(request: JobExecutionRequest): Promise<number | boolean | void> {
+				received.push(request);
+				return customHandler(request.signal);
+			},
+		};
+
+		const runner = new ScheduledRunner({
+			worker: "test:custom-executor",
+			schedule: { type: "interval", seconds: 3600 },
+			executor: customExecutor,
+		});
+
+		runner.triggerNow();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		expect(received).toHaveLength(1);
+		const req = received[0];
+		expect(req).toBeDefined();
+		if (req) {
+			expect(req.worker).toBe("test:custom-executor");
+			expect(typeof req.correlationId).toBe("string");
+			expect(req.correlationId.length).toBeGreaterThan(0);
+			expect(req.correlationId).toMatch(
+				/^scheduled:test:custom-executor-\d+-\d+$/,
+			);
+			expect(typeof req.scheduledAt).toBe("number");
+			expect(req.signal).toBeDefined();
+			// Default budget for a >60s interval is 5 minutes; the queued
+			// executor forwards this absolute deadline to the worker, whose
+			// own signal cannot be the scheduler's live one.
+			expect(req.deadlineAt).toBeGreaterThanOrEqual(req.scheduledAt + 299_000);
+			expect(req.deadlineAt).toBeLessThanOrEqual(req.scheduledAt + 300_000);
+		}
+		expect(handlerInvocations).toBe(1);
+		runner.stop();
+	});
+
+	test("forwards an explicit timeoutMs as deadlineAt, and none when timeout is disabled", async () => {
+		const received: JobExecutionRequest[] = [];
+		const capturingExecutor: JobExecutor = {
+			execute(request: JobExecutionRequest) {
+				received.push(request);
+				return Promise.resolve();
+			},
+		};
+
+		const withTimeout = new ScheduledRunner({
+			worker: "test:deadline",
+			schedule: { type: "interval", seconds: 3600 },
+			timeoutMs: 1_234,
+			executor: capturingExecutor,
+		});
+		withTimeout.triggerNow();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		withTimeout.stop();
+
+		const noTimeout = new ScheduledRunner({
+			worker: "test:no-deadline",
+			schedule: { type: "interval", seconds: 3600 },
+			timeoutMs: 0,
+			executor: capturingExecutor,
+		});
+		noTimeout.triggerNow();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		noTimeout.stop();
+
+		expect(received).toHaveLength(2);
+		const deadlineReq = received[0];
+		expect(deadlineReq?.deadlineAt).toBeGreaterThanOrEqual(
+			(deadlineReq?.scheduledAt ?? 0) + 1_000,
+		);
+		expect(deadlineReq?.deadlineAt).toBeLessThanOrEqual(
+			(deadlineReq?.scheduledAt ?? 0) + 1_234,
+		);
+		expect(received[1]?.deadlineAt).toBeUndefined();
 	});
 });

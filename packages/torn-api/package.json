@@ -11,6 +11,8 @@
 	"peerDependencies": {},
 	"dependencies": {
 		"@sentinel/database": "workspace:*",
-		"@sentinel/schemas": "workspace:*"
+		"@sentinel/logger": "workspace:*",
+		"@sentinel/schemas": "workspace:*",
+		"@sentinel/utils": "workspace:*"
 	}
 }

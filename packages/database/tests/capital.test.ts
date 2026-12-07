@@ -440,7 +440,7 @@ describe("order outcomes", () => {
 
 	test("writes 1d/5d outcomes once enough daily candles exist", async () => {
 		const { evaluateCapitalOrderOutcomes } =
-			await import("../../../services/scheduler/src/workers/capital/outcomes");
+			await import("../../../services/worker/src/handlers/stocks/outcomes");
 		await clearCapitalPaperBook(null);
 		const entryAt = new Date(Date.now() - 5 * 86_400_000);
 		const [order] = await db
@@ -484,6 +484,39 @@ describe("order outcomes", () => {
 		expect(byHorizon.get("1d")?.returnPct).toBeCloseTo(1, 5);
 		expect(byHorizon.get("5d")?.returnPct).toBeCloseTo(5, 5);
 		expect(byHorizon.get("20d")).toBeUndefined();
+
+		// Already-written horizons are skipped, not recomputed: a second
+		// run over the same lookback writes nothing.
+		expect(await evaluateCapitalOrderOutcomes("paper")).toBe(0);
+
+		// ...but a horizon that only becomes computable later (20d, once
+		// enough candles exist) is still written, without touching the
+		// horizons already recorded.
+		await db.insert(capitalMarketCandles).values(
+			Array.from({ length: 15 }, (_, index) => {
+				const close = 106 + index;
+				return {
+					stockId: OUTCOME_STOCK_ID,
+					intervalMinutes: 1_440,
+					bucketStart: new Date(entryAt.getTime() + (index + 5) * 86_400_000),
+					open: String(close),
+					high: String(close + 1),
+					low: String(close - 1),
+					close: String(close),
+					samples: 1,
+				};
+			}),
+		);
+		expect(await evaluateCapitalOrderOutcomes("paper")).toBe(1);
+		const rowsAfter = await db
+			.select()
+			.from(capitalOrderOutcomes)
+			.where(eq(capitalOrderOutcomes.orderId, order?.id ?? ""));
+		const byHorizonAfter = new Map(rowsAfter.map((row) => [row.horizon, row]));
+		expect(byHorizonAfter.get("1d")?.returnPct).toBeCloseTo(1, 5);
+		expect(byHorizonAfter.get("5d")?.returnPct).toBeCloseTo(5, 5);
+		expect(byHorizonAfter.get("20d")?.returnPct).toBeCloseTo(20, 5);
+
 		// Keep the table clean for the next suite.
 		await db
 			.delete(capitalMarketCandles)

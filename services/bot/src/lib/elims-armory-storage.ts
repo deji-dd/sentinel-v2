@@ -5,10 +5,11 @@ import {
 	type ElimsItemRequestConfig,
 	eq,
 	getArmoryStock,
+	getElimsItemRequestsConfig,
 	type ItemStock,
 	or,
+	saveElimsItemRequestsConfig,
 	sql,
-	systemStates,
 	tornItems,
 	type WhitelistedItem,
 } from "@sentinel/database";
@@ -32,7 +33,6 @@ import {
 	type ParsedDepositLog,
 } from "./torn-log-parser";
 
-const ELIMS_ITEM_REQUESTS_CONFIG_ID = "elims:item_requests_config";
 const ITEMS_PER_PAGE = 10;
 
 export { getArmoryStock, type ItemStock };
@@ -146,11 +146,7 @@ export async function buildArmoryStorageEmbed(
 	embed: EmbedBuilder;
 	row: ActionRowBuilder<ButtonBuilder>;
 }> {
-	const [state] = await db
-		.select()
-		.from(systemStates)
-		.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-	const config = state?.data as unknown as ElimsItemRequestConfig | undefined;
+	const config = await getElimsItemRequestsConfig();
 
 	const stockMap = guildId
 		? await getArmoryStock(guildId, false)
@@ -339,12 +335,7 @@ async function performArmoryStorageChannelUpdate(
 	options?: { resend?: boolean; page?: number },
 ): Promise<void> {
 	try {
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-
-		const config = state?.data as unknown as ElimsItemRequestConfig | undefined;
+		const config = await getElimsItemRequestsConfig();
 		if (!config?.storageChannelId) return;
 
 		const targetGuildId = guildId ?? client.guilds.cache.first()?.id;
@@ -398,22 +389,7 @@ async function performArmoryStorageChannelUpdate(
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.insert(systemStates)
-				.values({
-					id: ELIMS_ITEM_REQUESTS_CONFIG_ID,
-					init: true,
-					data: updatedConfig as unknown as Record<string, unknown>,
-					createdAt: new Date(),
-					updatedAt: new Date(),
-				})
-				.onConflictDoUpdate({
-					target: systemStates.id,
-					set: {
-						data: updatedConfig as unknown as Record<string, unknown>,
-						updatedAt: new Date(),
-					},
-				});
+			await saveElimsItemRequestsConfig(updatedConfig);
 			return;
 		}
 
@@ -446,22 +422,7 @@ async function performArmoryStorageChannelUpdate(
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.insert(systemStates)
-				.values({
-					id: ELIMS_ITEM_REQUESTS_CONFIG_ID,
-					init: true,
-					data: updatedConfig as unknown as Record<string, unknown>,
-					createdAt: new Date(),
-					updatedAt: new Date(),
-				})
-				.onConflictDoUpdate({
-					target: systemStates.id,
-					set: {
-						data: updatedConfig as unknown as Record<string, unknown>,
-						updatedAt: new Date(),
-					},
-				});
+			await saveElimsItemRequestsConfig(updatedConfig);
 		}
 	} catch (err) {
 		logger.error("Error updating elims armory storage channel:", err);
@@ -577,11 +538,7 @@ export async function handleArmoryStorageChatMessage(
 	if (!message.channel.isSendable()) return;
 
 	try {
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-		const config = state?.data as unknown as ElimsItemRequestConfig | undefined;
+		const config = await getElimsItemRequestsConfig();
 
 		if (
 			!config?.storageChannelId ||

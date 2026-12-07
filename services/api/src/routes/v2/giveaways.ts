@@ -5,6 +5,7 @@ import {
 	desc,
 	type ElimsGiveawayConfig,
 	eq,
+	getElimsGuildId,
 	giveawayEntries,
 	giveaways,
 	inArray,
@@ -12,23 +13,11 @@ import {
 } from "@sentinel/database";
 import { Elysia, t } from "elysia";
 
-import { syncElimsGiveawaysViaIpc } from "../../lib/bot-ipc";
+import { syncElimsGiveaways } from "../../lib/bot-events";
 import { authPlugin } from "../../middleware/auth";
 import { verifyElimsAdmin } from "./elims";
 
-const ELIMS_CONFIG_ID = "elims:guild_config";
 const ELIMS_GIVEAWAYS_CONFIG_ID = "elims:giveaways_config";
-
-async function getElimsGuildId(): Promise<string | null> {
-	const [existing] = await db
-		.select()
-		.from(systemStates)
-		.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-	if (!existing?.init || !existing.data) return null;
-	const data = existing.data as { guildId?: string };
-	return data.guildId ?? null;
-}
 
 export const giveawayRoutes = new Elysia({ prefix: "/elims/giveaways" })
 	.use(authPlugin)
@@ -118,7 +107,7 @@ export const giveawayRoutes = new Elysia({ prefix: "/elims/giveaways" })
 				});
 
 			// Notify bot to update or ensure giveaway embeds
-			void syncElimsGiveawaysViaIpc(guildId);
+			void syncElimsGiveaways(guildId);
 
 			return { success: true, config: updatedConfig };
 		},
@@ -260,7 +249,7 @@ export const giveawayRoutes = new Elysia({ prefix: "/elims/giveaways" })
 				})
 				.where(eq(giveaways.id, params.id));
 
-			void syncElimsGiveawaysViaIpc(guildId);
+			void syncElimsGiveaways(guildId);
 
 			return { success: true };
 		},

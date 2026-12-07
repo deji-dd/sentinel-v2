@@ -64,9 +64,17 @@ export const TORN_ERROR_CODES: Record<number, string> = {
  * so the return type accepts either; `await`-ing a plain number is a no-op.
  */
 export type RateLimitTracker = {
-	waitIfNeeded(apiKey: string): Promise<void>;
+	waitIfNeeded(apiKey: string, signal?: AbortSignal): Promise<void>;
 	recordRequest(apiKey: string): Promise<void>;
 	getRequestCount?(apiKey: string): number | Promise<number>;
+	/**
+	 * Called whenever Torn rejects a request with code 5 ("Too many
+	 * requests") — i.e. the tracker's window allowed a request that Torn
+	 * refused, the cross-process breach signal for in-process limiters.
+	 * Optional so existing trackers keep working; `UserRateLimiter`
+	 * implements it. Receives the same key `waitIfNeeded` was given.
+	 */
+	recordRateLimitBreach?(apiKey: string): void | Promise<void>;
 };
 
 /**
@@ -76,6 +84,16 @@ export type TornApiConfig = {
 	rateLimitTracker?: RateLimitTracker;
 	timeout?: number;
 	onInvalidKey?: (apiKey: string, errorCode: number) => Promise<void>;
+	/**
+	 * Called with the request's rate-limit key whenever Torn answers code 5
+	 * ("Too many requests"). For clients driven through a manager that
+	 * enforces limits itself (no `rateLimitTracker`), this is how breaches
+	 * still reach the limiter's instrumentation. When both a tracker with
+	 * `recordRateLimitBreach` and this callback are configured, both are
+	 * invoked — wire only one. Instrumentation failures never fail the
+	 * request: hook errors are swallowed.
+	 */
+	onRateLimitBreach?: (rateLimitKey: string) => void | Promise<void>;
 	/**
 	 * Retry attempts for transient failures (network, timeout, rate limit).
 	 * Defaults to 3. Set to 1 for opportunistic work that can be skipped and
