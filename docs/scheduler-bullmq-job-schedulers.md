@@ -422,10 +422,10 @@ so pattern/tz compatibility is tested, not assumed.
 
 ## 6. Go / no-go criteria and recommended sequence
 
-**Decision today: WP3 implemented (§8); wave-1 hourly workers flagged
-ahead of WP4 by operator decision. Remaining before further waves:
-G3 duration evidence (sub-hourly), G5/G6 (WP4), G8 observation +
-rollback drill.**
+**Decision today: WP3 implemented (§8); plain-cron waves 1–5 flagged
+ahead of WP4 by operator decision. Remaining: G8 observation +
+rollback drill, the fixed-interval wave analysis, and the adaptive
+programme (§7.4).**
 "Clearly wins" is currently true only for plain fixed cron on the
 availability axis (§3.1, §5B); failure/deadline semantics are now covered
 by WP1/WP2 (G1/G2 below), but overlap serialisation (§3.4) still has no
@@ -439,8 +439,8 @@ BullMQ equivalent.
 | G2 Deadline                | Worker derives the per-worker deadline on pickup when the envelope has none (shared timeout source of truth); cooperative-handler signal fires at budget for a canary-shaped job; long-timeout workers excluded until their budgets are in the map                                                            | **Pass (WP2 landed)** — shared `WORKER_TIMEOUT_BUDGETS_MS` map (all 37 workers, budgets guarded against the registry); worker derives `processedOn + budget` when the envelope has none; signal-timing/stale-pickup tested                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | G3 Overlap                 | For each candidate: p95 handler duration ≪ cadence (from job durations / `worker_state`), or a written idempotency argument for concurrent cycles. Daily/hourly pass trivially; 1-minute crons need the data                                                                                                  | **Unknown** — not yet measured per worker                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | G4 Overdue re-upsert guard | Boot reconcile does not drop an overdue pending tick: if `getJobScheduler().next <= now` and its job is delayed/waiting/active, skip that upsert. Test: worker down → producer restart → worker return ⇒ exactly 1 late run (extends §5B with a producer restart in the gap)                                  | **Pass (WP3)** — guarded reconcile (§8.2) skips matching-but-overdue schedulers whose pending job still exists; integration-tested (worker down → producer restart reconcile → exactly one late run, no burst)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| G5 Force-run path          | API + trigger CLI force-run a migrated canary exactly once, including at a tick boundary; no double side-effect run. `subversive:recruitment` excluded until its DB-flag coupling is redesigned                                                                                                               | **Not prototyped**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| G6 Status parity           | Scheduler `/health` and trigger CLI show migrated workers' schedule/next/last/failure state (synthesised from Redis) or an explicit signed-off exception with replacement alerting on failed jobs                                                                                                             | **Fail** — migrated workers would vanish from `/health`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| G5 Force-run path          | API + trigger CLI force-run a migrated canary exactly once, including at a tick boundary; no double side-effect run. `subversive:recruitment` excluded until its DB-flag coupling is redesigned                                                                                                               | **Pass (WP4)** — the scheduler-event consumer promotes the next scheduled tick (waiting out any active cycle first, bounded by the worker timeout budget; deduped one-off fallback when the definition is missing); unit + real-Redis integration tested. The trigger-CLI row display remains the G6 half under WP4                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| G6 Status parity           | Scheduler `/health` and trigger CLI show migrated workers' schedule/next/last/failure state (synthesised from Redis) or an explicit signed-off exception with replacement alerting on failed jobs                                                                                                             | **Pass (WP4)** — scheduler `/health` synthesizes live next/previous-slot + retained-failure state from Redis (`bullmqWorkers`), and the trigger CLI merges live Redis times over the stale DB rows; failure recency still comes from the lane queues' recent-failed counts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | G7 Redis durability        | Production Redis persistence/replication confirmed (definitions survive a Redis restart), **or** accepted risk recorded: scheduler boot recreates definitions from the registry and `getJobSchedulersCount` vs expected is alerted                                                                            | **Pass (config-verified 2026-12-07)** — prod Redis runs `--appendonly yes` on the persistent `redis_data` volume (`aof_enabled:1`), so definitions survive a Redis restart; no restart drill performed against prod                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | G8 Canary + rollback       | One low-risk worker migrated (suggested first: `stocks:ml_health` — hourly, plain pattern, short/idempotent scoring, no boot flags) for ≥7 days with tick-time/count/failure comparison vs expected pattern; rollback = `removeJobScheduler` + re-enable the runner registry entry (runner code retained)     | **In progress** — wave-1 hourly workers flagged ahead of WP4 by operator decision (2026-12-07); ≥7-day observation and rollback drill still to complete                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | G9 Disable parity          | `DISABLED_WORKERS`/`enabled:false` at boot ⇒ no upsert **and** existing definition removed; tested                                                                                                                                                                                                            | **Pass (WP3)** — boot reconcile removes definitions for disabled/unflagged registered workers; unit + integration tested (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -500,10 +500,12 @@ BullMQ equivalent.
    checks), `removeJobScheduler` for disabled workers, and template options
    (`removeOnComplete: true`, bounded `removeOnFail`, attempts/backoff per
    worker) — behind a registry flag, default off. **Scoped in §8.**
-4. **WP4 (G5, G6):** force-run via one-off enqueue from the scheduler-event
-   consumer (worker-side consumer is a follow-up), `/health` synthesis from
-   `getJobSchedulers`, trigger-CLI merge. Canary `stocks:ml_health` (G8)
-   only after WP1–WP4.
+4. **WP4 (G5, G6):** G5 landed — force-run promotes the next scheduled
+   tick from the scheduler-event consumer (waiting out any active
+   cycle; deduped one-off fallback when the definition is missing).
+   Remaining: G6 `/health` synthesis from `getJobSchedulers` and the
+   trigger-CLI merge (CLI rows for migrated workers still read the
+   stale DB schedule rows).
 
 ## 7. Decision (2026-12-07): gated mixture of replica (option 2) + BullMQ job schedulers (option 3)
 
@@ -648,10 +650,38 @@ building it for all nine.
 > G4/G9/G1-template are evidenced by automated tests (unit + real-Redis
 > integration, incl. the Phase D rerun); G7 is config-verified on prod
 > (AOF + persistent volume; no restart drill performed). Remaining
-> before further waves: WP4 (G5 force-run, G6 status synthesis), G3
-> duration evidence for sub-hourly workers, G8 observation/rollback
-> drill. Force-run for flagged workers returns an explicit unsupported
-> error until WP4.
+> before further waves: WP4/G6 (status synthesis + trigger-CLI merge),
+> G3 duration evidence for sub-hourly workers, G8 observation/rollback
+> drill. **Update (WP4/G5):** force-run for flagged workers is
+> implemented — the next scheduled tick is promoted to run immediately
+> (waiting for any active cycle to finish first, deduped one-off
+> fallback when no scheduler definition exists).
+> **Update (WP4/G6 + wave 2):** status synthesis and the trigger-CLI
+> merge landed; the three plain 5-minute cron workers
+> (`stocks:accounting`, `stocks:reconcile`, `subversive:stock_alerts`)
+> are flagged `bullmq` on prod duration evidence (~0.1–2.2s average
+> vs 300s cadence). The 1-minute wave (`stocks:engine`,
+> `stocks:alerts`, `subversive:shoplifting_alerts`) is likewise
+> flagged on 38-cycle prod averages (2.7s / 0.08s / 0.11s vs 60s
+> cadence — ≥22× margin).
+> **Update (waves 4–5):** plain daily/hourly cron (maintenance,
+> retention, territory_data, references, bot:verification,
+> personal:reference_sync), daily_digest (skipBootRun is native to
+> pattern upserts), bounty_finder (6-field pattern, prod ~11.5s vs
+> 300s), and the bootRun pair history/ml:train (WP3.1 bootstrap) are
+> flagged — 18 of 35 active workers tick from Redis. Remaining
+> runners: the fixed-interval ten (incl. recruitment's forceRun-flag
+> coupling) and the 9 adaptive workers (§7.4).
+> **Operator decisions (2026-12-07):** snapshot_ingestion migrates to
+> an explicit daily cron at 05:00 UTC (after the 04:00 maintenance
+> window); recruitment's forceRun-flag coupling gets redesigned
+> (force instruction carried by the job, consumed-and-cleared by the
+> handler) when its wave comes; territory_activity/chain_monitor
+> tier quantisation (always rounding up) is acceptable; elims
+> workers stay disabled until the event returns (Sept 2027) and
+> migrate last with the adaptive group; housekeeping approved —
+> periodic reconcile after the interval wave, and boot-delay/stagger
+> cleanup once the runner set is empty.
 
 WP3 is the boot-time BullMQ job-scheduler path. WP3 exit = reconcile +
 templates + partition + disable parity implemented and tested, Phase D

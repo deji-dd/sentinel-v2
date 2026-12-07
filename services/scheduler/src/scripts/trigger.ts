@@ -2,6 +2,9 @@ import { asc, db, workerSchedules } from "@sentinel/database";
 import { enqueueSchedulerEvent } from "@sentinel/queue";
 import { Logger } from "@sentinel/utils";
 
+import { mergeBullmqScheduleTimes } from "../lib/bullmq-schedulers";
+import { getBullmqScheduledWorkers } from "../workers/registry";
+
 const logger = new Logger("WorkerTriggerCLI");
 
 // ─── ANSI helpers ────────────────────────────────────────────────────────────
@@ -211,8 +214,19 @@ async function main() {
 	w(`${cyan}${bold}${"═".repeat(60)}${reset}\n\n`);
 
 	// ── Load workers ──
-	const schedules = await db.query.workerSchedules.findMany({
+	const dbSchedules = await db.query.workerSchedules.findMany({
 		orderBy: [asc(workerSchedules.id)],
+	});
+	// BullMQ-scheduled workers no longer write DB schedule rows; merge
+	// their live next/last-scheduled times from Redis so the list does
+	// not show frozen runner-era times (WP4/G6). Falls back to the DB
+	// rows untouched if Redis is unreachable.
+	const schedules = await mergeBullmqScheduleTimes(
+		dbSchedules,
+		getBullmqScheduledWorkers(),
+	).catch((err) => {
+		logger.warn("Could not merge BullMQ schedule times from Redis:", err);
+		return dbSchedules;
 	});
 
 	if (schedules.length === 0) {

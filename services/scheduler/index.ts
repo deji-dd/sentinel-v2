@@ -22,6 +22,7 @@ import { Logger } from "@sentinel/utils";
 import {
 	getBullmqSchedulerStatus,
 	reconcileBullmqSchedulers,
+	synthesizeBullmqWorkerStatuses,
 } from "./src/lib/bullmq-schedulers";
 import { startHealthchecksHeartbeat } from "./src/lib/healthchecks-heartbeat";
 import {
@@ -31,6 +32,7 @@ import {
 } from "./src/lib/scheduler";
 import { startSchedulerEventWorker } from "./src/lib/scheduler-event-worker";
 import {
+	getBullmqScheduledWorkers,
 	REGISTERED_WORKERS,
 	startRegisteredWorkers,
 } from "./src/workers/registry";
@@ -119,7 +121,7 @@ async function main() {
 			[SCHEDULER_EVENT_QUEUE_NAME]: getSchedulerEventQueue(),
 		},
 		degraded: isDegraded,
-		payload: () => {
+		payload: async () => {
 			const runners = getAllRunnerStatuses();
 			const iso = (ts: number | null) =>
 				ts ? new Date(ts).toISOString() : null;
@@ -127,6 +129,11 @@ async function main() {
 				workerCount,
 				activeRunnersCount: runners.length,
 				bullmqSchedulers: getBullmqSchedulerStatus(),
+				// Live Redis synthesis for migrated workers (WP4/G6):
+				// next tick + previous scheduled slot + retained failures.
+				bullmqWorkers: await synthesizeBullmqWorkerStatuses(
+					getBullmqScheduledWorkers(),
+				),
 				cycleCounters: getRunnerCycleCounters(),
 				runners: runners.map((r) => ({
 					worker: r.worker,

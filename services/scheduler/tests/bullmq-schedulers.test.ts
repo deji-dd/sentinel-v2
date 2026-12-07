@@ -5,10 +5,14 @@ import type { JobLane, SentinelQueue } from "@sentinel/queue";
 import {
 	buildTemplate,
 	type BullmqWorkerDefinition,
+	forceRunBullmqScheduledWorker,
 	getBullmqSchedulerStatus,
 	type JobSchedulerJsonLike,
+	mergeBullmqScheduleTimes,
+	previousSlotMs,
 	reconcileBullmqSchedulers,
 	resetBullmqSchedulerStatusForTests,
+	synthesizeBullmqWorkerStatuses,
 } from "../src/lib/bullmq-schedulers";
 import {
 	getBullmqScheduledWorkers,
@@ -42,20 +46,34 @@ type UpsertCall = {
 class FakeQueue {
 	schedulers = new Map<string, JobSchedulerJsonLike>();
 	jobStates = new Map<string, string>();
+	failedJobs: Array<{
+		name: string;
+		failedReason: string;
+		finishedOn: number;
+	}> = [];
 	upserts: UpsertCall[] = [];
 	removals: string[] = [];
 	failUpsertFor: string | null = null;
+
+	async getJobs(types: string[] = []) {
+		return types.includes("failed") ? this.failedJobs : [];
+	}
 
 	seed(entry: JobSchedulerJsonLike): void {
 		this.schedulers.set(entry.id ?? entry.key, entry);
 	}
 
-	seedMatching(def: BullmqWorkerDefinition, next: number): void {
+	seedMatching(
+		def: BullmqWorkerDefinition,
+		next: number,
+		iterationCount = 2,
+	): void {
 		const template = buildTemplate(def);
 		const entry: JobSchedulerJsonLike = {
 			key: def.id,
 			name: template.name,
 			next,
+			iterationCount,
 			template: { data: template.data, opts: template.opts },
 		};
 		if ("pattern" in template.repeatOpts) {
@@ -187,11 +205,27 @@ describe("buildTemplate", () => {
 describe("BullMQ registry partition", () => {
 	test("getBullmqScheduledWorkers returns the flagged, enabled workers", () => {
 		expect(getBullmqScheduledWorkers().map((w) => w.id)).toEqual([
+			"system:maintenance",
+			"system:retention",
+			"torn:territory_data",
+			"torn:references",
+			"bot:verification",
+			"personal:reference_sync",
+			"subversive:bounty_finder",
+			"stocks:engine",
+			"stocks:history",
 			"stocks:ml",
+			"stocks:ml:train",
 			"stocks:ml_health",
+			"stocks:accounting",
+			"stocks:alerts",
+			"stocks:daily_digest",
+			"stocks:reconcile",
+			"subversive:stock_alerts",
+			"subversive:shoplifting_alerts",
 		]);
 		expect(isBullmqScheduledWorker("stocks:ml_health")).toBe(true);
-		expect(isBullmqScheduledWorker("stocks:engine")).toBe(false);
+		expect(isBullmqScheduledWorker("bot:monitoring")).toBe(false);
 		expect(isBullmqScheduledWorker("no:such_worker")).toBe(false);
 	});
 
@@ -201,7 +235,23 @@ describe("BullMQ registry partition", () => {
 			process.env.DISABLED_WORKERS = "stocks:ml_health";
 			expect(isBullmqScheduledWorker("stocks:ml_health")).toBe(false);
 			expect(getBullmqScheduledWorkers().map((w) => w.id)).toEqual([
+				"system:maintenance",
+				"system:retention",
+				"torn:territory_data",
+				"torn:references",
+				"bot:verification",
+				"personal:reference_sync",
+				"subversive:bounty_finder",
+				"stocks:engine",
+				"stocks:history",
 				"stocks:ml",
+				"stocks:ml:train",
+				"stocks:accounting",
+				"stocks:alerts",
+				"stocks:daily_digest",
+				"stocks:reconcile",
+				"subversive:stock_alerts",
+				"subversive:shoplifting_alerts",
 			]);
 		} finally {
 			if (orig === undefined) delete process.env.DISABLED_WORKERS;
@@ -221,6 +271,54 @@ describe("reconcileBullmqSchedulers", () => {
 		expect(standard.upserts).toHaveLength(1);
 		expect(standard.upserts[0]?.id).toBe(cronDef.id);
 		expect(getBullmqSchedulerStatus().present).toBe(1);
+	});
+
+	test("bootRun worker bootstraps exactly once when its scheduler is created", async () => {
+		const standard = new FakeQueue();
+		const bootDef: BullmqWorkerDefinition = {
+			...cronDef,
+			id: "stocks:history",
+			bootRun: true,
+			minInitialDelayMs: 15_000,
+		};
+		const bootstrapped: string[] = [];
+		const created = await reconcileBullmqSchedulers([bootDef], {
+			queueForLane: fakeLanes({ standard }),
+			registeredWorkerIds: [bootDef.id],
+			enqueueBootOneOff: async (def) => {
+				bootstrapped.push(def.id);
+			},
+		});
+		expect(created.created).toEqual([bootDef.id]);
+		expect(created.bootstrapped).toEqual([bootDef.id]);
+		expect(bootstrapped).toEqual([bootDef.id]);
+
+		// Second reconcile (scheduler now exists): no second bootstrap.
+		bootstrapped.length = 0;
+		const again = await reconcileBullmqSchedulers([bootDef], {
+			queueForLane: fakeLanes({ standard }),
+			registeredWorkerIds: [bootDef.id],
+			enqueueBootOneOff: async (def) => {
+				bootstrapped.push(def.id);
+			},
+		});
+		expect(again.bootstrapped).toEqual([]);
+		expect(bootstrapped).toEqual([]);
+	});
+
+	test("non-bootRun creation never bootstraps", async () => {
+		const standard = new FakeQueue();
+		let calls = 0;
+		const summary = await reconcileBullmqSchedulers([cronDef], {
+			queueForLane: fakeLanes({ standard }),
+			registeredWorkerIds: [cronDef.id],
+			enqueueBootOneOff: async () => {
+				calls++;
+			},
+		});
+		expect(summary.created).toEqual([cronDef.id]);
+		expect(summary.bootstrapped).toEqual([]);
+		expect(calls).toBe(0);
 	});
 
 	test("matching scheduler with a future next is left unchanged (no upsert)", async () => {
@@ -326,5 +424,241 @@ describe("reconcileBullmqSchedulers", () => {
 		const status = getBullmqSchedulerStatus();
 		expect(status.present).toBe(0);
 		expect(status.missing).toEqual([cronDef.id]);
+	});
+});
+
+type FakeForceJob = {
+	id: string;
+	name: string;
+	state: string;
+	promote: () => Promise<void>;
+	getState: () => Promise<string>;
+};
+
+class FakeForceQueue {
+	schedulerNext: number | undefined;
+	jobs = new Map<string, FakeForceJob>();
+	promoted: string[] = [];
+
+	addJob(
+		id: string,
+		name: string,
+		state: string,
+		onPromote?: () => void,
+	): FakeForceJob {
+		const job: FakeForceJob = {
+			id,
+			name,
+			state,
+			promote: async () => {
+				this.promoted.push(id);
+				job.state = "waiting";
+				onPromote?.();
+			},
+			getState: async () => job.state,
+		};
+		this.jobs.set(id, job);
+		return job;
+	}
+
+	async getJobScheduler(id: string) {
+		return this.schedulerNext !== undefined
+			? { key: id, name: id, next: this.schedulerNext }
+			: undefined;
+	}
+
+	async getJob(id: string) {
+		return this.jobs.get(id);
+	}
+
+	async getJobs(types: string[] = []) {
+		return [...this.jobs.values()].filter((job) => types.includes(job.state));
+	}
+
+	asQueue(): SentinelQueue {
+		return this as unknown as SentinelQueue;
+	}
+}
+
+describe("forceRunBullmqScheduledWorker (WP4)", () => {
+	const def: BullmqWorkerDefinition = {
+		id: "test:force",
+		lane: "standard",
+		schedule: { type: "interval", seconds: 60 },
+	};
+	const queueFor = (queue: FakeForceQueue) => () => queue.asQueue();
+
+	test("promotes a delayed next tick to run immediately, exactly once", async () => {
+		const queue = new FakeForceQueue();
+		queue.schedulerNext = 1_000;
+		queue.addJob("repeat:test:force:1000", def.id, "delayed");
+
+		const result = await forceRunBullmqScheduledWorker(def, {
+			queueForLane: queueFor(queue),
+		});
+
+		expect(result.action).toBe("promoted");
+		expect(result.waitedForActive).toBe(false);
+		expect(queue.promoted).toEqual(["repeat:test:force:1000"]);
+	});
+
+	test("a waiting next tick is already-queued (no promote, no duplicate)", async () => {
+		const queue = new FakeForceQueue();
+		queue.schedulerNext = 1_000;
+		queue.addJob("repeat:test:force:1000", def.id, "waiting");
+
+		const result = await forceRunBullmqScheduledWorker(def, {
+			queueForLane: queueFor(queue),
+		});
+
+		expect(result.action).toBe("already-queued");
+		expect(queue.promoted).toEqual([]);
+	});
+
+	test("missing scheduler definition falls back to a deduped one-off", async () => {
+		const queue = new FakeForceQueue();
+		const enqueued: string[] = [];
+		const result = await forceRunBullmqScheduledWorker(def, {
+			queueForLane: queueFor(queue),
+			enqueueForceOneOff: async (d) => {
+				enqueued.push(d.id);
+			},
+		});
+
+		expect(result.action).toBe("one-off-enqueued");
+		expect(enqueued).toEqual([def.id]);
+	});
+
+	test("waits for the active cycle to finish, then promotes the next tick (no concurrent duplicate)", async () => {
+		const queue = new FakeForceQueue();
+		queue.schedulerNext = 2_000;
+		const active = queue.addJob("repeat:test:force:1000", def.id, "active");
+		let activeStateAtPromote: string | null = null;
+		// (typed explicitly: assigned from the promote callback below)
+		queue.addJob("repeat:test:force:2000", def.id, "delayed", () => {
+			activeStateAtPromote = active.state;
+		});
+		setTimeout(() => {
+			active.state = "completed";
+			queue.jobs.delete(active.id);
+		}, 30);
+
+		const result = await forceRunBullmqScheduledWorker(def, {
+			queueForLane: queueFor(queue),
+			pollIntervalMs: 5,
+			timeoutMs: 2_000,
+		});
+
+		expect(result.action).toBe("promoted");
+		expect(result.waitedForActive).toBe(true);
+		expect(queue.promoted).toEqual(["repeat:test:force:2000"]);
+		expect(String(activeStateAtPromote)).toBe("completed");
+	});
+
+	test("times out when the active cycle never finishes", async () => {
+		const queue = new FakeForceQueue();
+		queue.schedulerNext = 2_000;
+		queue.addJob("repeat:test:force:1000", def.id, "active");
+		queue.addJob("repeat:test:force:2000", def.id, "delayed");
+
+		await expect(
+			forceRunBullmqScheduledWorker(def, {
+				queueForLane: queueFor(queue),
+				pollIntervalMs: 5,
+				timeoutMs: 40,
+			}),
+		).rejects.toThrow("Timed out");
+		expect(queue.promoted).toEqual([]);
+	});
+});
+
+describe("previousSlotMs", () => {
+	test("every workers: previous slot is next - every, once a tick has been scheduled", () => {
+		expect(
+			previousSlotMs(intervalDef, {
+				next: 1_000_000,
+				iterationCount: 3,
+				every: 30_000,
+			}),
+		).toBe(970_000);
+		expect(
+			previousSlotMs(intervalDef, {
+				next: 1_000_000,
+				iterationCount: 1,
+				every: 30_000,
+			}),
+		).toBeNull();
+		expect(previousSlotMs(intervalDef, undefined)).toBeNull();
+	});
+
+	test("cron workers: previous slot is the prior pattern tick", () => {
+		const next = Date.parse("2026-12-07T16:37:00.000Z");
+		expect(previousSlotMs(cronDef, { next, iterationCount: 2 })).toBe(
+			Date.parse("2026-12-07T15:37:00.000Z"),
+		);
+	});
+});
+
+describe("synthesizeBullmqWorkerStatuses + mergeBullmqScheduleTimes (G6)", () => {
+	const nextMs = Date.parse("2026-12-07T16:37:00.000Z");
+	const prevMs = Date.parse("2026-12-07T15:37:00.000Z");
+
+	test("synthesizes next/last-scheduled and retained-failure state per worker", async () => {
+		const standard = new FakeQueue();
+		standard.seedMatching(cronDef, nextMs, 2);
+		standard.failedJobs = [
+			{ name: cronDef.id, failedReason: "older boom", finishedOn: 1_000 },
+			{ name: cronDef.id, failedReason: "newest boom", finishedOn: 2_000 },
+			{
+				name: "stocks:engine",
+				failedReason: "other worker",
+				finishedOn: 3_000,
+			},
+		];
+		const fast = new FakeQueue();
+
+		const statuses = await synthesizeBullmqWorkerStatuses(
+			[cronDef, intervalDef],
+			{ queueForLane: fakeLanes({ standard, fast }) },
+		);
+		const cron = statuses.find((s) => s.worker === cronDef.id);
+		expect(cron?.nextRunAt).toBe("2026-12-07T16:37:00.000Z");
+		expect(cron?.lastScheduledAt).toBe("2026-12-07T15:37:00.000Z");
+		expect(cron?.iterationCount).toBe(2);
+		expect(cron?.retainedFailedCount).toBe(2);
+		expect(cron?.lastError).toBe("newest boom");
+		expect(cron?.lastFailureAt).toBe(new Date(2_000).toISOString());
+
+		const interval = statuses.find((s) => s.worker === intervalDef.id);
+		expect(interval?.nextRunAt).toBeNull();
+		expect(interval?.lastScheduledAt).toBeNull();
+		expect(interval?.retainedFailedCount).toBe(0);
+	});
+
+	test("merge replaces stale DB times for BullMQ workers only", async () => {
+		const standard = new FakeQueue();
+		standard.seedMatching(cronDef, nextMs, 2);
+		const stale = new Date(0);
+		const rows = [
+			{ id: cronDef.id, lastRunAt: stale, nextRunAt: stale },
+			{ id: "stocks:engine", lastRunAt: stale, nextRunAt: stale },
+		];
+		const merged = await mergeBullmqScheduleTimes(rows, [cronDef], {
+			queueForLane: fakeLanes({ standard }),
+		});
+		expect(merged[0]?.nextRunAt?.getTime()).toBe(nextMs);
+		expect(merged[0]?.lastRunAt?.getTime()).toBe(prevMs);
+		expect(merged[1]).toBe(rows[1]);
+	});
+
+	test("merge reads unknown (null) when the scheduler definition is missing", async () => {
+		const rows = [
+			{ id: cronDef.id, lastRunAt: new Date(0), nextRunAt: new Date(0) },
+		];
+		const merged = await mergeBullmqScheduleTimes(rows, [cronDef], {
+			queueForLane: fakeLanes({ standard: new FakeQueue() }),
+		});
+		expect(merged[0]?.nextRunAt).toBeNull();
+		expect(merged[0]?.lastRunAt).toBeNull();
 	});
 });

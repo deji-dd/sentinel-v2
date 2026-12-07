@@ -17,6 +17,7 @@ type AddCall = {
 		attempts: number;
 		removeOnComplete: boolean;
 		removeOnFail: boolean;
+		delay?: number;
 	};
 };
 
@@ -144,6 +145,26 @@ describe("enqueueOneOffJob", () => {
 
 		expect(fake.addCalls[0]?.envelope.correlationId).toBe("request-1");
 		expect(fake.addCalls[0]?.options.jobId).toBe("oneoff-request-1");
+	});
+
+	test("passes delayMs through as BullMQ delay (bootRun bootstrap)", async () => {
+		const fake = createFakeQueue();
+
+		await enqueueOneOffJob(
+			"slow",
+			"stocks:history",
+			{},
+			{
+				dedupeId: "scheduled-stocks-history",
+				delayMs: 15_000,
+				createQueue: () => fake.queue,
+			},
+		);
+
+		expect(fake.addCalls[0]?.options.delay).toBe(15_000);
+		expect(fake.addCalls[0]?.options.jobId).toBe(
+			"oneoff-scheduled-stocks-history",
+		);
 	});
 
 	test("routes the enqueue to the requested lane's queue factory", async () => {
