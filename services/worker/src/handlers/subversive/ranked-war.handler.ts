@@ -913,9 +913,21 @@ async function broadcastRwPrimaryDisplays(
 			updatedAt: nowMs,
 		};
 
-		void enqueueBotEvent("subversive_rw_displays_update", payload).catch(
-			(err) => logger.warn("Could not enqueue RW display update:", err),
-		);
+		// Deterministic correlationId = BullMQ jobId: while an update for
+		// this faction+war is still waiting/active in bot-events, a
+		// repeat broadcast collapses onto it instead of queueing another
+		// full Discord edit round. The queued payload can lag one
+		// broadcast cycle (the heartbeat re-broadcasts current buckets),
+		// which is fine for latest-wins displays and keeps the
+		// concurrency-1 bot-events queue from accumulating stale edits
+		// during 1s-cycle active wars. The idle "no_war" clear above
+		// deliberately passes no correlationId (always unique) so it can
+		// never be deduped behind a stale active-war update.
+		void enqueueBotEvent(
+			"subversive_rw_displays_update",
+			payload,
+			`rw-displays:${factionId}:${payload.warId}`,
+		).catch((err) => logger.warn("Could not enqueue RW display update:", err));
 	}
 }
 
@@ -1021,9 +1033,13 @@ async function broadcastRwTravelingDisplays(
 			updatedAt: nowMs,
 		};
 
-		void enqueueBotEvent("subversive_rw_traveling_update", payload).catch(
-			(err) => logger.warn("Could not enqueue RW display update:", err),
-		);
+		// Same per-faction+war dedupe as the primary displays (see the
+		// comment there).
+		void enqueueBotEvent(
+			"subversive_rw_traveling_update",
+			payload,
+			`rw-traveling:${factionId}:${payload.warId}`,
+		).catch((err) => logger.warn("Could not enqueue RW display update:", err));
 	}
 }
 
@@ -1108,9 +1124,13 @@ async function broadcastRwFriendlyDisplays(
 			updatedAt: nowMs,
 		};
 
-		void enqueueBotEvent("subversive_rw_friendly_update", payload).catch(
-			(err) => logger.warn("Could not enqueue RW display update:", err),
-		);
+		// Same per-faction+war dedupe as the primary displays (see the
+		// comment there).
+		void enqueueBotEvent(
+			"subversive_rw_friendly_update",
+			payload,
+			`rw-friendly:${factionId}:${snapshot.war.warId}`,
+		).catch((err) => logger.warn("Could not enqueue RW display update:", err));
 	}
 }
 

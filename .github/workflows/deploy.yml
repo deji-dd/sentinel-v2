@@ -260,7 +260,7 @@ jobs:
           ssh -o StrictHostKeyChecking=no ${SERVER_USER}@${SERVER_HOST} "bash -s" << EOF
             set -euo pipefail
             cd ${DEPLOY_DIR}
-            if ! curl -f --retry 10 --retry-delay 2 --retry-connrefused http://localhost:3002/api/health; then
+            if ! curl -f --retry 10 --retry-delay 2 --retry-connrefused --retry-all-errors http://localhost:3002/api/health; then
               echo "Healthcheck failed! Dumping container status and logs:"
               docker compose ps
               docker compose logs --tail 50
