@@ -198,7 +198,7 @@ export function PortfolioPage() {
 		<PageShell>
 			<PageHeader
 				title="Your portfolio"
-				description="Every deposit is its own lot, priced at NAV (Net Asset Value) when it was recorded."
+				description="Every deposit is its own lot, valued at the fund's current unit price when it was recorded."
 			/>
 
 			{error ? <ErrorBanner message={error} /> : null}
@@ -314,7 +314,7 @@ export function PortfolioPage() {
 			<div className="mt-4">
 				<SectionCard
 					title="Fund performance"
-					description="The public NAV line. Your own return includes your lots' payouts and is shown above."
+					description="The public unit-price line. Your own return includes your lots' payouts and is shown above."
 				>
 					<PerformanceChart points={portfolio?.performance ?? []} />
 				</SectionCard>

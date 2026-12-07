@@ -46,7 +46,6 @@ export const WORKER_TIMEOUT_BUDGETS_MS: Readonly<Record<string, number>> = {
 	"torn:territory_activity": 12_750, // 15s
 	"bot:monitoring": 51_000, // 60s
 	"personal:log_manager": 51_000, // 60s
-	"elims:team_tracker": 25_500, // 30s
 	"subversive:ffscouter_crawler": 12_750, // 15s
 	"subversive:ranked_war": 25_500, // 30s
 	"subversive:chain_monitor": 51_000, // 60s
@@ -58,7 +57,6 @@ export const WORKER_TIMEOUT_BUDGETS_MS: Readonly<Record<string, number>> = {
 
 	// Interval > 60s defaults (5 minutes).
 	"personal:state": 300_000,
-	"elims:member_stats": 300_000,
 	"subversive:recruitment": 300_000,
 	"subversive:membership_auditor": 300_000,
 	"subversive:target_finder": 300_000,

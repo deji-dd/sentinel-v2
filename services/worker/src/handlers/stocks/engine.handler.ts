@@ -801,6 +801,8 @@ function broadcastTradeAlert(input: {
 	rMultiple?: number | null;
 	heldDays?: number | null;
 	saleFeeBps?: number;
+	/** Order behind this alert; the bot stores the sent message ref on it. */
+	orderId?: string | null;
 }): void {
 	const isPaper = input.book === "paper";
 	const action = input.side === "buy" ? "Buy" : "Sell";
@@ -827,6 +829,9 @@ function broadcastTradeAlert(input: {
 			inline: true,
 		},
 		{ name: "Score", value: input.score.toFixed(1), inline: true },
+		// Plain digits, no thousands separators: the value is copied straight
+		// into Torn's buy/sell shares box.
+		{ name: "Shares", value: String(input.shares), inline: true },
 	];
 	if (
 		input.minPrice !== null &&
@@ -1023,6 +1028,7 @@ function broadcastTradeAlert(input: {
 		fields,
 		link: isPaper ? PAPER_DESK_URL : DESK_URL,
 		trade,
+		orderId: input.orderId ?? null,
 	});
 }
 
@@ -1590,6 +1596,7 @@ async function runBook(
 			broadcastTradeAlert({
 				book,
 				stockId: order.stockId,
+				orderId: order.id,
 				...stockMeta(order.stockId),
 				side: "sell",
 				shares,
@@ -1604,6 +1611,7 @@ async function runBook(
 			broadcastTradeAlert({
 				book,
 				stockId: order.stockId,
+				orderId: order.id,
 				...stockMeta(order.stockId),
 				side: "sell",
 				shares,
@@ -1770,6 +1778,7 @@ async function runBook(
 				broadcastTradeAlert({
 					book,
 					stockId: order.stockId,
+					orderId: order.id,
 					...stockMeta(order.stockId),
 					side: "sell",
 					shares: sale.shares,
@@ -1784,6 +1793,7 @@ async function runBook(
 				broadcastTradeAlert({
 					book,
 					stockId: order.stockId,
+					orderId: order.id,
 					...stockMeta(order.stockId),
 					side: "sell",
 					shares: sale.shares,
@@ -2051,6 +2061,7 @@ async function runBook(
 				broadcastTradeAlert({
 					book,
 					stockId: features.stockId,
+					orderId: order.id,
 					...stockMeta(features.stockId),
 					side: "buy",
 					shares: plan.shares,
@@ -2069,6 +2080,7 @@ async function runBook(
 				broadcastTradeAlert({
 					book,
 					stockId: features.stockId,
+					orderId: order.id,
 					...stockMeta(features.stockId),
 					side: "buy",
 					shares: plan.shares,
@@ -2111,12 +2123,17 @@ async function runBook(
 		const key = `${book}:${order.id}`;
 		const lastReminderAt = orderAlertReminderAt.get(key) ?? 0;
 		if (nowMs - lastReminderAt < reminderMs) continue;
+		const remainingShares = order.recommendedShares - order.filledShares;
+		if (remainingShares <= 0) continue;
 		broadcastTradeAlert({
 			book,
 			stockId: order.stockId,
+			orderId: order.id,
 			...stockMeta(order.stockId),
 			side: order.side === "sell" ? "sell" : "buy",
-			shares: order.recommendedShares,
+			// Remaining shares, so a partially filled order reminds with what
+			// is actually still to execute, not the original recommendation.
+			shares: remainingShares,
 			price: moneyToNumber(parseMoney(order.priceGuide)),
 			score: order.score,
 			stopPrice:

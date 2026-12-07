@@ -1,6 +1,7 @@
 import {
 	applyCapitalFill,
 	capitalFills,
+	capitalOrders,
 	capitalReconciliationIssues,
 	db,
 	eq,
@@ -11,6 +12,7 @@ import {
 } from "@sentinel/database";
 import type {
 	CapitalAlertPayload,
+	CapitalAlertReplacePayload,
 	CapitalBook,
 	CapitalPaperAlertPayload,
 } from "@sentinel/schemas";
@@ -146,7 +148,7 @@ async function sendToDestination(
 		}).catch((error) => {
 			logger.error("Could not record capital DM delivery result:", error);
 		});
-		return { channelId: null, messageId: message.id };
+		return { channelId: message.channelId, messageId: message.id };
 	} catch (error) {
 		const dmClosed = isDmClosedError(error);
 		await recordCapitalAlertDelivery(ownerId, {
@@ -159,18 +161,15 @@ async function sendToDestination(
 	}
 }
 
-/** Delivers one live capital alert (live only). */
-export async function handleCapitalAlert(
+/**
+ * Builds and sends one capital alert DM, then records where it landed:
+ * decision-issue alerts on their issue row, order alerts on the order (so a
+ * later fill can replace the original message).
+ */
+async function deliverCapitalAlert(
 	client: Client,
 	payload: CapitalAlertPayload,
-): Promise<void> {
-	if (
-		payload.kind !== "test" &&
-		!(await isCapitalAlertsEnabled(payload.book))
-	) {
-		logger.info(`Suppressed muted ${payload.book} alert: ${payload.title}`);
-		return;
-	}
+): Promise<{ channelId: string | null; messageId: string | null }> {
 	const embed = createBaseEmbed(
 		payload.title,
 		payload.body,
@@ -236,24 +235,100 @@ export async function handleCapitalAlert(
 		}
 	}
 
+	const sent = await sendToDestination(
+		client,
+		payload,
+		embed,
+		components,
+		files,
+	);
+	if (payload.decision && payload.decision.id) {
+		await db
+			.update(capitalReconciliationIssues)
+			.set({
+				discordChannelId: sent.channelId,
+				discordMessageId: sent.messageId,
+				updatedAt: new Date(),
+			})
+			.where(eq(capitalReconciliationIssues.id, payload.decision.id));
+	}
+	if (payload.orderId) {
+		await db
+			.update(capitalOrders)
+			.set({
+				discordChannelId: sent.channelId,
+				discordMessageId: sent.messageId,
+				updatedAt: new Date(),
+			})
+			.where(eq(capitalOrders.id, payload.orderId));
+	}
+	return sent;
+}
+
+/** Delivers one live capital alert (live only). */
+export async function handleCapitalAlert(
+	client: Client,
+	payload: CapitalAlertPayload,
+): Promise<void> {
+	if (
+		payload.kind !== "test" &&
+		!(await isCapitalAlertsEnabled(payload.book))
+	) {
+		logger.info(`Suppressed muted ${payload.book} alert: ${payload.title}`);
+		return;
+	}
 	try {
-		const sent = await sendToDestination(
-			client,
-			payload,
-			embed,
-			components,
-			files,
+		await deliverCapitalAlert(client, payload);
+	} catch (error) {
+		logger.error(
+			`Failed to deliver capital ${payload.book} alert '${payload.title}': ${error instanceof Error ? error.message : String(error)}`,
 		);
-		if (payload.decision && payload.decision.id) {
-			await db
-				.update(capitalReconciliationIssues)
-				.set({
-					discordChannelId: sent.channelId,
-					discordMessageId: sent.messageId,
-					updatedAt: new Date(),
-				})
-				.where(eq(capitalReconciliationIssues.id, payload.decision.id));
-		}
+	}
+}
+
+async function deleteCapitalAlertMessage(
+	client: Client,
+	channelId: string,
+	messageId: string,
+): Promise<void> {
+	try {
+		const channel = await client.channels.fetch(channelId).catch(() => null);
+		if (!channel?.isSendable()) return;
+		const message = await channel.messages.fetch(messageId).catch(() => null);
+		await message?.delete().catch(() => null);
+	} catch (error) {
+		logger.warn(
+			`Could not delete replaced capital alert message ${messageId}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+}
+
+/**
+ * Deletes the original alert message and sends its replacement (used when a
+ * live order fills: the stale open recommendation goes away and the filled
+ * alert takes its place). A failed delete never blocks the replacement.
+ */
+export async function handleCapitalAlertReplace(
+	client: Client,
+	replacement: CapitalAlertReplacePayload,
+): Promise<void> {
+	const payload = replacement.alert;
+	if (
+		payload.kind !== "test" &&
+		!(await isCapitalAlertsEnabled(payload.book))
+	) {
+		logger.info(`Suppressed muted ${payload.book} alert: ${payload.title}`);
+		return;
+	}
+	if (replacement.channelId && replacement.messageId) {
+		await deleteCapitalAlertMessage(
+			client,
+			replacement.channelId,
+			replacement.messageId,
+		);
+	}
+	try {
+		await deliverCapitalAlert(client, payload);
 	} catch (error) {
 		logger.error(
 			`Failed to deliver capital ${payload.book} alert '${payload.title}': ${error instanceof Error ? error.message : String(error)}`,

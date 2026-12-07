@@ -43,11 +43,50 @@ export async function resolveCapitalAccess(
 ): Promise<CapitalAccessContext> {
 	const isAdmin = isPlatformAdmin(user, ownerDiscordId);
 	if (isAdmin) {
+		// Admins still resolve to their own investor row when they have one:
+		// the platform owner is the operator investor, and without this the
+		// owner's /me portfolio and alert preferences resolved to nothing.
+		// Torn ID first (session value, else the Discord→Torn cache); the
+		// platform owner's Discord identity then falls back to the book's
+		// operator investor.
+		let tornId = user.tornId;
+		if (!tornId && user.discordId) {
+			const resolved = await resolveDiscordTornUser(user.discordId);
+			tornId = resolved?.tornId ?? null;
+		}
+		let investorId: string | null = null;
+		if (tornId) {
+			const [investor] = await db
+				.select({ id: capitalInvestors.id })
+				.from(capitalInvestors)
+				.where(
+					and(
+						eq(capitalInvestors.book, book),
+						eq(capitalInvestors.tornId, tornId),
+						eq(capitalInvestors.status, "active"),
+					),
+				)
+				.limit(1);
+			investorId = investor?.id ?? null;
+		}
+		if (!investorId && ownerDiscordId && user.discordId === ownerDiscordId) {
+			const [operator] = await db
+				.select({ id: capitalInvestors.id })
+				.from(capitalInvestors)
+				.where(
+					and(
+						eq(capitalInvestors.book, book),
+						eq(capitalInvestors.kind, "operator"),
+					),
+				)
+				.limit(1);
+			investorId = operator?.id ?? null;
+		}
 		return {
 			user,
-			tornId: user.tornId,
+			tornId,
 			role: "admin",
-			investorId: null,
+			investorId,
 			isAdmin,
 		};
 	}

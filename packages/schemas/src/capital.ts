@@ -882,6 +882,20 @@ export interface CapitalAlertPayload {
 	trade?: CapitalTradeContext;
 	/** Unit-price history for a generated chart on insight alerts. */
 	chart?: CapitalAlertChartContext;
+	/**
+	 * Order this alert is about, when it has one. The bot stores the sent
+	 * message's channel/id back onto the order so a later fill can replace
+	 * (delete + resend) the original message instead of leaving a stale
+	 * open recommendation in the owner's DMs.
+	 */
+	orderId?: string | null;
+}
+
+/** Deletes a previously sent alert message, then delivers `alert` instead. */
+export interface CapitalAlertReplacePayload {
+	channelId?: string | null;
+	messageId?: string | null;
+	alert: CapitalAlertPayload;
 }
 
 /** Deep link to a stock's owned-shares tab in Torn. */

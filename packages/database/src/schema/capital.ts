@@ -519,6 +519,13 @@ export const capitalOrders = pgTable(
 			withTimezone: true,
 			mode: "date",
 		}),
+		/**
+		 * Discord DM message that carried this order's alert, so a later fill
+		 * can replace (delete + resend) that message instead of leaving a stale
+		 * open recommendation in the owner's DMs.
+		 */
+		discordChannelId: text("discord_channel_id"),
+		discordMessageId: text("discord_message_id"),
 		createdAt,
 		updatedAt,
 	},
