@@ -70,7 +70,7 @@ describe("streamBulkVerificationRequest (bot side)", () => {
 		expect(envelope.payload.guildId).toBe("g1");
 		expect(addCalls[0]?.options).toEqual({
 			// Unified one-off job ID: the dedupe key is the requestId.
-			jobId: `oneoff:${requestId}`,
+			jobId: `oneoff-${requestId}`,
 			attempts: 1,
 			removeOnComplete: true,
 			removeOnFail: true,
