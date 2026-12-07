@@ -66,7 +66,7 @@ describe("enqueueOneOffJob", () => {
 		expect(call?.envelope.correlationId.length).toBeGreaterThan(0);
 		expect(call?.envelope.enqueuedAt).toBeGreaterThan(0);
 		expect(call?.options).toEqual({
-			jobId: "oneoff:reinitialize_crime_ledger",
+			jobId: "oneoff-reinitialize_crime_ledger",
 			attempts: 1,
 			removeOnComplete: true,
 			removeOnFail: true,
@@ -86,7 +86,7 @@ describe("enqueueOneOffJob", () => {
 		);
 
 		expect(fake.addCalls[0]?.options.jobId).toBe(
-			"oneoff:bulk_verification_request",
+			"oneoff-bulk_verification_request",
 		);
 	});
 
@@ -115,7 +115,12 @@ describe("enqueueOneOffJob", () => {
 			oneOffJobId("request-1"),
 			oneOffJobId("request-2"),
 		]);
-		expect(oneOffJobId("request-1")).toBe("oneoff:request-1");
+		expect(oneOffJobId("request-1")).toBe("oneoff-request-1");
+		// BullMQ rejects custom IDs containing ":" (unless exactly 3
+		// colon-separated parts): any colon in the dedupe key must be
+		// encoded away, or every enqueue throws.
+		expect(oneOffJobId("a:b:c")).toBe("oneoff-a-b-c");
+		expect(oneOffJobId("a:b:c")).not.toContain(":");
 		for (const call of fake.addCalls) {
 			expect(call.options.removeOnComplete).toBe(true);
 			expect(call.options.removeOnFail).toBe(true);
@@ -138,7 +143,7 @@ describe("enqueueOneOffJob", () => {
 		);
 
 		expect(fake.addCalls[0]?.envelope.correlationId).toBe("request-1");
-		expect(fake.addCalls[0]?.options.jobId).toBe("oneoff:request-1");
+		expect(fake.addCalls[0]?.options.jobId).toBe("oneoff-request-1");
 	});
 
 	test("routes the enqueue to the requested lane's queue factory", async () => {

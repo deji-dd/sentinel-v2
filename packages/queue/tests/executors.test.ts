@@ -127,7 +127,7 @@ describe("QueuedExecutor", () => {
 		// and the job removes itself on finish so the ID frees for the next
 		// tick while duplicate enqueues of the current tick collapse.
 		expect(call?.options.jobId).toBe(scheduledJobId(request.worker));
-		expect(call?.options.jobId).toBe("scheduled:torn:abroad_stocks");
+		expect(call?.options.jobId).toBe("scheduled-torn-abroad_stocks");
 		// attempts:1/removeOnFail:true is intentional for runner-origin
 		// jobs (runner owns retry; a retained failed job would swallow
 		// the next tick under this dedupe id) — BullMQ attempts/backoff
@@ -136,6 +136,35 @@ describe("QueuedExecutor", () => {
 		expect(call?.options.removeOnComplete).toBe(true);
 		expect(call?.options.removeOnFail).toBe(true);
 		expect(fake.waitCalls[0]).toBe(fake.queueEvents);
+	});
+
+	// Regression: BullMQ rejects custom job IDs containing ":" unless
+	// they split into exactly 3 parts. `scheduled:stocks:ml:train`
+	// (4 parts) threw "Custom Id cannot contain :" on every enqueue —
+	// that worker never ran and the scheduler health stayed degraded.
+	test("scheduledJobId never contains a colon (two-colon worker ids included)", () => {
+		expect(scheduledJobId("stocks:ml:train")).toBe("scheduled-stocks-ml-train");
+		expect(scheduledJobId("stocks:ml:train")).not.toContain(":");
+		expect(scheduledJobId("subversive:contract")).toBe(
+			"scheduled-subversive-contract",
+		);
+	});
+
+	test("isSchedulerOriginJob accepts both the new and legacy scheduled prefixes", async () => {
+		const { isSchedulerOriginJob } = await import("../src/timeouts");
+		expect(isSchedulerOriginJob({ id: "scheduled-stocks-ml-train" })).toBe(
+			true,
+		);
+		expect(
+			isSchedulerOriginJob({ id: "scheduled:subversive:contract" }),
+		).toBe(true);
+		expect(isSchedulerOriginJob({ id: "oneoff-request-1" })).toBe(false);
+		expect(
+			isSchedulerOriginJob({
+				id: "repeat:stocks-ml-health:1796651021844",
+				repeatJobKey: "repeat:stocks-ml-health",
+			}),
+		).toBe(true);
 	});
 
 	test("dedupes repeat enqueues of the same worker onto one scheduled job ID", async () => {
@@ -153,10 +182,10 @@ describe("QueuedExecutor", () => {
 
 		expect(fake.addCalls).toHaveLength(2);
 		expect(fake.addCalls[0]?.options.jobId).toBe(
-			"scheduled:torn:abroad_stocks",
+			"scheduled-torn-abroad_stocks",
 		);
 		expect(fake.addCalls[1]?.options.jobId).toBe(
-			"scheduled:torn:abroad_stocks",
+			"scheduled-torn-abroad_stocks",
 		);
 		// Correlation IDs remain per-cycle for tracing.
 		expect(fake.addCalls[0]?.envelope.correlationId).toBe(

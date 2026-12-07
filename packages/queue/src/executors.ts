@@ -99,7 +99,15 @@ export type QueuedExecutorOptions = {
  * after completion always publishes a fresh job.
  */
 export function scheduledJobId(worker: string): string {
-	return `scheduled:${worker}`;
+	// BullMQ rejects custom job IDs containing ":" unless the ID splits
+	// into exactly 3 colon-separated parts (repeat-job compatibility):
+	// `scheduled:stocks:ml:train` (4 parts) failed every enqueue with
+	// "Custom Id cannot contain :", which kept that one worker — and
+	// with it the scheduler's degraded health — permanently broken.
+	// Encode with dashes instead: zero colons, always valid. (The
+	// legacy `scheduled:<worker>` form is still recognised by
+	// `isSchedulerOriginJob` for jobs enqueued before this change.)
+	return `scheduled-${worker.replaceAll(":", "-")}`;
 }
 
 /**
