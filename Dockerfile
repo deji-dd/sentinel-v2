@@ -30,7 +30,6 @@ COPY packages/torn-api/package.json ./packages/torn-api/
 COPY packages/utils/package.json ./packages/utils/
 COPY services/api/package.json ./services/api/
 COPY services/bot/package.json ./services/bot/
-COPY services/scheduler/package.json ./services/scheduler/
 COPY services/worker/package.json ./services/worker/
 COPY web/dashboard/package.json ./web/dashboard/
 COPY web/tt-selector/package.json ./web/tt-selector/
@@ -50,9 +49,9 @@ RUN bun run scripts:build
 # (devDependencies), web/script sources and build caches stay behind and
 # never ship.
 #
-# One shared image serves api/bot/scheduler/worker (docker-compose overrides
+# One shared image serves api/bot/worker (docker-compose overrides
 # the command per service), so the API's runtime assets are copied from the
-# builder even though bot/scheduler/worker never read them: the built web
+# builder even though bot/worker never read them: the built web
 # dists and web/shared-assets that static-spa.ts serves, and the built
 # userscripts served from scripts/*.user.js. Everything else the builder
 # produced or copied in is pruned.
@@ -74,7 +73,6 @@ COPY packages/torn-api/package.json ./packages/torn-api/
 COPY packages/utils/package.json ./packages/utils/
 COPY services/api/package.json ./services/api/
 COPY services/bot/package.json ./services/bot/
-COPY services/scheduler/package.json ./services/scheduler/
 COPY services/worker/package.json ./services/worker/
 COPY web/dashboard/package.json ./web/dashboard/
 COPY web/tt-selector/package.json ./web/tt-selector/
