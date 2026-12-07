@@ -1,5 +1,5 @@
-import { db, workerSchedules } from "@sentinel/database";
 import {
+	armWorkerForceRun,
 	createSchedulerEventWorker,
 	type JobResult,
 	type SentinelWorker,
@@ -15,15 +15,9 @@ import { forceRunBullmqScheduledWorker } from "./bullmq-schedulers";
 
 const logger = new Logger("Scheduler", "SchedulerEvents");
 
-/** Arms the legacy `forceRun` DB flag consumed by handler-side gates (recruitment). */
+/** Arms the Redis `forceRun` flag consumed by handler-side gates (recruitment). */
 async function persistForceRunFlag(workerName: string): Promise<void> {
-	await db
-		.insert(workerSchedules)
-		.values({ id: workerName, forceRun: true })
-		.onConflictDoUpdate({
-			target: workerSchedules.id,
-			set: { forceRun: true },
-		});
+	await armWorkerForceRun(workerName);
 }
 
 /**

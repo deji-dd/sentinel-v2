@@ -14,7 +14,7 @@
  * Values are the runner's *effective* budgets (registry `timeoutMs` where
  * set, else the runner defaults: cron 5m; interval ≤60s → 85% of cadence
  * (floor 5s); interval >60s → 5m), transcribed for all 37 registered
- * workers. `services/scheduler/tests/registry.test.ts` guards this map
+ * workers. `services/worker/tests/registry.test.ts` guards this map
  * against the registry so the two cannot drift silently — change the
  * registry and this map together.
  */

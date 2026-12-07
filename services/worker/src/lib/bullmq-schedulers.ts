@@ -36,7 +36,7 @@ import { captureException } from "@sentinel/sentry";
 import { Logger } from "@sentinel/utils";
 import { Cron } from "croner";
 
-import type { RetryPolicy, RunnerSchedule } from "./scheduler";
+import type { RetryPolicy, RunnerSchedule } from "./scheduler-types";
 
 const logger = new Logger("Scheduler", "BullmqSchedulers");
 
@@ -931,43 +931,6 @@ export async function synthesizeBullmqWorkerStatuses(
 			lastFailureAt: failed?.lastFailureAt
 				? new Date(failed.lastFailureAt).toISOString()
 				: null,
-		};
-	});
-}
-
-/**
- * Replaces stale `worker_schedules` times with live Redis times for
- * BullMQ-scheduled workers (trigger-CLI display, WP4/G6). Runner rows
- * pass through untouched; rows on lanes whose Redis read failed also
- * pass through (stale beats falsely-empty during an outage). A
- * BullMQ-scheduled row with no Redis definition reads as unknown
- * (null times) rather than a frozen runner-era timestamp.
- */
-export async function mergeBullmqScheduleTimes<
-	T extends { id: string; lastRunAt: Date | null; nextRunAt: Date | null },
->(
-	rows: readonly T[],
-	definitions: readonly BullmqWorkerDefinition[],
-	options: { queueForLane?: (lane: JobLane) => SentinelQueue } = {},
-): Promise<T[]> {
-	if (definitions.length === 0) return [...rows];
-	const queueForLane = options.queueForLane ?? defaultQueueForLane;
-	const { byWorker, failedLanes } = await fetchSchedulersByLane(
-		definitions,
-		queueForLane,
-		false,
-	);
-	const defById = new Map(definitions.map((d) => [d.id, d]));
-	return rows.map((row) => {
-		const definition = defById.get(row.id);
-		if (!definition) return row;
-		if (failedLanes.has(definition.lane ?? "standard")) return row;
-		const entry = pickSchedulerEntry(definition, byWorker);
-		const previous = previousSlotMs(definition, entry);
-		return {
-			...row,
-			lastRunAt: previous ? new Date(previous) : null,
-			nextRunAt: entry?.next ? new Date(entry.next) : null,
 		};
 	});
 }

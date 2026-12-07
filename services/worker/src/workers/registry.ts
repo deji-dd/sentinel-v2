@@ -1,7 +1,7 @@
 import type { JobLane } from "@sentinel/queue";
 import { Logger } from "@sentinel/utils";
 
-import type { RetryPolicy, RunnerSchedule } from "../lib/scheduler";
+import type { RetryPolicy, RunnerSchedule } from "../lib/scheduler-types";
 
 const logger = new Logger("Scheduler", "WorkerRegistry");
 
@@ -465,6 +465,17 @@ export function filterWorkersForBoot(
 	}
 
 	return { activeWorkers, skippedDisabled };
+}
+
+/**
+ * Enabled, non-env-disabled registered workers (the boot partition's
+ * active set). Used by operator tooling (trigger CLI) that lists
+ * workers without the boot-time disabled warnings mattering.
+ */
+export function getActiveWorkerDefinitions(
+	workers: WorkerDefinition[] = REGISTERED_WORKERS,
+): WorkerDefinition[] {
+	return filterWorkersForBoot(workers, getDisabledWorkerIds()).activeWorkers;
 }
 
 /**

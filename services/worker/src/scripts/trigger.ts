@@ -1,9 +1,8 @@
-import { asc, db, workerSchedules } from "@sentinel/database";
 import { enqueueSchedulerEvent } from "@sentinel/queue";
 import { Logger } from "@sentinel/utils";
 
-import { mergeBullmqScheduleTimes } from "../lib/bullmq-schedulers";
-import { getBullmqScheduledWorkers } from "../workers/registry";
+import { synthesizeBullmqWorkerStatuses } from "../lib/bullmq-schedulers";
+import { getActiveWorkerDefinitions } from "../workers/registry";
 
 const logger = new Logger("WorkerTriggerCLI");
 
@@ -58,7 +57,7 @@ function formatDate(date: Date | null): string {
 
 interface WorkerRow {
 	id: string;
-	cadenceSeconds: number;
+	scheduleLabel: string;
 	lastRunAt: Date | null;
 	nextRunAt: Date | null;
 }
@@ -85,7 +84,7 @@ function renderAll(
 			? `${green}${bold}[✓]${reset}`
 			: `${gray}[ ]${reset}`;
 
-		const cadence = `${wk.cadenceSeconds}s`.padEnd(9);
+		const cadence = wk.scheduleLabel.padEnd(12);
 		const lastRun = formatDate(wk.lastRunAt).padEnd(17);
 		const nextRun = formatDate(wk.nextRunAt).padEnd(17);
 		const name = wk.id.padEnd(34);
@@ -214,32 +213,37 @@ async function main() {
 	w(`${cyan}${bold}${"═".repeat(60)}${reset}\n\n`);
 
 	// ── Load workers ──
-	const dbSchedules = await db.query.workerSchedules.findMany({
-		orderBy: [asc(workerSchedules.id)],
-	});
-	// BullMQ-scheduled workers no longer write DB schedule rows; merge
-	// their live next/last-scheduled times from Redis so the list does
-	// not show frozen runner-era times (WP4/G6). Falls back to the DB
-	// rows untouched if Redis is unreachable.
-	const schedules = await mergeBullmqScheduleTimes(
-		dbSchedules,
-		getBullmqScheduledWorkers(),
-	).catch((err) => {
-		logger.warn("Could not merge BullMQ schedule times from Redis:", err);
-		return dbSchedules;
-	});
+	// The worker_schedules DB table was retired with the runner: the
+	// list is built from the registry + live Redis synthesis instead.
+	const definitions = getActiveWorkerDefinitions();
+	let schedules: WorkerRow[];
+	try {
+		const statuses = await synthesizeBullmqWorkerStatuses(definitions);
+		schedules = statuses
+			.map((s) => ({
+				id: s.worker,
+				scheduleLabel:
+					s.schedule.type === "interval"
+						? `${s.schedule.seconds}s`
+						: s.schedule.pattern,
+				lastRunAt: s.lastScheduledAt ? new Date(s.lastScheduledAt) : null,
+				nextRunAt: s.nextRunAt ? new Date(s.nextRunAt) : null,
+			}))
+			.sort((a, b) => a.id.localeCompare(b.id));
+	} catch (err) {
+		logger.error("Could not read BullMQ scheduler status from Redis:", err);
+		process.exit(1);
+	}
 
 	if (schedules.length === 0) {
-		w(
-			`${yellow}⚠️  No registered worker schedules found in database.${reset}\n`,
-		);
+		w(`${yellow}⚠️  No active registered workers found.${reset}\n`);
 		w(`${dim}Ensure @sentinel/scheduler has booted at least once.${reset}\n\n`);
 		process.exit(1);
 	}
 
 	// ── Column header ──
 	w(
-		`${gray}  ${"   "}  ${"Worker Name".padEnd(34)} ${"Cadence".padEnd(9)}  ${"Last Run".padEnd(17)}  ${"Next Run".padEnd(17)}${reset}\n`,
+		`${gray}  ${"   "}  ${"Worker Name".padEnd(34)} ${"Cadence".padEnd(12)}  ${"Last Run".padEnd(17)}  ${"Next Run".padEnd(17)}${reset}\n`,
 	);
 	w(`${gray}${"─".repeat(80)}${reset}\n`);
 

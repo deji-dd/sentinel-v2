@@ -13,7 +13,6 @@ import {
 	forceRunBullmqScheduledWorker,
 	getBullmqSchedulerStatus,
 	type JobSchedulerJsonLike,
-	mergeBullmqScheduleTimes,
 	previousSlotMs,
 	reconcileBullmqSchedulers,
 	resetBullmqSchedulerStatusForTests,
@@ -654,7 +653,7 @@ describe("previousSlotMs", () => {
 	});
 });
 
-describe("synthesizeBullmqWorkerStatuses + mergeBullmqScheduleTimes (G6)", () => {
+describe("synthesizeBullmqWorkerStatuses (G6)", () => {
 	const nextMs = Date.parse("2026-12-07T16:37:00.000Z");
 	const prevMs = Date.parse("2026-12-07T15:37:00.000Z");
 
@@ -688,33 +687,6 @@ describe("synthesizeBullmqWorkerStatuses + mergeBullmqScheduleTimes (G6)", () =>
 		expect(interval?.nextRunAt).toBeNull();
 		expect(interval?.lastScheduledAt).toBeNull();
 		expect(interval?.retainedFailedCount).toBe(0);
-	});
-
-	test("merge replaces stale DB times for BullMQ workers only", async () => {
-		const standard = new FakeQueue();
-		standard.seedMatching(cronDef, nextMs, 2);
-		const stale = new Date(0);
-		const rows = [
-			{ id: cronDef.id, lastRunAt: stale, nextRunAt: stale },
-			{ id: "stocks:engine", lastRunAt: stale, nextRunAt: stale },
-		];
-		const merged = await mergeBullmqScheduleTimes(rows, [cronDef], {
-			queueForLane: fakeLanes({ standard }),
-		});
-		expect(merged[0]?.nextRunAt?.getTime()).toBe(nextMs);
-		expect(merged[0]?.lastRunAt?.getTime()).toBe(prevMs);
-		expect(merged[1]).toBe(rows[1]);
-	});
-
-	test("merge reads unknown (null) when the scheduler definition is missing", async () => {
-		const rows = [
-			{ id: cronDef.id, lastRunAt: new Date(0), nextRunAt: new Date(0) },
-		];
-		const merged = await mergeBullmqScheduleTimes(rows, [cronDef], {
-			queueForLane: fakeLanes({ standard: new FakeQueue() }),
-		});
-		expect(merged[0]?.nextRunAt).toBeNull();
-		expect(merged[0]?.lastRunAt).toBeNull();
 	});
 });
 
