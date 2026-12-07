@@ -1,3 +1,16 @@
+import { closeDatabase } from "@sentinel/database";
+import {
+	BOT_EVENT_QUEUE_NAME,
+	BOT_RPC_QUEUE_NAME,
+	closeAllQueues,
+	createHealthServer,
+	getBotEventQueue,
+	getRpcQueue,
+	getRpcStats,
+	raceWithTimeout,
+} from "@sentinel/queue";
+import { captureException, flushSentry, initSentry } from "@sentinel/sentry";
+import { assertCryptoEnvConfigured, tornApi } from "@sentinel/torn-api";
 import { isOilRigEnabled } from "@sentinel/utils";
 import {
 	Client,
@@ -13,9 +26,10 @@ import { guildCreateEvent } from "./src/events/guild-create";
 import { guildMemberAddEvent } from "./src/events/guild-member-add";
 import { interactionCreateEvent } from "./src/events/interaction-create";
 import { readyEvent } from "./src/events/ready";
+import { startBotEventWorker } from "./src/lib/bot-event-worker";
+import { startBotRpcWorker } from "./src/lib/bot-rpc-worker";
 import { isDirectorUser } from "./src/lib/director-auth";
 import { handleArmoryStorageChatMessage } from "./src/lib/elims-armory-storage";
-import { setupBotIpcListeners } from "./src/lib/ipc";
 import { logger } from "./src/lib/logger";
 import {
 	handleOilDmCommand,
@@ -25,6 +39,21 @@ import { handleReactionRoleAdd } from "./src/lib/reaction-roles";
 import { deployCommands } from "./src/scripts/deploy-commands";
 
 async function main(): Promise<void> {
+	// Error reporting over the Sentry protocol (GlitchTip-compatible);
+	// completely inert unless SENTRY_DSN is set.
+	initSentry("bot");
+
+	// Fail at boot, not silently at runtime, when the crypto env is
+	// missing: key-donation enrolment encrypts/hashes stored keys, and a
+	// missing ENCRYPTION_KEY/API_KEY_HASH_PEPPER previously degraded to
+	// empty-key ciphertext pools nobody could decrypt.
+	try {
+		assertCryptoEnvConfigured();
+	} catch (err) {
+		logger.error("Refusing to start with invalid crypto configuration:", err);
+		process.exit(1);
+	}
+
 	const token = process.env.DISCORD_TOKEN;
 	if (!token) {
 		logger.warn(
@@ -97,45 +126,90 @@ async function main(): Promise<void> {
 		}
 	});
 
-	// Register IPC event listeners for real-time dashboard dispatches
-	setupBotIpcListeners(client);
+	// Consume durable bot events from Redis (dashboard dispatches, alerts).
+	const botEventWorker = startBotEventWorker(client);
 
-	// Start lightweight internal healthcheck server
+	// Answer synchronous RPC requests (e.g. guild roster fetches) from Redis.
+	const botRpcWorker = startBotRpcWorker(client);
+
+	// Start lightweight internal healthcheck server (bot-events failures are retained, last 100, so they stay visible here).
 	const healthPort = Number(process.env.BOT_HEALTH_PORT) || 3000;
-	const healthServer = Bun.serve({
+	const isDiscordReady = () =>
+		client.isReady() && client.ws.status === Status.Ready;
+	const healthServer = createHealthServer({
 		port: healthPort,
-		fetch(req) {
-			const url = new URL(req.url);
-			if (url.pathname === "/health" || url.pathname === "/") {
-				const isReady = client.isReady() && client.ws.status === Status.Ready;
-				return isReady
-					? Response.json({
-							status: "ok",
-							service: "sentinel-bot",
-							ping: client.ws.ping,
-							uptime: process.uptime(),
-						})
-					: new Response("Bot gateway disconnected", { status: 503 });
-			}
-			return new Response("Not Found", { status: 404 });
+		service: "sentinel-bot",
+		queues: {
+			[BOT_EVENT_QUEUE_NAME]: getBotEventQueue(),
+			[BOT_RPC_QUEUE_NAME]: getRpcQueue(),
 		},
+		degraded: () => !isDiscordReady(),
+		payload: () => ({
+			ping: client.ws.ping,
+			discordReady: isDiscordReady(),
+			// Per-process Torn limiter instrumentation (waits/breaches).
+			tornRateLimit: tornApi.getRateLimitStats(),
+			// RPC client counters (requests/retries/timeouts) for this
+			// process's outbound bot/worker RPC calls.
+			rpc: getRpcStats(),
+		}),
 	});
 	logger.info(`Healthcheck server listening on port ${healthPort}`);
 
-	const shutdown = (signal: string) => {
+	let shuttingDown = false;
+	const shutdown = async (signal: string) => {
+		if (shuttingDown) {
+			// Second signal: exit now rather than ignoring it until SIGKILL.
+			logger.warn("Second shutdown signal received; exiting immediately.");
+			process.exit(1);
+		}
+		shuttingDown = true;
 		logger.info(`Received ${signal}. Shutting down Discord bot client...`);
 		healthServer.stop();
+		// Disconnect the gateway first so no new Discord events arrive
+		// while consumers are closing underneath the handlers.
 		client.destroy();
+
+		// A Redis outage must not turn a redeploy's SIGTERM into a hang: cap
+		// each shutdown step so the container can always exit and be replaced.
+		// The steps are sequenced, each with its own cap: consumers and
+		// producer queues first, then `closeDatabase()` (sql.end()) last, on
+		// its own — array order inside `Promise.allSettled` does not sequence
+		// anything, so including the DB close in the batch ran it concurrently
+		// with the consumer closes and could cut their in-flight DB writes
+		// off mid-flight (mirrors the worker's shutdown).
+		try {
+			await raceWithTimeout(
+				Promise.allSettled([
+					botEventWorker.close(),
+					botRpcWorker.close(),
+					closeAllQueues(),
+				]),
+				5_000,
+			);
+		} catch (err) {
+			logger.warn("Failed to close queue workers cleanly:", err);
+		}
+
+		try {
+			await raceWithTimeout(closeDatabase(), 5_000);
+		} catch (err) {
+			logger.warn("Failed to close database cleanly:", err);
+		}
+
+		await flushSentry();
 		process.exit(0);
 	};
 
-	process.on("SIGINT", () => shutdown("SIGINT"));
-	process.on("SIGTERM", () => shutdown("SIGTERM"));
+	process.on("SIGINT", () => void shutdown("SIGINT"));
+	process.on("SIGTERM", () => void shutdown("SIGTERM"));
 	process.on("unhandledRejection", (reason) => {
 		logger.error("Unhandled Promise Rejection in Discord Bot:", reason);
+		captureException(reason);
 	});
 	process.on("uncaughtException", (error) => {
 		logger.error("Uncaught Exception in Discord Bot:", error);
+		captureException(error);
 	});
 
 	try {

@@ -1,12 +1,21 @@
 node_modules
+**/node_modules
+dist
+**/dist
 .git
 .github
 .agents
 .gemini
 .turbo
-dist
 data
 *.log
-.env.development
-.env.local
+# Secrets and local state must never enter the build context: services get
+# env from compose `env_file`/runtime injection, not from a baked-in file.
+# This also keeps a host-side .env.production (present wherever compose
+# runs) out of every published image.
+.env.production
+.env*
+!.env.example
+dump.rdb
+repomix-output.xml
 .DS_Store

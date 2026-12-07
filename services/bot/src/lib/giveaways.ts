@@ -4,6 +4,7 @@ import {
 	db,
 	type ElimsGiveawayConfig,
 	eq,
+	getElimsGuildConfig,
 	giveawayEntries,
 	giveaways,
 	type GiveawayWinner,
@@ -42,7 +43,6 @@ import {
 import { logger } from "./logger";
 
 export const ELIMS_GIVEAWAYS_CONFIG_ID = "elims:giveaways_config";
-const ELIMS_GUILD_CONFIG_ID = "elims:guild_config";
 
 /**
  * Retrieves the giveaway configuration for a guild.
@@ -291,11 +291,7 @@ export async function updateGiveawayChannel(
 		// Resolve tournament guild if guildId not provided
 		let targetGuildId = guildId;
 		if (!targetGuildId) {
-			const [elimsState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_GUILD_CONFIG_ID));
-			targetGuildId = (elimsState?.data as { guildId?: string })?.guildId;
+			targetGuildId = (await getElimsGuildConfig())?.guildId || undefined;
 		}
 
 		if (!targetGuildId) return;

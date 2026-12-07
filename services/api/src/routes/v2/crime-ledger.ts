@@ -21,7 +21,7 @@ import {
 import { getPersonalKey } from "@sentinel/torn-api";
 import { Elysia, t } from "elysia";
 
-import { requestCrimeLedgerReinitialize } from "../../lib/scheduler-ipc";
+import { requestCrimeLedgerReinitialize } from "../../lib/service-client";
 
 export const CRIME_LOG_IDS = [
 	9010, 9015, 9020, 9025, 9027, 9030, 9050, 9051, 9052, 9053, 9055, 9056, 9060,
@@ -899,7 +899,7 @@ export const crimeLedgerRoutes = new Elysia({ prefix: "/crime-ledger" })
 			},
 		},
 	)
-	// POST /v2/system/crime-ledger/reconcile — dispatches re-initialization to scheduler via IPC
+	// POST /v2/system/crime-ledger/reconcile — enqueues re-initialization in the worker via the main queue
 	.post(
 		"/reconcile",
 		async () => {
@@ -908,8 +908,8 @@ export const crimeLedgerRoutes = new Elysia({ prefix: "/crime-ledger" })
 			return {
 				success: true,
 				message: schedulerNotified
-					? "Crime ledger re-initialization dispatched to scheduler worker."
-					: "Scheduler offline; crime ledger re-initialization queued for next boot.",
+					? "Crime ledger re-initialization queued in the worker."
+					: "Could not queue crime ledger re-initialization in the worker.",
 				schedulerNotified,
 			};
 		},
@@ -917,7 +917,7 @@ export const crimeLedgerRoutes = new Elysia({ prefix: "/crime-ledger" })
 			detail: {
 				summary: "Trigger Crime Ledger Re-initialization",
 				description:
-					"Dispatches an IPC command to the scheduler to wipe crime_logs and regenerate them from personal_logs.",
+					"Enqueues a worker job to wipe crime_logs and regenerate them from personal_logs.",
 			},
 		},
 	);

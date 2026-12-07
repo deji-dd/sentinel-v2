@@ -45,7 +45,7 @@ import {
 	parseUnits,
 } from "@sentinel/utils";
 
-import { runCapitalAccountingCycle } from "../../scheduler/src/workers/capital/accounting";
+import { runStockAccountingCycle } from "../../worker/src/handlers/stocks/accounting.handler";
 import { app } from "../src/app";
 import { createWithdrawalQuote } from "../src/lib/capital-service";
 
@@ -289,7 +289,7 @@ describe("forced payout paths", () => {
 		const before = await readNav();
 		expect(moneyToNumber(before.navPerUnit)).toBeCloseTo(1.1, 6);
 
-		await runCapitalAccountingCycle();
+		await runStockAccountingCycle();
 
 		const config = (
 			await db
@@ -381,7 +381,7 @@ describe("forced payout paths", () => {
 		const before = await readNav();
 		expect(moneyToNumber(before.navPerUnit)).toBeCloseTo(1.1, 6);
 
-		await runCapitalAccountingCycle();
+		await runStockAccountingCycle();
 
 		const [obligation] = await db
 			.select()

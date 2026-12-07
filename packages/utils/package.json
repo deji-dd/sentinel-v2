@@ -5,8 +5,12 @@
 	"private": true,
 	"exports": {
 		".": "./index.ts",
-		"./ipc": "./src/ipc.ts"
+		"./retry": "./src/retry.ts"
 	},
 	"devDependencies": {},
-	"peerDependencies": {}
+	"peerDependencies": {},
+	"dependencies": {
+		"@sentinel/logger": "workspace:*",
+		"lru-cache": "latest"
+	}
 }

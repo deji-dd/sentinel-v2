@@ -9,7 +9,7 @@
 # its auth service has returned 504s mid-build; both failed this pipeline. The
 # "Build & Push Container Image" job mirrors a missing tag on its way to the
 # build, and .github/workflows/mirror-ci-images.yml does it by hand.
-FROM ghcr.io/deji-dd/bun-base:1.4.4 AS base
+FROM ghcr.io/deji-dd/bun-base:1.4.5 AS base
 WORKDIR /app
 
 # Install build dependencies, curl for healthchecks, and fonts for alert charts.
@@ -22,16 +22,19 @@ FROM base AS dependencies
 WORKDIR /app
 COPY package.json bun.lock* tsconfig.json bunfig.toml ./
 COPY packages/database/package.json ./packages/database/
+COPY packages/logger/package.json ./packages/logger/
+COPY packages/queue/package.json ./packages/queue/
 COPY packages/schemas/package.json ./packages/schemas/
+COPY packages/sentry/package.json ./packages/sentry/
 COPY packages/torn-api/package.json ./packages/torn-api/
 COPY packages/utils/package.json ./packages/utils/
 COPY services/api/package.json ./services/api/
 COPY services/bot/package.json ./services/bot/
 COPY services/scheduler/package.json ./services/scheduler/
+COPY services/worker/package.json ./services/worker/
 COPY web/dashboard/package.json ./web/dashboard/
 COPY web/tt-selector/package.json ./web/tt-selector/
 COPY web/stocks/package.json ./web/stocks/
-COPY web/yaba/package.json ./web/yaba/
 
 RUN bun install --frozen-lockfile || bun install
 
@@ -42,9 +45,59 @@ COPY . .
 RUN bun run web:build
 RUN bun run scripts:build
 
-# Production runner image
-FROM builder AS runner
+# Production runner image. Built from `base` — Bun plus the curl/fonts apt
+# layer — rather than inheriting `builder`, so the full builder install
+# (devDependencies), web/script sources and build caches stay behind and
+# never ship.
+#
+# One shared image serves api/bot/scheduler/worker (docker-compose overrides
+# the command per service), so the API's runtime assets are copied from the
+# builder even though bot/scheduler/worker never read them: the built web
+# dists and web/shared-assets that static-spa.ts serves, and the built
+# userscripts served from scripts/*.user.js. Everything else the builder
+# produced or copied in is pruned.
+FROM base AS runner
 WORKDIR /app
+
+# Production-only install against the same lockfile as the builder. This
+# runs in the runner itself (rather than copying a node_modules tree across
+# stages) because Bun's layout is a symlinked store whose relative links
+# must be created against the final paths. All workspace manifests are
+# copied so the frozen lockfile resolves exactly as in `dependencies`.
+COPY package.json bun.lock* ./
+COPY packages/database/package.json ./packages/database/
+COPY packages/logger/package.json ./packages/logger/
+COPY packages/queue/package.json ./packages/queue/
+COPY packages/schemas/package.json ./packages/schemas/
+COPY packages/sentry/package.json ./packages/sentry/
+COPY packages/torn-api/package.json ./packages/torn-api/
+COPY packages/utils/package.json ./packages/utils/
+COPY services/api/package.json ./services/api/
+COPY services/bot/package.json ./services/bot/
+COPY services/scheduler/package.json ./services/scheduler/
+COPY services/worker/package.json ./services/worker/
+COPY web/dashboard/package.json ./web/dashboard/
+COPY web/tt-selector/package.json ./web/tt-selector/
+COPY web/stocks/package.json ./web/stocks/
+
+RUN bun install --production --frozen-lockfile || bun install --production
+
+# Runtime sources (Bun executes TypeScript directly, so no build output is
+# needed for services/packages; packages/database/drizzle ships along for
+# db:migrate). Host node_modules and dists are dockerignored, so these
+# copies can neither overwrite the production install above nor smuggle
+# host build artifacts into the image.
+COPY packages ./packages
+COPY services ./services
+COPY web/shared-assets ./web/shared-assets
+
+# API static assets and userscripts, regenerated in the builder (host
+# copies are dockerignored). Failing to find them fails the build.
+COPY --from=builder /app/web/dashboard/dist ./web/dashboard/dist
+COPY --from=builder /app/web/tt-selector/dist ./web/tt-selector/dist
+COPY --from=builder /app/web/stocks/dist ./web/stocks/dist
+COPY --from=builder /app/scripts/blasted-script.user.js ./scripts/blasted-script.user.js
+COPY --from=builder /app/scripts/subversive-alliance.user.js ./scripts/subversive-alliance.user.js
 
 ENV NODE_ENV=production
 ENV PORT=3002

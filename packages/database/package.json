@@ -13,6 +13,8 @@
 		"db:studio": "drizzle-kit studio"
 	},
 	"dependencies": {
+		"@sentinel/logger": "workspace:*",
+		"@sentinel/utils": "workspace:*",
 		"drizzle-orm": "latest",
 		"postgres": "latest"
 	},

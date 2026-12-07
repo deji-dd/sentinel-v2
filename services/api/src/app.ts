@@ -8,6 +8,10 @@ import { staticSpaPlugin } from "./middleware/static-spa";
 import { swaggerDomainFilterPlugin } from "./middleware/swagger-domain-filter";
 import { healthRoutes } from "./routes/health";
 import { pondRoutes } from "./routes/pond";
+import {
+	createQueueAdminRoutes,
+	isQueueAdminEnabled,
+} from "./routes/queue-admin";
 import { v1Routes } from "./routes/v1";
 import { v2Routes } from "./routes/v2";
 import { fetchElimsUsers } from "./routes/v2/elims";
@@ -62,41 +66,51 @@ export const app = new Elysia()
 		set.headers["access-control-allow-methods"] = "GET, OPTIONS";
 		set.headers["access-control-allow-headers"] = "*";
 		return await fetchElimsUsers(query as Record<string, string | undefined>);
-	})
-	.use(staticSpaPlugin)
+	});
 
-	.onError(({ code, error, set, request }) => {
-		// Ensure CORS headers are set on all error responses
-		const origin = request.headers.get("origin");
-		if (origin) {
-			set.headers["access-control-allow-origin"] = origin;
-			set.headers["access-control-allow-credentials"] = "true";
-			set.headers["access-control-expose-headers"] =
-				"Content-Disposition, Content-Type";
-		}
+// Bull Board queue administration at /admin/queues. Only mounted when
+// QUEUE_ADMIN_ENABLED=true; the factory additionally requires an
+// admin/owner session for every request and keeps the board read-only
+// except for single failed-job retries (see routes/queue-admin.ts).
+// Awaited at module load so `app` remains a fully built instance for
+// `app.handle` callers; when disabled nothing is registered and there is
+// no behaviour change.
+if (isQueueAdminEnabled()) {
+	app.use(await createQueueAdminRoutes());
+}
 
-		if (code === "NOT_FOUND") {
-			set.status = 404;
-			return {
-				success: false,
-				error: "Resource not found",
-			};
-		}
+app.use(staticSpaPlugin).onError(({ code, error, set, request }) => {
+	// Ensure CORS headers are set on all error responses
+	const origin = request.headers.get("origin");
+	if (origin) {
+		set.headers["access-control-allow-origin"] = origin;
+		set.headers["access-control-allow-credentials"] = "true";
+		set.headers["access-control-expose-headers"] =
+			"Content-Disposition, Content-Type";
+	}
 
-		if (code === "VALIDATION") {
-			set.status = 400;
-			return {
-				success: false,
-				error: "Validation failed",
-				details: error.message,
-			};
-		}
-
-		set.status = 500;
+	if (code === "NOT_FOUND") {
+		set.status = 404;
 		return {
 			success: false,
-			error: "Internal Server Error",
+			error: "Resource not found",
 		};
-	});
+	}
+
+	if (code === "VALIDATION") {
+		set.status = 400;
+		return {
+			success: false,
+			error: "Validation failed",
+			details: error.message,
+		};
+	}
+
+	set.status = 500;
+	return {
+		success: false,
+		error: "Internal Server Error",
+	};
+});
 
 export type App = typeof app;

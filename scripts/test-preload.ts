@@ -34,6 +34,33 @@
  * because that is the failure this file exists to prevent.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * `@sentinel/database` now fails fast without a password (no hardcoded
+ * fallback). CI provides POSTGRES_PASSWORD; locally it lives in
+ * `.env.development`, which Bun does not autoload in test mode
+ * (NODE_ENV=test loads only `.env.test*`/`.env`). Fill it from there when
+ * neither source provided one, so suites keep authenticating as before.
+ */
+if (!process.env.DATABASE_URL && !process.env.POSTGRES_PASSWORD) {
+	const devEnvPath = join(process.cwd(), ".env.development");
+	const match = existsSync(devEnvPath)
+		? readFileSync(devEnvPath, "utf8").match(
+				/^POSTGRES_PASSWORD="?([^"\n\r]+)"?/m,
+			)
+		: null;
+	if (match?.[1]) {
+		process.env.POSTGRES_PASSWORD = match[1];
+	} else {
+		throw new Error(
+			"POSTGRES_PASSWORD is required to run tests (or set DATABASE_URL). " +
+				"Set it in the environment or in .env.development.",
+		);
+	}
+}
+
 /** Database the running services use. Tests must never write here. */
 const SERVICE_DATABASE = "sentinel_db";
 

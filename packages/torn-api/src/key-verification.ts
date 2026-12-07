@@ -49,6 +49,9 @@ export async function verifyPublicApiKey(
 	const keyInfo: unknown = await client.get("/key", {
 		apiKey: trimmedKey,
 		queryParams: { selections: ["info"] },
+		// Interactive enrolment: fail fast rather than sleeping through
+		// rate-limit retries (5s x attempt) behind the donor's request.
+		maxAttempts: 1,
 	});
 
 	if (!keyInfo || typeof keyInfo !== "object" || !("info" in keyInfo)) {
@@ -77,6 +80,7 @@ export async function verifyPublicApiKey(
 	}>("user/", {
 		apiKey: trimmedKey,
 		queryParams: { selections: "profile" },
+		maxAttempts: 1,
 	});
 
 	const tornId = profile?.player_id;

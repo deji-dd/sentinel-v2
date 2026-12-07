@@ -8,15 +8,9 @@ import {
 } from "discord.js";
 
 import { isCapitalAlertsEnabled } from "./capital-alert-distributor";
+import { isDmClosedError } from "./dm-errors";
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
-
-/** Discord's code for a user whose DMs are closed or who blocked the bot. */
-function isDmClosedError(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const code = (error as { code?: unknown }).code;
-	return code === 50007 || code === 50278;
-}
 
 function embedColor(kind: CapitalPersonalAlertPayload["kind"]): number {
 	if (kind === "payout_paid" || kind === "apr") return EMBED_COLORS.SUCCESS;

@@ -57,3 +57,5 @@ data/oil_rig_snapshot.json
 # Compiled userscripts
 scripts/blasted-script.user.js
 scripts/subversive-alliance.user.js
+
+dump.rdb

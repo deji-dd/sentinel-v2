@@ -13,7 +13,10 @@
 	},
 	"dependencies": {
 		"@sentinel/database": "workspace:*",
+		"@sentinel/logger": "workspace:*",
+		"@sentinel/queue": "workspace:*",
 		"@sentinel/schemas": "workspace:*",
+		"@sentinel/sentry": "workspace:*",
 		"@sentinel/torn-api": "workspace:*",
 		"@sentinel/utils": "workspace:*",
 		"croner": "latest"

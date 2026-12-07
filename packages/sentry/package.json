@@ -1,0 +1,16 @@
+{
+	"name": "@sentinel/sentry",
+	"module": "index.ts",
+	"private": true,
+	"types": "./index.ts",
+	"type": "module",
+	"exports": {
+		".": "./index.ts"
+	},
+	"dependencies": {
+		"@sentinel/logger": "workspace:*",
+		"@sentry/node": "latest"
+	},
+	"devDependencies": {},
+	"peerDependencies": {}
+}

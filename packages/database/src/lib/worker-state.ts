@@ -51,8 +51,6 @@ export const WORKER_STATE_IDS = {
 	capitalPayments: "capital:payments",
 	/** Capital unit-price insight cooldowns, persisted across scheduler restarts. */
 	capitalAlerts: "capital:alerts",
-	/** YABA faction report collector cursor and last successful run. */
-	yabaCollector: "yaba:collector",
 	/**
 	 * Owner personal-key attack feed cursor, used to credit mercenary hits while
 	 * the owner is outside a Subversive family faction.

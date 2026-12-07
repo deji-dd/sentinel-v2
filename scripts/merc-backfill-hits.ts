@@ -5,6 +5,10 @@
  * such as hits landed during an unintended pause window or skipped due to
  * watermark desynchronization.
  *
+ * Every registered Subversive family master key is scanned (e.g. 2013 and
+ * 27312), because members of either family faction can merc on the same
+ * contract. Results are deduplicated by attack id.
+ *
  * USAGE
  *   Scan all recent contracts (Dry Run):
  *     bun run merc:backfill
@@ -17,14 +21,21 @@
  *     bun run merc:backfill --contract <contract-id> --apply
  *     bun run merc:backfill --contract <contract-id> --apply --clear-pause-windows
  *
- *   Manually credit specific attack IDs:
+ *   Credit specific attack IDs already present in the faction attack feed:
+ *     bun run merc:backfill --contract <contract-id> --attack-ids 12345678,12345679
  *     bun run merc:backfill --contract <contract-id> --apply --attack-ids 12345678,12345679
+ *
+ *   `--attack-ids` reads faction_attack_logs instead of /torn/{id}, which needs
+ *   a higher Torn access level than the family keys normally carry. If an id
+ *   is missing from the feed, the owning faction's key must be registered and
+ *   its feed caught up before it can be credited.
  */
 
 import {
 	closeDatabase,
 	db,
 	eq,
+	type FactionAttackLogRow,
 	factionAttackLogs,
 	guildApiKeys,
 	inArray,
@@ -42,7 +53,11 @@ import {
 	sqlClient,
 	synthesizeMercRuleFromLegacy,
 } from "../packages/database";
-import { decryptApiKey, TornApiClient } from "../packages/torn-api";
+import {
+	decryptApiKey,
+	getEncryptionKey,
+	TornApiClient,
+} from "../packages/torn-api";
 
 const APPLY = process.argv.includes("--apply");
 const CLEAR_PAUSE_WINDOWS = process.argv.includes("--clear-pause-windows");
@@ -153,6 +168,144 @@ function resolveAttackEnded(attack: OutgoingAttack): number {
 	);
 }
 
+/**
+ * A stored feed row is already normalised to the same shape the validator
+ * consumes. Rebuilding an `OutgoingAttack` from it lets `--attack-ids` recover
+ * historical hits without `/torn/{id}`, which requires a higher Torn access
+ * level than the family keys normally carry (error 16).
+ */
+function attackFromFeedRow(row: FactionAttackLogRow): OutgoingAttack {
+	return {
+		id: row.attackId,
+		started: row.startedAt ?? undefined,
+		ended: row.endedAt ?? undefined,
+		attacker:
+			row.attackerId == null
+				? null
+				: {
+						id: row.attackerId,
+						name: row.attackerName ?? `Player ${row.attackerId}`,
+						faction:
+							row.attackerFactionId == null
+								? null
+								: {
+										id: row.attackerFactionId,
+										name:
+											row.attackerFactionName ??
+											`Faction ${row.attackerFactionId}`,
+									},
+					},
+		defender: {
+			id: row.defenderId,
+			name: row.defenderName ?? `Player ${row.defenderId}`,
+			faction:
+				row.defenderFactionId == null
+					? null
+					: {
+							id: row.defenderFactionId,
+							name:
+								row.defenderFactionName ?? `Faction ${row.defenderFactionId}`,
+						},
+			faction_id: row.defenderFactionId ?? null,
+		},
+		result: row.result ?? "",
+		finishing_hit_effects: row.isStricken ? [{ name: "stricken" }] : [],
+	};
+}
+
+async function getAttacksFromFeedByIds(
+	ids: number[],
+): Promise<{ attacks: OutgoingAttack[]; missingIds: number[] }> {
+	if (ids.length === 0) return { attacks: [], missingIds: [] };
+
+	const rows = await db
+		.select()
+		.from(factionAttackLogs)
+		.where(inArray(factionAttackLogs.attackId, ids));
+	const rowsById = new Map(rows.map((row) => [row.attackId, row]));
+
+	const attacks: OutgoingAttack[] = [];
+	const missingIds: number[] = [];
+	for (const id of ids) {
+		const row = rowsById.get(id);
+		if (row) attacks.push(attackFromFeedRow(row));
+		else missingIds.push(id);
+	}
+	return { attacks, missingIds };
+}
+
+/**
+ * One family key sees only its own faction's outgoing feed. Both Subversive
+ * family factions can merc on the same contract, so every registered key has
+ * to be walked and the results deduplicated by attack id.
+ */
+async function fetchOutgoingAttacksForKey(
+	apiKey: string,
+	contractStartSec: number,
+	contractEndSec: number | null,
+): Promise<OutgoingAttack[]> {
+	const apiClient = new TornApiClient({ defaultApiKey: apiKey });
+	const found: OutgoingAttack[] = [];
+	let currentQueryParams: Record<string, unknown> = {
+		filters: "outgoing",
+		sort: "DESC",
+		limit: 100,
+	};
+	let page = 1;
+	const MAX_PAGES = 10;
+	let reachedStop = false;
+
+	while (page <= MAX_PAGES && !reachedStop) {
+		const attacksRes = (await apiClient.get("/faction/attacks", {
+			apiKey,
+			queryParams: currentQueryParams,
+		})) as {
+			attacks?: OutgoingAttack[];
+			_metadata?: { links?: { next?: string } };
+		};
+
+		const attacks = attacksRes.attacks ?? [];
+		if (attacks.length === 0) break;
+
+		for (const attack of attacks) {
+			const attackEnded = resolveAttackEnded(attack);
+			if (attackEnded > 0 && attackEnded < contractStartSec) {
+				reachedStop = true;
+				break;
+			}
+			if (contractEndSec && attackEnded > contractEndSec) continue;
+			found.push(attack);
+		}
+
+		if (reachedStop) break;
+
+		const nextLink = attacksRes._metadata?.links?.next;
+		if (!nextLink) break;
+
+		try {
+			const url = new URL(nextLink, "https://api.torn.com");
+			const nextParams: Record<string, unknown> = {
+				filters: "outgoing",
+				sort: "DESC",
+				limit: 100,
+			};
+			for (const [key, value] of url.searchParams.entries()) {
+				if (key === "key" || key === "comment" || key === "timestamp") continue;
+				const numeric = Number(value);
+				nextParams[key] =
+					!Number.isNaN(numeric) && String(numeric) === value ? numeric : value;
+			}
+			currentQueryParams = nextParams;
+		} catch {
+			break;
+		}
+
+		page++;
+	}
+
+	return found;
+}
+
 // Result eligibility and payout both come from the shared policy in
 // `@sentinel/database`. This script used to carry its own copy of the
 // disqualifying-result list and its own hospitalize-only payout rule, which is
@@ -163,7 +316,7 @@ async function getMasterApiKeys(
 	guildId: string,
 ): Promise<Array<{ factionId?: number; apiKey: string }>> {
 	const keys: Array<{ factionId?: number; apiKey: string }> = [];
-	const masterKey = process.env.ENCRYPTION_KEY ?? "";
+	const masterKey = getEncryptionKey();
 
 	try {
 		// Master keys are rows now. This used to read the
@@ -249,13 +402,6 @@ async function processSingleContract(
 		return;
 	}
 
-	const chosenKey = keys[0]?.apiKey;
-	if (!chosenKey) {
-		console.warn("  Could not resolve a valid Torn API key. Skipping.");
-		return;
-	}
-
-	const apiClient = new TornApiClient({ defaultApiKey: chosenKey });
 	const contractStartSec = Math.floor(
 		new Date(contract.startTime).getTime() / 1000,
 	);
@@ -264,7 +410,7 @@ async function processSingleContract(
 		? Math.floor(new Date(contract.endTime).getTime() / 1000) + 900
 		: null;
 
-	const candidateAttacks: OutgoingAttack[] = [];
+	const candidateById = new Map<number, OutgoingAttack>();
 
 	if (ATTACK_IDS_ARG) {
 		const ids = ATTACK_IDS_ARG.split(",")
@@ -272,86 +418,40 @@ async function processSingleContract(
 			.filter((n) => Number.isInteger(n) && n > 0);
 
 		console.log(
-			`  Fetching ${ids.length} specified attack(s) from Torn API: ${ids.join(", ")}`,
+			`  Loading ${ids.length} specified attack(s) from the faction attack feed: ${ids.join(", ")}`,
 		);
-		for (const id of ids) {
-			try {
-				const res = (await apiClient.get(`/torn/${id}`, {
-					apiKey: chosenKey,
-					queryParams: { selections: "attacks" },
-				})) as { attack?: OutgoingAttack };
-
-				if (res?.attack) {
-					candidateAttacks.push(res.attack);
-				}
-			} catch (err) {
-				console.warn(`  Failed fetching attack ${id}:`, err);
-			}
+		const { attacks, missingIds } = await getAttacksFromFeedByIds(ids);
+		for (const attack of attacks) candidateById.set(attack.id, attack);
+		if (missingIds.length > 0) {
+			console.warn(
+				`  ${missingIds.length} attack(s) not in faction_attack_logs: ${missingIds.join(", ")}. Register/refresh the owning family faction's key so the feed ingests them, then retry.`,
+			);
 		}
 	} else {
-		console.log(`  Fetching outgoing attacks for contractor faction...`);
-		let currentQueryParams: Record<string, unknown> = {
-			filters: "outgoing",
-			sort: "DESC",
-			limit: 100,
-		};
-
-		let page = 1;
-		const MAX_PAGES = 10;
-		let reachedStop = false;
-
-		while (page <= MAX_PAGES && !reachedStop) {
-			const attacksRes = (await apiClient.get("/faction/attacks", {
-				apiKey: chosenKey,
-				queryParams: currentQueryParams,
-			})) as {
-				attacks?: OutgoingAttack[];
-				_metadata?: { links?: { next?: string } };
-			};
-
-			const attacks = attacksRes.attacks ?? [];
-			if (attacks.length === 0) break;
-
-			for (const attack of attacks) {
-				const attackEnded = resolveAttackEnded(attack);
-				if (attackEnded > 0 && attackEnded < contractStartSec) {
-					reachedStop = true;
-					break;
-				}
-				if (contractEndSec && attackEnded > contractEndSec) {
-					continue;
-				}
-				candidateAttacks.push(attack);
-			}
-
-			if (reachedStop) break;
-
-			const nextLink = attacksRes._metadata?.links?.next;
-			if (!nextLink) break;
-
+		console.log(
+			`  Fetching outgoing attacks for ${keys.length} family key(s) [${keys.map((key) => key.factionId).join(", ")}]...`,
+		);
+		for (const key of keys) {
 			try {
-				const url = new URL(nextLink, "https://api.torn.com");
-				const nextParams: Record<string, unknown> = {
-					filters: "outgoing",
-					sort: "DESC",
-					limit: 100,
-				};
-				for (const [k, v] of url.searchParams.entries()) {
-					if (k === "key" || k === "comment" || k === "timestamp") continue;
-					const num = Number(v);
-					nextParams[k] = !Number.isNaN(num) && String(num) === v ? num : v;
-				}
-				currentQueryParams = nextParams;
-			} catch {
-				break;
+				const attacks = await fetchOutgoingAttacksForKey(
+					key.apiKey,
+					contractStartSec,
+					contractEndSec,
+				);
+				for (const attack of attacks) candidateById.set(attack.id, attack);
+				console.log(
+					`  Faction ${key.factionId}: ${attacks.length} attack(s) in contract timeframe.`,
+				);
+			} catch (err) {
+				// One bad key must not hide hits visible through the others.
+				console.warn(`  Faction ${key.factionId}: feed scan failed:`, err);
 			}
-
-			page++;
 		}
 	}
 
+	const candidateAttacks = [...candidateById.values()];
 	console.log(
-		`  Scanned ${candidateAttacks.length} total attack(s) in contract timeframe.`,
+		`  Scanned ${candidateAttacks.length} unique attack(s) across ${keys.length} key(s) in contract timeframe.`,
 	);
 
 	const missedHitsToCredit: Array<{
@@ -373,6 +473,7 @@ async function processSingleContract(
 	// explains itself instead of silently reporting only what survived.
 	const dropReasons: Record<string, number> = {
 		no_participants: 0,
+		outside_timeframe: 0,
 		disqualifying_result: 0,
 		wrong_defender_faction: 0,
 		excluded_member: 0,
@@ -386,6 +487,16 @@ async function processSingleContract(
 			continue;
 		}
 		const attackEndedForRules = resolveAttackEnded(attack);
+		// Feed-sourced ids bypass the API's timeframe paging, so the window has
+		// to be enforced here too or `--attack-ids` could credit an unrelated hit.
+		if (
+			attackEndedForRules > 0 &&
+			(attackEndedForRules < contractStartSec ||
+				(contractEndSec !== null && attackEndedForRules > contractEndSec))
+		) {
+			dropReasons.outside_timeframe++;
+			continue;
+		}
 		const rules = effectiveRulesForHit(
 			contract,
 			attackEndedForRules > 0

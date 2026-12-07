@@ -1,0 +1,355 @@
+# Blasted Stocks
+
+Managed Torn City stock trading fund. Code prefix: `capital`. Host: `stocks.blasted-labs.tech`. The existing `/stocks` dashboard page is unrelated (market alerts).
+
+## Surfaces
+
+- `/` — public fund page: **Live** and **Simulation** tabs. Live shows the **unit price** (NAV per unit), current positions with marked-to-market P/L, recent live fills and the fee schedule; Simulation shows the simulated unit price, current positions with P/L, test-investor results (no cadence/payout columns) and fills. Each tab has five at-a-glance stats — AUM/invested, unit price, unit price return, APR and distributions — plus a unit-price history chart. The APR card shows a "Calculated in N days" hint until the 30-day minimum, then "Indicative · N days" with the track record in days. Both Recent trades tables are paginated (25 per page); page 1 stays live over the socket and older pages come from `/v2/capital/public/trades`. The legacy `/paper` link still opens the Simulation tab.
+- `/portfolio` — Discord-authenticated investor view: lots, payouts, withdrawals, and personal alert preferences (payout notices and APR milestones, both on by default). Personal alerts link back here.
+- `/desk` — owner/admin desk with **Live** and **Simulation** tabs. Live has cash/deployed/retained-fee cards, open positions with frozen stops/targets, open orders (accept/cancel), investor, deposit, payout, withdrawal, risk-overlay and settings controls. Simulation has a permanent `SIMULATION` banner, the same positions/orders/risk cards, a **Send test alert** button and the reset control. The legacy `/desk/paper` link still opens the Simulation tab.
+
+The app lives in `web/stocks`. The API serves it by `Host` header from `services/api/src/middleware/static-spa.ts`; DNS/TLS for the subdomain is an external deployment prerequisite.
+
+All three surfaces stay live over `/api/ws/capital` (`view=public|portfolio|admin`, `book=live|paper`). The socket pushes a fresh snapshot every 10 seconds and on connect; the page header shows the connection state and last-updated time, so there is no refresh button. The initial REST load remains the fallback when the socket is reconnecting.
+
+## Data and accounting
+
+- `capital_books` + `capital_book_configs`: live/paper books and typed settings.
+- `capital_investors`, `capital_investor_contacts`, `capital_investments`: one **lot per deposit**; multiple deposits are expected. Cadence (`frequency`) and profit handling (`payout_mode`, `cash` or `reinvest`) are investor-level settings; every new lot inherits them, and changing them updates the investor's active lots. Every book has exactly one `operator` investor (created automatically) that represents the owner's character: it can take deposits like any investor, and every fee is reinvested into its dedicated fee lot. Live investors are `user`/`faction`/`operator` and require a Torn ID; paper investors are `test`, plus the seeded `operator`.
+- `capital_transactions`: append-only signed cash ledger; `capital_positions` is a rebuildable materialized view.
+- `capital_orders`, `capital_fills`, `capital_order_outcomes`: recommendations, execution, and variance.
+- `capital_payout_obligations`, `capital_withdrawal_requests`: profit distributions and capital exits.
+- `capital_payment_intents`: reference-coded money-transfer verification.
+- `capital_nav_snapshots`: public/admin charts.
+- `capital_market_latest`, `capital_market_candles`: global Torn price data.
+- `capital_reconciliation_issues`, `capital_access`, `capital_alert_preferences` (per-investor notification switches), `capital_alert_delivery` (last DM result per recipient), `capital_audit_log`, `capital_smoke_reports`.
+
+NAV is `(cash + positions at last price) / units`, shown to clients as the **unit price**. Because deposits and withdrawals issue/redeem units at the prevailing NAV, unit price is flow-insensitive and behaves like a time-weighted return per unit. A deposit issues units at the pre-deposit NAV. Payouts distribute NAV gains above a lot's high-water mark and charge the lot's cadence fee. A `cash` lot redeems units for the net cash paid; a `reinvest` lot compounds the net payout back into the lot (principal rises, the fee is booked to the owner, and no in-game transfer is needed).
+
+Performance and exit fees are booked as `fee`/`exit_fee` cash rows, then immediately reinvested into the operator's fee lot at the current NAV. The reinvestment is a matching positive `reinvest` row plus units issued to the operator, so the fund keeps the cash and the owner's capital compounds; the desk's **Retained fees** card still reports the lifetime fee amount. Operator lots are fee-free: scheduled payouts (cash or reinvest) never book a performance fee, and operator withdrawals waive the performance and exit fees. A `reinvest` investor lot still compounds its net payout automatically; switch the investor to `cash` if you want every payout to be a manual transfer.
+
+**Returns.** The public **unit price return** card is `(unit price − 1.00) / 1.00`, anchored at par, not the first snapshot (the daily bucket is overwritten all day). It measures the NAV per unit only: cash distributions paid to investors are not included, and it is not any individual investor's ROI (which depends on their purchase price and payouts). The **APR** card is that return multiplied by `365 / days running` — it is derived from unit price, so deposits and withdrawals do not distort it (unlike the per-investor APR, which is money-weighted by lot principal and deposit timing). It stays indicative and is withheld until the first fill is at least `CAPITAL_APR_MIN_DAYS` (30) old: annualizing a shorter track record produces meaningless figures. The shared constant keeps the API guard and the UI's "calculated in N days" hint in step. Per-lot and per-investor APR elsewhere remain unchanged.
+
+Payout dates are shared per cadence: daily at 00:00 UTC, weekly Monday 00:00 UTC, monthly on the 1st at 00:00 UTC. New deposits and post-payout rescheduling use the same aligned calendar; migration `0074` backfilled existing active lots. A period must accrue at least half a cadence before it can settle (`MIN_PAYOUT_ACCRUAL_FRACTION`), so a deposit made just before a boundary rolls to the following boundary instead of paying a stub period — the batch itself is unchanged. Set the fraction to `1` for a strict one-full-period rule. The accounting worker re-checks eligibility from each lot's accrual start before it pays, so a stale stored `next_payout_at` (for example a lot created before this rule) reschedules instead of paying a stub. Changing an investor's cadence also realigns every lot from its own accrual start, not from the moment of the change.
+
+Withdrawals are quoted first; the performance fee applies only to a positive profit portion and is waived on a loss, with an optional exit fee (default 0).
+
+## Workers
+
+- `stocks:engine` — every 60s: `/torn/stocks`, 1m/5m/60m candles, share-level signals, recommendations, paper auto-fill, one rotating detail refresh per cycle.
+- `stocks:history` — hourly check that seeds missing stock history once on a fresh deploy, then idles. Disable with `CAPITAL_AUTO_BACKFILL=false`.
+- `stocks:ml` — hourly: fills realized return and barrier outcome for shadow ML predictions. Never trades, never trains.
+- `stocks:ml_health` — hourly: scores the active shadow model on its own evaluated predictions and auto-disables `ml_enabled` on IC, calibration, shadow-drawdown or live-vs-backtest drift, with an owner alert and audit row. It never enables ML.
+- `stocks:accounting` — every 5 minutes: payout obligations, payment intents, hourly/daily NAV snapshots, recommendation outcomes (1d/5d/20d) and the daily 1-minute-candle retention sweep.
+- `stocks:alerts` — every minute: records a minute NAV snapshot for both books (kept 7 days) and emits unit-price insights — new highs/lows, 1h/1d moves, hourly trend streaks, since-inception return milestones, drawdowns from peak and idle cash/concentration. It also runs the personal-alert pass in `services/worker/src/handlers/stocks/personal-alerts.ts`: payout due/paid notices and per-investor APR milestone crossings. Thresholds and cooldowns are code-level policy; cooldowns persist in `worker_state` so a restart does not replay alerts. Alerts obey each book's `alertsEnabled` setting and each investor's `capital_alert_preferences`.
+- `stocks:daily_digest` — fixed 07:00 UTC daily book digest for both books. Runs only on its cron tick (never at boot) and dedupes with a persisted 24h cooldown, so a redeploy or manual trigger cannot send a second digest for the same day.
+- `stocks:reconcile` — every 5 minutes: live account position/cash sanity.
+- `stocks:payments` — event-driven `4810`/`4800` money-log matching, plus completed trades (`4430`) paired with their `4440`/`4441` money lines.
+- `capitalFills` subscriber — event-driven stock-log matching, unmatched-buy decisions.
+
+Market data uses the Subversive key pool in parallel (`pool-key-request.ts`); account-specific calls use the personal key. `TORN_API_KEY` is a last-resort fallback only when the pool is empty.
+
+## Market data
+
+The scheduler owns collection: every 60s poll records a 1-minute tick plus the 5m/60m/1d aggregates, and the rotating detail call also feeds its one-minute history. The daily bar matters: the reversal signal is built on daily features, and the old engine never updated `interval_minutes = 1440`, so the newest daily bar froze at the backfill date. `capitalHistoryReadiness` now treats a daily bar older than 48h as not ready and refills it. Torn itself exposes only the last 60 one-minute points, so a fresh install starts empty.
+
+The `stocks:history` worker seeds it automatically on boot, 15 seconds after
+start (it does not wait for the next `:17` tick): daily and hourly full history
+plus one week of minutes, from the public tornsy.com mirror
+(minute OHLC back to the 2021 launch). It validates every stock against Torn's
+own `chart.performance` all-time high/low, writes in resumable chunks, and goes
+quiet once coverage is ready. After the init the mirror is not used at runtime;
+the scheduler is the source of truth.
+
+The command remains for larger manual windows and audits:
+
+```bash
+bun run stocks:backfill                  # daily + hourly, full history
+bun run stocks:backfill --intervals=m1 --m1-days=365
+bun run stocks:backfill --validate-only  # compare stored extremes with Torn
+bun run capital:ml:audit                 # coverage + label readiness
+```
+
+Readiness (>= 30 stocks, 365 daily days, 60 hourly days, fresh minutes) is
+recomputed hour by hour; a gap (e.g. the scheduler was down for two days) is
+refilled on the next run. See [the ML research assessment](stocks-ml-research.md)
+for the data audit.
+
+## Signal modes
+
+`capital_book_configs.signal_mode` selects the alpha:
+
+- `reversal` (default) — buys names stretched **1.25σ or more** below their 20-period daily mean, weighted by shares-outstanding inflow. The 1.25σ floor was set on 14 Nov from the path-consistent backtest: 18.3% CAGR / Sharpe 5.6 / 1.05% max DD, versus 17.9% / 5.5 / 1.17% at −1σ, and it excludes the marginal names that sat exactly on the old boundary. The thesis exit is the z-score recovering to **+1σ** (upper band), not merely back to the mean: stopping at the mean capped the win at ~0.3–1.4% against a 4% stop. This is the mode the 5.5-year study supports (docs/stocks-ml-research.md).
+- `momentum` — the original trend-following score (EMA20/50, RSI, relative strength). Kept so the two can be compared on the paper book.
+
+Both use the same risk overlay; only the entry score and the thesis exit differ.
+
+### Scoring
+
+The reversal score is `0.50 × stretch + 0.25 × flow + 0.20 × risk + 0.05 × regime`.
+
+- **Flow** is the 7-day shares-outstanding change (the study's strongest
+  predictor, IC +0.116) on a ±1% band. It still saturates for most candidates —
+  Torn issuance moves in whole percent — so it acts as an outflow filter.
+- **Risk** is 100 at ≤10% annualised volatility, falling to 0 at 60%. Most Torn
+  names sit under 10%, so this is a low-vol gate.
+
+The stretch term therefore dominates the ranking. That was measured, not
+assumed: widening flow to ±5% or switching risk to ATR% (both tried on the older
+close-only replay) cut that replay from 15.6% to 10.9% CAGR and Sharpe from 4.9
+to 4.3. Those two component experiments predate the path-consistent rebuild, so
+treat the absolute numbers as indicative and re-measure before relying on them.
+The saturation is deliberate until a genuinely different component (not a
+rescaled linear one) is validated. Confidence sizing still uses the score, so
+the six buy candidates that used to receive an identical 12.5% now receive
+10.5–11.1%.
+
+### Sizing and the exit ladder
+
+Two units are easy to conflate and worth stating plainly:
+
+- **z-score** is `(price − SMA20) / σ20` over the last 20 daily closes. It is a volatility-normalised distance from the stock's own recent mean, not a percentage move: a quiet stock can be 1.25σ below its mean at −0.8%, a noisy one at −6%. The engine buys at z ≤ −1.25 and exits at z ≥ +1.
+- **R** is the initial risk per share, `entry price − frozen stop price`. It is not a fixed 2% target. Because the stop is `clamp(2.5 × ATR, 2%, 2.5%)` and Torn's daily ATR is ~0.55%, 2.5 × ATR ≈ 1.4% is below the floor, so the 2% floor binds for most names — hence 1R ≈ 2% of the entry price, +2R ≈ +4%, and −1R is the stop. With a 7–12% NAV position that is roughly 0.14–0.25% of the fund per trade, which is why the 0.5% `risk_per_trade_pct` never binds.
+
+Position count and per-name weight are **code-level policy**, not dashboard
+settings (`packages/utils/src/capital-policy.ts`):
+
+- **7 to 12 slots, scaled with NAV.** At inception the book runs 7 slots at a
+  12% per-name cap (7 × 12% = 84%, under the 85% equity cap). As NAV grows the
+  slot count grows with it — one slot per ~1/7th growth over the first funded
+  snapshot — up to 12. The per-name cap falls to `min(12%, 85% / slots)`
+  (7.08% at 12 slots), so the book still fits under the equity cap.
+  `capitalSlotPolicy` in `packages/utils/src/capital-policy.ts` owns the rule.
+  The anchor is the first non-zero NAV snapshot, not a hard-coded dollar
+  amount, so a later deposit adds slots instead of diluting the existing
+  positions while the new cash sits idle. The old fixed 7-slot cap could not
+  absorb new capital at all; a fixed 12 × 12.5% = 150% was capped at ~6–7
+  positions by `max_equity_pct`, leaving the other five slots decorative.
+- The per-name cap is the hard 12%; the effective cap for a cycle is the slot
+  policy value. Confidence sizing derives its base from that cap, so the
+  strongest signal still reaches the cap and a weak one uses a third of it.
+- Entry stop = `clamp(2.5 × ATR, 2%, 2.5%)`. Torn daily ATR is ~0.55%, so the 2%
+  floor binds for most names. The stop, target and **initial risk are frozen on
+  the position at entry** (`capital_positions.stop_price/target_price/entry_price`);
+  the engine never recomputes the stop from today's ATR. That keeps R stable:
+  ATR moves widen the trail, not the risk budget.
+- First third off at **+1R**, full exit at the stored **+2R target**. The order's
+  `target_price` is now an exit the engine actually takes.
+- The trailing stop uses the **since-entry high-water mark** (`peak_price`),
+  updated every cycle. It is separate from the hard stop. The old code derived a
+  "peak" from the 30-day high, which could be a pre-entry price and trigger a
+  trail on a position that never made a new high.
+- Time stop after 20 days without +1R.
+- Confidence sizing: `0.5 + score/100` → 0.5–1.5× on a base of `slot cap / 1.5`
+  (8% when the cap is 12%). The entry floor is 65, so the _effective_ range is
+  1.15–1.5× of that base, not the full 0.5–1.5× it implies at score 0.
+  Rescaling over 65–100 was tested and rejected: it cuts deployment to ~40% of
+  NAV and CAGR from 18.3% to 10.5% because the low-score names it halves are
+  still profitable. At 12 slots the base falls with the cap, so the confidence
+  spread is preserved instead of being clipped by the per-name cap.
+- The thesis (z-score) exit is **not** gated behind +1R. Gating it was tested:
+  average R rises from +0.49 to +0.63, but CAGR falls from 18.3% to 16.0% and
+  the 20-day time stops go from 121 to 372. The early z-exit is where the
+  mean-reversion edge is realised. `CAPITAL_EXIT.zExitMinR` remains as a knob
+  for future testing; production keeps it at 0.
+
+The exact ladder is replayed by `bun run scripts/capital-ladder-backtest.ts`
+(read-only, local daily candles). The replay is **path-consistent**: every exit
+level is compared on the same bar (open → stop → each upside level in ascending
+price order → close for trail/time), because the engine checks the whole ladder
+on the same 60-second path. The earlier version checked the +2R target against
+the daily high but the z-exit only against the close, and it leaked the final
+20-day mean/σ into every historical bar. On 2021-2026 data the current ladder
+(entry −1.25σ) returns **18.3% CAGR / Sharpe 5.6 / max drawdown 1.05% / 79.5%
+wins / +0.50R average / 10-day hold**, versus 18.9% / 4.9 / 1.6% / 79.2% /
++0.13R for the legacy 4%-stop, mean-exit ladder. The legacy configuration
+deploys more (72% vs 60%) but earns a quarter of the R per trade.
+
+### Risk overlay (enforced, not cosmetic)
+
+`stocks:engine` reads every risk setting:
+
+- `stale_data_seconds` — new entries pause when the last market tick is older
+  than the limit or the fetch failed. Exits still run against the last known
+  price, so a stop or trail is never switched off by an outage.
+- `stop_cooldown_days` — a name stopped out inside the window is not re-bought,
+  however oversold it still screens.
+- `daily_loss_halt_pct` — entries pause when NAV per unit is down that much
+  since the UTC day's last snapshot.
+- `drawdown_derisk_pct` / `drawdown_halt_pct` — new entries are halved at the
+  de-risk threshold and paused at the halt. Drawdown uses NAV per unit, so
+  deposits and withdrawals do not look like performance.
+- `regime_sma_days` — an equal-weight index of the stored daily closes is
+  compared with its N-day SMA. The previous code used the median 30-day return
+  and ignored the setting.
+
+The current overlay state is exposed on the desk (`engine.risk`) and the thresholds are editable on both desks under **Risk overlay**. A pause/resume transition sends a Discord risk alert.
+
+### Data and order safety
+
+- Every market poll compares each print with the last accepted price. A move above **25%** in one cycle is treated as a corrupt tick: the stock is skipped for entries, exits use the last accepted quote, the run is marked degraded, and the owner gets a throttled risk alert.
+- Open orders past `expires_at` are marked `expired` at the start of each book cycle. Without that sweep a recommendation nobody executed would block that stock's entry and exit forever.
+- Manual fills validate the order's book, stock and side, and a sell is clamped to the held shares. A manual over-sell can no longer book cash for shares the fund does not own.
+- The engine cycle takes a PostgreSQL advisory lock, so the cron tick, the manual API trigger and the smoke test cannot run concurrently.
+
+## ML shadow layer
+
+The `stocks:ml:train` worker builds a meta-label dataset from the stored daily
+candles (candidates filtered with the live book config, currently z <= -1.25σ
+and score >= 65), enters at the next bar's open with a delay cost, labels with
+`first_trim_r1_v2` (+2%/-2% over 20 days on daily high/low, stop-first on
+same-bar ambiguity, 0.1% sale fee, timeout as a distinct outcome), and selects
+an L2 logistic model with a **purged expanding walk-forward**: five folds, a
+25-day embargo between train and test, and a final untouched 20% holdout used
+once for the gates. Features, label, model family and the l2 grid are
+pre-registered before the holdout is evaluated; selection uses the mean of
+per-fold AUCs, not a pooled AUC that mixes calibration scales. It runs
+on boot once history is ready (checked 10 minutes after start) and retrains when
+the active model is older than 30 days — no command needed. `bun run capital:ml:train` remains for an immediate
+run or an experiment (`--activate` to store it). Disable with
+`CAPITAL_AUTO_ML_TRAIN=false`.
+
+Baselines are replayed on the same holdout dates and costs: rule, model, simple
+reversal, equal-weight and buy-and-hold. Every run reports net Sharpe, Sortino,
+MaxDD, Calmar, hit rate, payoff, turnover, exposure, Brier/log loss, a bootstrap
+95% CI on CAGR and Sharpe, deflated Sharpe and CSCV probability of backtest
+overfitting. Each run is persisted in `capital_ml_runs` with its feature hash,
+fold boundaries, hyperparameters, gates and metrics so it is reproducible. PBO
+is marked unreliable below 40 blocks; with the current holdout it is a thin
+sample and must not be read as evidence either way.
+
+The same report includes diagnostics: per-fold rule/model/reversal backtests,
+per-feature IC across folds and holdout, and top-5 candidate overlap. These are
+research-only — the candidate regime-feature vector they use is deliberately
+not part of the deployed feature spec, so the active model and shadow logging
+are unaffected. Current finding: the model and rule pick almost the same names
+(4.1/5 overlap) and the regime features show no usable IC, so further ranking
+complexity is not the next move.
+
+A research-only HAR model on log realised volatility (5/20/60-day components)
+and inverse-vol position sizing are also reported from the same run. Neither is
+wired into the engine. On the local dataset the HAR R² is negative (though better
+than the vol20 baseline), and vol-scaled sizing underperforms equal weight, so
+there is no case for changing live sizing either.
+
+The kill switch is configured by `ml_kill_switch_enabled` (default on); a breach
+sets `ml_enabled = false`, stamps `ml_disabled_at`/`ml_disabled_reason`, writes an
+audit row and sends a `risk` alert. Re-enabling is always a manual operator
+decision. Health snapshots are kept in `capital_ml_health`.
+
+Activation is safe by default: the engine computes a probability for every
+reversal candidate and writes it to `capital_ml_predictions`, but does **not**
+change orders until the book sets `ml_enabled = true`. `ml_weight` blends the
+probability into the ranking, `ml_min_confidence` is the enable-time veto
+(it is not applied to the model-vs-rule backtest), and
+`ml_max_model_age_days` expires a stale model. The active model is ignored
+automatically if its feature spec or label spec does not match the running code.
+
+The current holdout slice gives AUC ~0.57 and passes calibration and
+beats-base-rate on the local dataset, but the bootstrap CIs for rule and model
+CAGR overlap heavily and the PBO estimate is too thin to trust. Do not enable
+until the shadow period produces live outcomes and the edge survives those
+uncertainty checks.
+
+## Bot
+
+No new slash commands. The bot receives `capital_alert` and `capital_paper_alert` bot-events queue messages. Every capital alert is delivered to the owner's Discord DMs — there is no channel-ID setting.
+
+Paper trade and risk alerts **are** sent, deliberately: they are the only way to watch the strategy work without risking capital. **Simulation alerts** can be switched off from one click on the Simulation tab of `/desk` (`alertsEnabled = false` on the paper book): the bot drops every paper alert while trading, fills and accounting keep running. The **Send test alert** button still works while muted — kind `test` bypasses the gate so the API → bot-events queue → bot → DM path stays verifiable. Owner alerts record their DM result in `capital_alert_delivery`, so the desk can show a closed-DM warning and the test button verifies the full path end to end. Trade alerts are titled `[ACRONYM] Buy/Sell N shares` and carry Mode (`Simulation`/`Live`), Stock, Fill, Score, Size, Stop and Target fields; buy alerts also state the generic reason in the message body (`Buy the dip: 1.6σ below its 20-day mean; 7-day shares +1.2% (net inflow)` in reversal mode, `Trending up: …` in momentum mode) and sell alerts carry the exit reason. Neither the title nor the fields include a numeric stock id. Unmatched stock buys expose **Personal — ignore** / **Record as fund trade** buttons; payment issues expose Ignore + desk link.
+
+Both buy and sell alerts now attach a generated PNG chart, rendered in the bot from the scheduler's own daily candles with the same `@resvg/resvg-js` SVG→PNG path the map commands use. The top panel shows the daily close, SMA20 and the ±1σ band; the lower panel shows the 20-day z-score with the −1.25σ entry and +1σ exit thresholds. Buy charts mark the fill and the frozen stop/target; sell charts also mark the original entry, shade the holding window, and annotate R and P/L. A missing candle series or a renderer failure only drops the image — the embed and its fields are still delivered.
+
+Buy fields add **Signal** (z, RSI, 7-day share flow), **Score parts** (stretch/flow/risk/regime in reversal mode, trend/timing/risk/regime in momentum) and **1R** (per-share risk and its percentage of entry). Sell fields add **Entry**, **This sale**, **P/L (position)**, **R**, **Held** and **Exit**. The position P/L is flat across the whole holding: prior partial sells are included, and the percentage denominator is rebuilt from the position's buy fills because `cost_basis` shrinks on every trim. Unfilled live sell recommendations label the P/L figures `(est.)`; paper auto-fills are exact.
+
+**Personal alerts.** Investors receive their own DMs via `capital_personal_alert`: a payout notice when an obligation becomes due and another when it is paid (cash or compounded), plus APR milestone crossings at +10/+25/+50% and −10/−20% once they have 30 days invested. Recipients resolve from `capital_access`, the primary contact, the `tornUsers` cache, then a live Torn `/user` lookup of `discord.discordID` (the API's `resolveTornUser` had been reading `discord_id` and is fixed). Paper-book personal alerts go to the owner and are silenced by the same `alertsEnabled` mute as every other simulation message. `/portfolio` has per-category toggles; both categories default on. Every embed carries an **Open portfolio** button. A rejected DM (`50007`/`50278`) is recorded in `capital_alert_delivery`; `/portfolio` then shows resolution steps with a bot-DM deep link and a Discord privacy-settings link. The flag clears on the next successful delivery, so the hint is self-healing.
+
+Beyond trades and risk, `stocks:alerts` sends `insight` alerts for both books: a new unit-price high/low (beating the old extreme by at least 0.02%), a ±0.05% 1-hour or ±0.15% 1-day move, three consecutive hourly gains or losses (only when the net move is at least 0.05%, so sub-cent noise around $1 does not count), since-inception return crossings at +1/+2/+5/+10% and −1/−2/−5%, 0.5/1/2% drawdowns from the all-time high, idle cash below 50% deployed and a position above 15% of NAV. The thresholds are calibrated to the near-par NAV series the books actually produce; a trend reads "unit price has risen/fallen by x% in 3 hours". The `stocks:daily_digest` worker sends the separate 07:00 UTC digest (unit price, 24h and since-inception return, indicative APR once past 30 days, open positions and deployment), keyed by UTC date so the day's tick cannot be suppressed by a few milliseconds against yesterday's cooldown. Paper versions are prefixed `TEST` and colored yellow. Moves, trends, return milestones and drawdowns are **rising-edge alerts**: the first evaluation seeds the condition's state, then an alert needs a genuine false→true crossing. They re-arm only after the condition falls to half its trigger (hysteresis), so a unit price parked around 1% does not re-alert on every sub-cent oscillation; the per-kind cooldown is only a backstop. Both the cooldown timestamps and the edge memory persist in `worker_state` across restarts. Highs/lows, moves, trends, return milestones, drawdowns and the digest carry a unit-price history chart (hourly for short windows, daily for the digest), and trade alerts carry a price/z-score chart. Both are drawn in the bot with Chart.js on a server-side canvas (plus annotation lines for reference levels and entry/exit markers), replacing the hand-built SVG renderer. Exposure alerts stay text-only.
+
+An alert for an **open** (unfilled) order carries a `Limit` field with the stored execution band (buy orders only) and an `Order` field with its expiry in Discord's absolute and relative timestamp formats, so a message seen hours later visibly reads "expired 2 hours ago" instead of looking current. The engine repeats that alert while the order remains open and valid — every quarter of `order_validity_minutes`, clamped to 5–30 minutes (a 60-minute order reminds at 15/30/45 minutes), with `(still valid)` appended to the title. Reminders stop as soon as the order fills, is cancelled, or expires; a paper auto-fill is already filled and gets a single alert.
+
+## Resetting the simulation book
+
+`POST /v2/capital/admin/paper/reset` (the **Reset simulation** button on the
+Simulation tab of `/desk`) deletes every simulation investor, lot, position, order, fill, payout,
+snapshot, engine run, ML prediction and audit row. It recreates the simulation
+operator investor with no lot and no cash, and resets the book's `started_at`.
+Add simulation investors and record their deposits on the desk to fund it; fees
+reinvest into the operator automatically. The live book is never touched.
+
+The smoke test still uses the seeded reset (`resetCapitalPaperBook`): it needs
+a funded book to exercise a full cycle.
+
+## Enabling live
+
+The live book is **disabled** (`capital_book_configs.live_enabled = false`) as of
+14 Nov 2026. The original 30–50 closed-trade gate is a proxy for coverage, not a
+hard blocker: ten or more closed paper trades are useful evidence, but they do
+not exercise payouts, withdrawals, stop exits or live execution. Use the
+coverage gate below instead, then run a small live canary before scaling.
+
+**Coverage gate (must pass):**
+
+1. **Forced payout** on the isolated test DB — a due lot compounds a
+   `reinvest` payout (fee to the operator fee lot, unchanged NAV) and a `cash`
+   payout (obligation paid, cash and units redeemed, fee retained).
+   `bun test --parallel=1 services/api/tests/capital-money-paths.test.ts`.
+2. **Forced withdrawal** — quote → request → approve → pay with performance and
+   exit fees, units redemption and unchanged unit price; a request larger than
+   cash queues `liquidity` and the engine queues/executes a liquidity sale. Same
+   suite plus `services/worker/tests/stocks-liquidity-engine.test.ts`.
+3. **Exit branches** — stop, trailing, +1R scale-out, target, tightened trail,
+   time stop and reversal each map to their own `exit_reason`.
+   `packages/utils/tests/capital-signals.test.ts`.
+4. **Alert delivery** — a personal DM records success/closed-DM state, and an
+   owner desk test alert records its delivery.
+   `services/bot/tests/capital-alert-delivery.test.ts`.
+5. **Restart/idempotency** — an open order is re-read from the DB, reminders are
+   derived from it, and a duplicate Torn log id cannot book a second fill.
+   `services/api/tests/capital-money-paths.test.ts`.
+6. Keep the paper book running through the canary; review realized R, exit mix
+   and stop-outs as the trade count grows (30–50 remains the useful review
+   sample, not a prerequisite).
+
+**Live canary (small, operator-only):**
+
+1. Apply migrations (`bun run db:migrate`).
+2. Set `capital_book_configs.live_enabled = true` from the live desk settings.
+3. Seed a small operator deposit (e.g. 1–2B), not full size.
+4. Execute one buy and one sell manually from the live desk; fills come from
+   Torn stock logs or the manual fill endpoint.
+5. Verify the Torn log matched `capital_fills` exactly once, reconciliation sees
+   the cash/position, P&L and fees are correct, and the alert arrived in DM.
+6. Compare the fill with the recommendation and record `slippage_bps` and
+   `delay_seconds`.
+7. Restart the scheduler with the position open; confirm no duplicate order or
+   fill and that reminders resume.
+8. Scale in January only if the canary is clean and the coverage gate stays
+   green. Roll back by setting `live_enabled = false`; reconcile open orders and
+   positions before changing anything else.
+
+Keep `/desk` open during the canary for unfunded payouts, reconciliation issues,
+and withdrawal quotes.
+
+## Known limits / next steps
+
+- Signals need self-recorded candle history: `d7` needs ~7 days, `d30` ~30 days.
+- An off-recommendation buy recorded as an **error trade** is flagged `is_unplanned`; the engine uses half the normal stop distance and exits immediately if the setup does not qualify, otherwise it manages the position normally with a tighter risk budget.
+- Payout/withdrawal log matches currently verify the transfer and alert the owner; the desk confirmation records the ledger settlement.
+- Rule thresholds are configured defaults; the slot policy, per-name weight,
+  max equity and risk-per-trade are fixed policy and are not editable on the
+  desk. Re-run `scripts/capital-ladder-backtest.ts` before changing them; the
+  10-slot (8.5%) and 12-slot (7.08%) variants are included for the breadth
+  trade-off.
+- Dynamic slots change entries only. Existing positions keep their original
+  size until they exit; the engine does not rebalance a position up or down.
+- Slots are anchored on the first funded snapshot, so a large withdrawal does
+  not shrink the slot count below 7, and a reset re-anchors the book.
+- `risk_per_trade_pct = 0.5` never binds: even a 12% weight × a ~2.05% stop is
+  0.20–0.23% of NAV per name, so portfolio heat is ~1.5%, not 3.5%. The weight
+  cap, not the risk budget, is the real sizing constraint.
+- Sells persist an `exit_reason` (`stop`, `trail`, `scale_out`, `target`,
+  `tighten_trail`, `reversal`, `time`, `error_review`) on the order and the fill;
+  the desk and the public fills table display it.
+- The reversal signal and the history backfill are implemented (see **Signal modes** and **Market data**); the ML meta-label layer is still deferred. See [the ML research assessment](stocks-ml.md) and the [empirical feasibility study](stocks-ml-research.md) for the evidence behind the mode default.
+- 1-minute candles are retained for **180 days** and pruned once a day by the accounting worker. Daily/hourly bars are kept indefinitely; they are what the signals and the research use.
+- DNS/TLS/edge routing for `stocks.blasted-labs.tech` is outside this repository. Point the tunnel hostname at the existing API service port; the API selects `web/stocks/dist` by Host header. Static assets do not bleed between apps. API data is protected by session/access checks plus a browser-Origin allowlist on `/v2/capital`: the capital public endpoints are intentionally public, investor views need a linked investor/allowlist entry, and admin views need owner/admin. Another dashboard origin is rejected with 403.

@@ -16,7 +16,7 @@ import {
 	SUBVERSIVE_FAMILY_FACTION_IDS,
 } from "@sentinel/utils";
 
-import { notifyBotAction } from "./bot-ipc";
+import { notifyBotAction } from "./bot-events";
 import { dibsMessageStore } from "./dibs-message-store";
 import { dibsRecordStore } from "./dibs-record-store";
 import { dibsRequestStore } from "./dibs-request-store";
@@ -145,7 +145,10 @@ class SubversiveDibsManager {
 	 * board durable before it continues.
 	 */
 	async flushPersist(): Promise<void> {
-		if (this.persistTimer) {
+		// Loop until a pass completes with nothing pending: a mutation
+		// landing while `save` is in flight re-arms the debounce timer,
+		// and a single pass would return with that write unsaved.
+		while (this.persistTimer) {
 			clearTimeout(this.persistTimer);
 			this.persistTimer = null;
 			await dibsRecordStore.save(this.getActiveDibs());
@@ -308,7 +311,7 @@ class SubversiveDibsManager {
 	 * The sweep asks the bot to delete any tracked dibs message that is no longer
 	 * live (war termed, target downed, lock expired) plus any older than the
 	 * configured max age. This is the safety net for orphans the normal lifecycle
-	 * cannot clean: API restarts, failed IPC deliveries, and races at war end.
+	 * cannot clean: API restarts, failed event deliveries, and races at war end.
 	 */
 	startSweepLoop(fallbackIntervalMinutes = 15): void {
 		if (this.sweepTimer) return;
@@ -1285,6 +1288,6 @@ export const subversiveDibsManager = new SubversiveDibsManager();
 if (process.env.NODE_ENV !== "test" && !process.env.BUN_TEST) {
 	subversiveDibsManager.startEvaluationLoop();
 	// Channel maintenance: clears orphaned/expired dibs callouts left behind by
-	// termed wars, API restarts, or failed IPC deliveries.
+	// termed wars, API restarts, or failed event deliveries.
 	subversiveDibsManager.startSweepLoop();
 }

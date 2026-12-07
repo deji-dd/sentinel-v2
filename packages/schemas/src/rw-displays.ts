@@ -3,7 +3,7 @@
  *
  * When a family faction's primary ranked-war channel is configured, the
  * scheduler resolves that faction's opposing roster into four operator-facing
- * buckets and pushes them to the Discord bot over IPC. This module owns the
+ * buckets and pushes them to the Discord bot over the bot-events queue. This module owns the
  * shared vocabulary: the bucket keys, the trimmed per-player shape the bot
  * renders, and the payload shape itself.
  *
@@ -24,7 +24,7 @@ export type RwDisplayCategory = (typeof RW_DISPLAY_CATEGORIES)[number];
 
 /**
  * A trimmed projection of an opposing player, carrying only what the embeds
- * render. Keeps the IPC payload small and lets the bot stay a pure renderer.
+ * render. Keeps the queued payload small and lets the bot stay a pure renderer.
  */
 export interface RwOpponentLine {
 	/** Torn player id. */
@@ -83,11 +83,6 @@ export interface RwDisplaysUpdate {
 	/** Epoch ms the scheduler produced this payload. */
 	updatedAt: number;
 }
-
-export type IpcSubversiveRwDisplaysUpdateMessage = {
-	action: "subversive_rw_displays_update";
-	data: RwDisplaysUpdate;
-};
 
 /* ────────────────────────── secondary (travel) display ────────────────────────── */
 
@@ -193,7 +188,7 @@ export interface RwTravelingDestination<TLine = RwTravelLine> {
  * then destination name.
  *
  * An array rather than a record so the ordering is explicit and survives the
- * IPC round-trip, and so only populated destinations appear — the Discord
+ * queue round-trip, and so only populated destinations appear — the Discord
  * select menu should list destinations that are actually active.
  */
 export type RwTravelingBuckets = RwTravelingDestination<RwTravelLine>[];
@@ -288,11 +283,6 @@ export interface RwTravelingUpdate {
 	updatedAt: number;
 }
 
-export type IpcSubversiveRwTravelingUpdateMessage = {
-	action: "subversive_rw_traveling_update";
-	data: RwTravelingUpdate;
-};
-
 /* ────────────────────────── friendly (own revive) display ────────────────────────── */
 
 /**
@@ -354,11 +344,6 @@ export interface RwFriendlyUpdate {
 	/** Epoch ms the scheduler produced this payload. */
 	updatedAt: number;
 }
-
-export type IpcSubversiveRwFriendlyUpdateMessage = {
-	action: "subversive_rw_friendly_update";
-	data: RwFriendlyUpdate;
-};
 
 /** An empty friendly roster, used when a war is not engaged. */
 export function emptyRwFriendlyMembers(): RwFriendlyLine[] {

@@ -243,7 +243,7 @@ export interface DibsSweepResult {
  * past the configured max age or no longer present in the API's live set.
  *
  * This is the safety net for orphans the normal lifecycle cannot clean:
- * wars that were termed, API restarts that lost in-memory state, and IPC
+ * wars that were termed, API restarts that lost in-memory state, and queue
  * deliveries that failed. Messages are only ever deleted when this bot authored
  * them, so unrelated channel content is never touched.
  */

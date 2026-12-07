@@ -1,4 +1,11 @@
 import { db, eq, workerSchedules } from "@sentinel/database";
+import { runWithLogContext } from "@sentinel/logger";
+import {
+	type JobExecutionRequest,
+	type JobExecutor,
+	JobResultError,
+} from "@sentinel/queue";
+import { captureException } from "@sentinel/sentry";
 import { Logger } from "@sentinel/utils";
 import { Cron } from "croner";
 
@@ -40,6 +47,32 @@ export type RetryPolicy = {
 	maxBackoffMs?: number;
 };
 
+/**
+ * Effective execution timeout (ms) for a worker definition: the explicit
+ * `timeoutMs` where set, else 85% of cadence (floor 5s) for interval
+ * workers ≤60s, else 5 minutes. Exported so the shared worker timeout map
+ * (`WORKER_TIMEOUT_BUDGETS_MS` in `@sentinel/queue`, WP2/gate G2) can be
+ * guarded against the registry — the worker derives missing envelope
+ * deadlines from that map, so a drifted entry would silently change the
+ * abort signal BullMQ-template jobs receive.
+ */
+export function resolveEffectiveTimeoutMs(definition: {
+	timeoutMs?: number;
+	schedule: RunnerSchedule;
+}): number {
+	if (definition.timeoutMs !== undefined) return definition.timeoutMs;
+	if (
+		definition.schedule.type === "interval" &&
+		definition.schedule.seconds <= 60
+	) {
+		return Math.max(
+			5_000,
+			Math.floor(definition.schedule.seconds * 1000 * 0.85),
+		);
+	}
+	return 300_000;
+}
+
 export type RunnerStatus = {
 	worker: string;
 	schedule:
@@ -54,6 +87,12 @@ export type RunnerStatus = {
 	/** Wall-clock duration of the most recent cycle in milliseconds. */
 	lastDurationMs: number | null;
 	nextRunAt: number | null;
+	/** Lifetime cycle counters for this runner (observability export). */
+	cycleCount: number;
+	cycleFailures: number;
+	cycleTimeouts: number;
+	/** Mean cycle duration in milliseconds, or null before the first cycle. */
+	avgDurationMs: number | null;
 };
 
 export type EventRunnerConfig = {
@@ -91,7 +130,13 @@ export type EventRunnerConfig = {
 	timeoutMs?: number;
 	/** Optional custom retry and failure backoff policy */
 	retryPolicy?: RetryPolicy;
-	handler: (signal?: AbortSignal) => Promise<number | boolean | void>;
+	/**
+	 * Executor that runs each cycle. Required: in production this is always
+	 * the registry's per-lane queued executor (all cycles run in the worker
+	 * service). There is deliberately no in-process fallback — a runner
+	 * must never silently execute a cycle locally.
+	 */
+	executor: JobExecutor;
 };
 
 export class ScheduledRunner {
@@ -100,6 +145,7 @@ export class ScheduledRunner {
 	private activeTimer: NodeJS.Timeout | null = null;
 	private isExecuting = false;
 	private isStopped = false;
+	private executor: JobExecutor;
 	/** Timestamp of the last timeout where the handler may not have stopped. */
 	private orphanedHandlerDetectedAt: number | null = null;
 	/** Set when triggerNow() fires while a cycle is already executing. */
@@ -116,6 +162,12 @@ export class ScheduledRunner {
 	private lastRunAt: number | null = null;
 	private lastDurationMs: number | null = null;
 	private nextRunAt: number | null = null;
+	private executionCounter = 0;
+	/** Lifetime cycle counters (see RunnerStatus.cycleCount et al.). */
+	private cycleCount = 0;
+	private cycleFailureCount = 0;
+	private cycleTimeoutCount = 0;
+	private cycleTotalDurationMs = 0;
 	/** Set once a suspiciously-immediate reschedule has been reported. */
 	private hasWarnedAboutImmediateReschedule = false;
 	private retryPolicy: Required<RetryPolicy>;
@@ -123,6 +175,7 @@ export class ScheduledRunner {
 	constructor(config: EventRunnerConfig) {
 		this.config = config;
 		this.logger = new Logger(config.worker);
+		this.executor = config.executor;
 
 		if (config.schedule) {
 			if (config.schedule.type === "cron") {
@@ -165,13 +218,10 @@ export class ScheduledRunner {
 	 * Effective execution timeout in milliseconds.
 	 */
 	private get effectiveTimeoutMs(): number {
-		if (this.config.timeoutMs !== undefined) {
-			return this.config.timeoutMs;
-		}
-		if (this.schedule.type === "interval" && this.schedule.seconds <= 60) {
-			return Math.max(5_000, Math.floor(this.schedule.seconds * 1000 * 0.85));
-		}
-		return 300_000;
+		return resolveEffectiveTimeoutMs({
+			timeoutMs: this.config.timeoutMs,
+			schedule: this.schedule,
+		});
 	}
 
 	/**
@@ -303,11 +353,14 @@ export class ScheduledRunner {
 
 		// Diagnostics: an orphaned handler that outlived its timeout will
 		// overlap the next cycle and contend for the DB pool / Torn API keys.
+		// Queued cycles now receive the deadline (and arm their own signal
+		// worker-side), so this only fires when a handler ignores its signal
+		// altogether — cancellation is cooperative and cannot force-kill it.
 		if (this.orphanedHandlerDetectedAt) {
 			const orphanedForMs = startTime - this.orphanedHandlerDetectedAt;
 			if (orphanedForMs < 60_000) {
 				this.logger.warn(
-					`Previous cycle's handler was still running ${Math.round(orphanedForMs / 1000)}s after its timeout — cycles are overlapping (handler does not observe the abort signal).`,
+					`Previous cycle's handler was still running ${Math.round(orphanedForMs / 1000)}s after its timeout — cycles are overlapping (handler does not observe the abort signal/deadline).`,
 				);
 			}
 		}
@@ -331,8 +384,31 @@ export class ScheduledRunner {
 					})
 				: null;
 
+		// Unique per cycle for tracing; the queued executor derives the
+		// deduped BullMQ job ID (`scheduled:<worker>`) from the worker name,
+		// not from this correlation ID. Hoisted so the failure path below
+		// can tag its Sentry capture with it.
+		const correlationId = `scheduled:${this.config.worker}-${Date.now()}-${this.executionCounter++}`;
+
 		try {
-			const handlerPromise = this.config.handler(controller.signal);
+			const executionRequest: JobExecutionRequest = {
+				worker: this.config.worker,
+				correlationId,
+				scheduledAt: Date.now(),
+				signal: controller.signal,
+				// The live signal cannot cross Redis to the worker, so the
+				// same budget is also forwarded as an absolute deadline; the
+				// worker arms its own AbortController from it (see
+				// runQueuedJobHandler). The race below stays as the backstop for
+				// a worker that ignores its signal or never picks the job up.
+				...(timeoutMs > 0 ? { deadlineAt: startTime + timeoutMs } : {}),
+			};
+			// Attach job/correlationId to every log line this cycle emits
+			// scheduler-side (the worker attaches the same pair there).
+			const handlerPromise = runWithLogContext(
+				{ job: this.config.worker, correlationId },
+				() => this.executor.execute(executionRequest),
+			);
 			const result = timeoutPromise
 				? await Promise.race([handlerPromise, timeoutPromise])
 				: await handlerPromise;
@@ -344,13 +420,40 @@ export class ScheduledRunner {
 			this.lastError = null;
 			this.lastSuccessAt = Date.now();
 		} catch (err) {
+			// The failure log/capture below run outside the executor's
+			// runWithLogContext above, so re-attach this cycle's context
+			// explicitly — otherwise scheduler-side failures carry no
+			// job/correlationId (Sentry was compensated by explicit tags).
+			runWithLogContext({ job: this.config.worker, correlationId }, () =>
+				this.logger.error(
+					`Worker execution failed (failure #${this.consecutiveFailures + 1}):`,
+					err,
+				),
+			);
 			executionFailed = true;
 			this.consecutiveFailures++;
 			this.lastError = err instanceof Error ? err.message : String(err);
-			this.logger.error(
-				`Worker execution failed (failure #${this.consecutiveFailures}):`,
-				err,
-			);
+			// Report runner failures with the worker/job name as tags —
+			// except the two expected outcomes the retry/backoff below
+			// already handles: this runner's own timeout (`timedOut`),
+			// and `JobResultError`, where the worker reported `ok: false`
+			// for a handler it already reported itself (or an expected
+			// deadline timeout it deliberately did not). Re-reporting
+			// either would flood/duplicate error events; genuine
+			// scheduler-side failures (enqueue errors, a job finishing
+			// without a result, a local executor throwing) land here.
+			// Inert when SENTRY_DSN is unset (see @sentinel/sentry).
+			if (!timedOut && !(err instanceof JobResultError)) {
+				captureException(err, {
+					service: "scheduler",
+					tags: {
+						job: this.config.worker,
+						job_name: this.config.worker,
+						worker: this.config.worker,
+						correlation_id: correlationId,
+					},
+				});
+			}
 		} finally {
 			if (timeoutTimer) {
 				clearTimeout(timeoutTimer);
@@ -358,6 +461,10 @@ export class ScheduledRunner {
 			this.isExecuting = false;
 			this.lastRunAt = startTime;
 			this.lastDurationMs = Date.now() - startTime;
+			this.cycleCount += 1;
+			if (executionFailed) this.cycleFailureCount += 1;
+			if (timedOut) this.cycleTimeoutCount += 1;
+			this.cycleTotalDurationMs += this.lastDurationMs;
 
 			if (!this.isStopped) {
 				let nextRunTimeMs: number;
@@ -543,6 +650,13 @@ export class ScheduledRunner {
 			lastSuccessAt: this.lastSuccessAt,
 			lastDurationMs: this.lastDurationMs,
 			nextRunAt: this.nextRunAt,
+			cycleCount: this.cycleCount,
+			cycleFailures: this.cycleFailureCount,
+			cycleTimeouts: this.cycleTimeoutCount,
+			avgDurationMs:
+				this.cycleCount > 0
+					? Math.round(this.cycleTotalDurationMs / this.cycleCount)
+					: null,
 		};
 	}
 
@@ -566,7 +680,7 @@ const activeRunners = new Map<string, ScheduledRunner>();
  *
  * Idempotent per worker id: starting a worker that is already running stops the
  * existing runner first. Without this, a second start (e.g. a repeated
- * "start workers" IPC command) overwrote the registry entry while leaving the
+ * "start workers" scheduler-event) overwrote the registry entry while leaving the
  * original timer live, permanently doubling that worker's cycle rate and
  * orphaning a runner that could no longer be stopped by name.
  */
@@ -627,4 +741,34 @@ export async function stopAllRunners(): Promise<void> {
  */
 export function getAllRunnerStatuses(): RunnerStatus[] {
 	return Array.from(activeRunners.values()).map((runner) => runner.getStatus());
+}
+
+/** Aggregate cycle counters across active runners (health export). */
+export type RunnerCycleCounters = {
+	cycles: number;
+	failures: number;
+	timeouts: number;
+	avgDurationMs: number | null;
+};
+
+export function getRunnerCycleCounters(): RunnerCycleCounters {
+	const statuses = getAllRunnerStatuses();
+	let cycles = 0;
+	let failures = 0;
+	let timeouts = 0;
+	let weightedDurationMs = 0;
+	for (const status of statuses) {
+		cycles += status.cycleCount;
+		failures += status.cycleFailures;
+		timeouts += status.cycleTimeouts;
+		if (status.avgDurationMs !== null) {
+			weightedDurationMs += status.avgDurationMs * status.cycleCount;
+		}
+	}
+	return {
+		cycles,
+		failures,
+		timeouts,
+		avgDurationMs: cycles > 0 ? Math.round(weightedDurationMs / cycles) : null,
+	};
 }

@@ -6,7 +6,7 @@
  * per-faction rather than per-Discord-guild. The scheduler's chain monitor polls
  * Torn's `/faction/{id}/chain` with a key from the Subversive script key pool and
  * turns a low chain timer into a Discord warning by broadcasting
- * `subversive_chain_alert` over IPC.
+ * `subversive_chain_alert` over the bot-events queue.
  */
 
 /** Smallest chain length a faction may configure as its monitoring threshold. */
@@ -69,7 +69,7 @@ export interface SubversiveChainAlertTarget {
 	estimatedBs: number;
 }
 
-/** IPC payload for one chain warning delivered to one Discord channel. */
+/** Bot-event payload for one chain warning delivered to one Discord channel. */
 export interface SubversiveChainAlertPayload {
 	factionId: number;
 	factionName: string;

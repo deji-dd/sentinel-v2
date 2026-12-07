@@ -779,18 +779,26 @@ export interface CapitalLiveSnapshot<T = unknown> {
 
 // ─── Discord alert payloads ─────────────────────────────────────────────────
 
-export type CapitalAlertKind =
-	| "recommendation"
-	| "payout_due"
-	| "withdrawal_request"
-	| "risk"
-	| "reconciliation"
-	| "payment"
-	| "key_failure"
+/**
+ * Every capital alert kind. Single source for the union below and the
+ * valibot schema in `validate.ts` — the hand-duplicated Set that lived
+ * beside the guard (and could drift from this type) is gone.
+ */
+export const CAPITAL_ALERT_KINDS = [
+	"recommendation",
+	"payout_due",
+	"withdrawal_request",
+	"risk",
+	"reconciliation",
+	"payment",
+	"key_failure",
 	/** NAV milestones, trends, drawdowns, exposure and the daily digest. */
-	| "insight"
+	"insight",
 	/** Manual desk test: always delivered, even when a book's alerts are muted. */
-	| "test";
+	"test",
+] as const;
+
+export type CapitalAlertKind = (typeof CAPITAL_ALERT_KINDS)[number];
 
 export interface CapitalAlertField {
 	name: string;
@@ -891,10 +899,17 @@ export interface CapitalPaperAlertPayload {
 
 // ─── Personal (investor) alerts ──────────────────────────────────────────────
 
-export type CapitalPersonalAlertKind =
-	"payout_due" | "payout_paid" | "apr" | "test";
+export const CAPITAL_PERSONAL_ALERT_KINDS = [
+	"payout_due",
+	"payout_paid",
+	"apr",
+	"test",
+] as const;
 
-/** A DM to one investor, routed through a dedicated IPC action. */
+export type CapitalPersonalAlertKind =
+	(typeof CAPITAL_PERSONAL_ALERT_KINDS)[number];
+
+/** A DM to one investor, routed through a dedicated bot-events action. */
 export interface CapitalPersonalAlertPayload {
 	recipientDiscordId: string;
 	investorId: string;

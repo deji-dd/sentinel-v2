@@ -9,7 +9,11 @@ import {
 	users,
 	verifiedUsers,
 } from "@sentinel/database";
-import { decryptApiKey, tornApi } from "@sentinel/torn-api";
+import {
+	getEncryptionKey,
+	tornApi,
+	tryDecryptApiKey,
+} from "@sentinel/torn-api";
 import { Logger } from "@sentinel/utils";
 
 const logger = new Logger("ResolveDiscordTornUser");
@@ -47,8 +51,14 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
  * Checks Subversive API keys, then system keys, then environment variables.
  */
 async function getLookupApiKey(): Promise<string | undefined> {
-	const masterKey = process.env.ENCRYPTION_KEY ?? "";
+	const masterKey = getEncryptionKey();
 
+	// tryDecryptApiKey is the fail-closed lookup: legacy plaintext passes
+	// through untouched, decryptable ciphertext decrypts, and ciphertext
+	// that cannot be decrypted (missing/wrong ENCRYPTION_KEY) yields null
+	// so the next source is tried. The previous inline shape returned the
+	// ciphertext verbatim whenever the master key was empty, handing
+	// ciphertext to the Torn API as if it were a key.
 	try {
 		const [subKey] = await db
 			.select()
@@ -57,9 +67,11 @@ async function getLookupApiKey(): Promise<string | undefined> {
 			.limit(1);
 
 		if (subKey?.apiKeyEncrypted) {
-			return subKey.apiKeyEncrypted.length > 16 && masterKey
-				? decryptApiKey(subKey.apiKeyEncrypted, masterKey)
-				: subKey.apiKeyEncrypted;
+			const plainKey = tryDecryptApiKey(subKey.apiKeyEncrypted, masterKey);
+			if (plainKey) return plainKey;
+			logger.warn(
+				"Stored subversive API key is undecryptable; trying the next lookup key source. Check ENCRYPTION_KEY configuration.",
+			);
 		}
 	} catch (err) {
 		logger.warn("Failed querying subversiveApiKeys:", err);
@@ -73,9 +85,11 @@ async function getLookupApiKey(): Promise<string | undefined> {
 			.limit(1);
 
 		if (sysKey?.apiKeyEncrypted) {
-			return sysKey.apiKeyEncrypted.length > 16 && masterKey
-				? decryptApiKey(sysKey.apiKeyEncrypted, masterKey)
-				: sysKey.apiKeyEncrypted;
+			const plainKey = tryDecryptApiKey(sysKey.apiKeyEncrypted, masterKey);
+			if (plainKey) return plainKey;
+			logger.warn(
+				"Stored system API key is undecryptable; falling back to TORN_API_KEY. Check ENCRYPTION_KEY configuration.",
+			);
 		}
 	} catch (err) {
 		logger.warn("Failed querying apiKeys:", err);

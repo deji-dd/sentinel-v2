@@ -30,6 +30,15 @@ export const systemStates = pgTable("system_states", {
 	id: text("id").primaryKey(),
 	init: boolean("init").default(false).notNull(),
 	data: jsonb("data"),
+	/**
+	 * Elims worker power flag (only meaningful on the `elims:guild_config`
+	 * row). Typed column replacing the `data.workersStopped` blob key that
+	 * both the API and the worker RPC used to read-modify-write — the exact
+	 * cross-process whole-blob race `.agents/AGENTS.md` forbids. The API is
+	 * the sole writer (see `setElimsWorkersStopped`); readers select this
+	 * column only. The blob key was stripped by the migration backfill.
+	 */
+	workersStopped: boolean("workers_stopped").default(false).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
 		.defaultNow()
 		.notNull(),

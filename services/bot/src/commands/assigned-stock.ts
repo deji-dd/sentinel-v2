@@ -1,9 +1,4 @@
-import {
-	db,
-	type ElimsItemRequestConfig,
-	eq,
-	systemStates,
-} from "@sentinel/database";
+import { getElimsItemRequestsConfig } from "@sentinel/database";
 import {
 	type ChatInputCommandInteraction,
 	EmbedBuilder,
@@ -18,8 +13,6 @@ import {
 import { createErrorEmbed, EMBED_COLORS } from "../lib/embeds";
 import { logger } from "../lib/logger";
 import type { BotCommand } from "./index";
-
-const ELIMS_ITEM_REQUESTS_CONFIG_ID = "elims:item_requests_config";
 
 export const assignedStockCommand: BotCommand = {
 	data: new SlashCommandBuilder()
@@ -57,12 +50,7 @@ export const assignedStockCommand: BotCommand = {
 			const isSelf = targetUser.id === interaction.user.id;
 
 			if (!isSelf) {
-				const [state] = await db
-					.select()
-					.from(systemStates)
-					.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-				const config = state?.data as unknown as
-					ElimsItemRequestConfig | undefined;
+				const config = await getElimsItemRequestsConfig();
 
 				if (!hasManagerPermission(interaction, config)) {
 					await interaction.editReply({

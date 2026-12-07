@@ -15,7 +15,7 @@ export interface SubversiveDibsConfig {
 	/**
 	 * Any bot-authored dibs message older than this is removed by the sweep,
 	 * regardless of whether the API still tracks it. Catches orphans the API
-	 * lost track of entirely (restarts, failed IPC deliveries).
+	 * lost track of entirely (restarts, failed event deliveries).
 	 */
 	maxDibsMessageAgeHours?: number;
 	/**
@@ -86,7 +86,9 @@ export interface DibsRequest {
 export const DEFAULT_DIBS_REQUEST_MIN_FF = 2;
 export const DEFAULT_DIBS_REQUEST_MAX_FF = 4;
 
-export type DibsStatus = "open" | "claimed";
+export const DIBS_STATUSES = ["open", "claimed"] as const;
+
+export type DibsStatus = (typeof DIBS_STATUSES)[number];
 
 export interface DibsRecord {
 	targetId: number;

@@ -1,4 +1,10 @@
-import { db, elimsTeams, eq, systemStates } from "@sentinel/database";
+import {
+	db,
+	type ElimsGuildConfigData,
+	elimsTeams,
+	getElimsGuildConfig,
+	saveElimsGuildConfig,
+} from "@sentinel/database";
 import {
 	type Client,
 	EmbedBuilder,
@@ -11,16 +17,12 @@ import { logger } from "./logger";
 
 export const ELIMS_CONFIG_ID = "elims:guild_config";
 
-export interface ElimsGuildConfigState {
-	guildId: string;
-	guildName?: string;
-	guildIcon?: string | null;
-	adminRoleIds?: string[];
-	liveDataChannelId?: string | null;
-	liveDataEmbedMessageId?: string | null;
-	updatedAt?: string;
-	[key: string]: unknown;
-}
+/**
+ * The guild config shape as parsed by `@sentinel/database`'s centralised
+ * getter (defaults-filled, so every core field is present). Kept as a
+ * name alias for existing importers.
+ */
+export type ElimsGuildConfigState = ElimsGuildConfigData;
 
 export interface LiveDataStandingsResult {
 	embed: EmbedBuilder;
@@ -143,12 +145,7 @@ export async function updateElimsLiveDataChannel(
 			}
 		}
 
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-		const config = state?.data as unknown as ElimsGuildConfigState | undefined;
+		const config = await getElimsGuildConfig();
 		if (!config?.guildId) return;
 
 		const targetGuildId = guildId ?? config.guildId;
@@ -231,13 +228,7 @@ export async function updateElimsLiveDataChannel(
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.update(systemStates)
-				.set({
-					data: updatedConfig as unknown as Record<string, unknown>,
-					updatedAt: new Date(),
-				})
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
+			await saveElimsGuildConfig(updatedConfig);
 		}
 	} catch (err) {
 		logger.error("Failed to update Elims live data channel embed:", err);
@@ -257,12 +248,7 @@ export async function updateElimsLiveDataMessage(
 	isLiveDataSyncing = true;
 
 	try {
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-		const config = state?.data as unknown as ElimsGuildConfigState | undefined;
+		const config = await getElimsGuildConfig();
 		if (!config?.liveDataChannelId || !config?.liveDataEmbedMessageId) return;
 
 		const { embed } = await buildLiveDataEmbed();

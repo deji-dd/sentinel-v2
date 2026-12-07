@@ -10,7 +10,7 @@ import { getPersonalKey, tornApi, UserRateLimiter } from "@sentinel/torn-api";
 import { isInTornHospital } from "@sentinel/utils";
 import { type Context, Elysia, t } from "elysia";
 
-import { notifyBountyDefeated } from "../../lib/scheduler-ipc";
+import { notifyBountyDefeated } from "../../lib/service-client";
 import { resolveUserSession } from "./subversive-target-finder";
 
 export interface ClientBountyTarget {
@@ -509,7 +509,7 @@ export const personalBountiesRoutes = new Elysia({
 				// Non-fatal if DB is unreachable in tests
 			}
 
-			// Notify scheduler worker over IPC
+			// Notify worker over the worker-events queue
 			await notifyBountyDefeated(targetId, outcome).catch(() => false);
 
 			return {

@@ -2,30 +2,24 @@ import {
 	getMercContractById,
 	updateMercContractRevivablesMessageId,
 } from "@sentinel/database";
+import type {
+	RevivableMemberPayload,
+	UpdateMercRevivablesListPayload,
+} from "@sentinel/schemas";
 import type { Client } from "discord.js";
 
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
 import { resolveChannelByName } from "./merc-alert-distributor";
 
-export interface RevivableMemberPayload {
-	id: number;
-	name: string;
-	level: number;
-	statusState: string;
-	statusDescription: string;
-	statusUntil?: number | null;
-	lastActionRelative?: string | null;
-}
+/**
+ * The revivables payload shapes live in `@sentinel/schemas` (with the
+ * valibot guard that validates them at the bot-event boundary); the names
+ * below are kept so existing imports in this service are unchanged.
+ */
+export type { RevivableMemberPayload };
 
-export interface UpdateMercRevivablesListData {
-	guildId: string;
-	contractId: string;
-	channelName: string;
-	factionName: string;
-	factionId: number;
-	members: RevivableMemberPayload[];
-}
+export type UpdateMercRevivablesListData = UpdateMercRevivablesListPayload;
 
 /**
  * Builds the embed for the persistent live list of revivable members for a contract.

@@ -11,6 +11,7 @@ import {
 	FFScouterCircuitBreaker,
 	ffScouterCircuitBreaker,
 	FFScouterRateLimiter,
+	getFFScouterTargets,
 	getPlayerStats,
 } from "../src/ffscouter";
 
@@ -182,6 +183,57 @@ describe("FFScouter Retries & Error Handling", () => {
 		expect(caughtError).toBeInstanceOf(FFScouterApiError);
 		expect((caughtError as FFScouterApiError).code).toBe(4010);
 		expect((caughtError as FFScouterApiError).isRetryable).toBe(false);
+	});
+
+	test("passes an abort signal to fetch (get-targets)", async () => {
+		let seenSignal: AbortSignal | undefined;
+		fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+			_url: string,
+			init?: RequestInit,
+		) => {
+			seenSignal = init?.signal ?? undefined;
+			return new Response(JSON.stringify([]), { status: 200 });
+		}) as unknown as typeof fetch);
+
+		await getFFScouterTargets({}, "valid_api_key_16");
+
+		expect(seenSignal).toBeInstanceOf(AbortSignal);
+	});
+
+	test("aborts a hung fetch at the per-attempt timeout", async () => {
+		// Circuit-breaker describe below owns breaker resets; a timeout
+		// exhausting retries trips it, so reset here in the finally.
+		let seenSignal: AbortSignal | undefined;
+		fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+			_url: string,
+			init?: RequestInit,
+		) => {
+			seenSignal = init?.signal ?? undefined;
+			// Hang until the caller's timeout signal aborts us.
+			return await new Promise<Response>((_resolve, reject) => {
+				seenSignal?.addEventListener(
+					"abort",
+					() => reject(seenSignal?.reason),
+					{ once: true },
+				);
+			});
+		}) as unknown as typeof fetch);
+
+		let caughtError: unknown;
+		try {
+			await fetchFFScouterBatchWithRetry([1005], "valid_api_key_16", {
+				maxRetries: 0,
+				initialBackoffMs: 1,
+				timeoutMs: 20,
+			});
+		} catch (err) {
+			caughtError = err;
+		} finally {
+			ffScouterCircuitBreaker.reset();
+		}
+
+		expect(seenSignal).toBeInstanceOf(AbortSignal);
+		expect((caughtError as Error)?.name).toBe("TimeoutError");
 	});
 });
 

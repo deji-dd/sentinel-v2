@@ -1,303 +1,340 @@
+import { getQueuedExecutor, type JobLane } from "@sentinel/queue";
 import { Logger } from "@sentinel/utils";
 
-import { startFactionMonitoring } from "./bot/monitoring";
-import { startVerification } from "./bot/verification";
-import { startCapitalAccounting } from "./capital/accounting";
-import { startCapitalAlerts, startCapitalDailyDigest } from "./capital/alerts";
-import { startCapitalEngine } from "./capital/engine";
-import { startCapitalHistory } from "./capital/history";
-import { startCapitalMl } from "./capital/ml";
-import { startCapitalMlHealth } from "./capital/ml-health";
-import { startCapitalMlTrain } from "./capital/ml-train";
-import { startCapitalReconcile } from "./capital/reconcile";
 import {
-	startElimsMemberStatsWorker,
-	startElimsTeamTracker,
-} from "./elimination";
-import { startFactionAttackFeedWorker } from "./merc/faction-attack-feed-worker";
-import { startMercAttackValidatorWorker } from "./merc/merc-attack-validator-worker";
-import { startMercContractWorker } from "./merc/merc-contract-worker";
-import { startPersonalAttackFeedWorker } from "./merc/personal-attack-feed-worker";
-import { startLogManager } from "./personal/log-manager";
-import { startPersonalReferenceSync } from "./personal/references";
-import { startPersonalStateSync } from "./personal/states";
-import { startSubversiveBountyFinder } from "./subversive/bounty-finder";
-import { startSubversiveChainMonitor } from "./subversive/chain-monitor";
-import { startSubversiveFFScouterCrawlerWorker } from "./subversive/ffscouter-target-crawler";
-import { startHitCounter } from "./subversive/hit-counter";
-import { startSubversiveMembershipAuditor } from "./subversive/membership-auditor";
-import { startSubversiveRankedWarWorker } from "./subversive/ranked-war-worker";
-import { startSubversiveRecruitmentWorker } from "./subversive/recruitment-worker";
-import { startRetalTracker } from "./subversive/retal-tracker";
-import { startSubversiveShopliftingAlerts } from "./subversive/shoplifting-alerts";
-import { startSubversiveSnapshotIngestionWorker } from "./subversive/snapshot-ingestion-worker";
-import { startSubversiveStockAlerts } from "./subversive/stock-alerts";
-import { startSubversiveTargetFinderWorker } from "./subversive/target-finder-worker";
-import {
-	startSystemMaintenance,
-	startSystemRetention,
-} from "./system/maintenance";
-import { startTornAbroadStocks } from "./torn/abroad-stocks";
-import { startTornReferences } from "./torn/references";
-import { startTornTerritoryActivity } from "./torn/territory-activity";
-import { startTornTerritoryData } from "./torn/territory-data";
-import { startYabaBackfill, startYabaCharts, startYabaNightly } from "./yaba";
+	type RetryPolicy,
+	type RunnerSchedule,
+	startEventDrivenRunner,
+} from "../lib/scheduler";
 
 const logger = new Logger("Scheduler", "WorkerRegistry");
 
-export type WorkerStartOptions = {
-	initialDelayMs?: number;
-};
-
-export type WorkerStarter = (options?: WorkerStartOptions) => void;
+/**
+ * Budget for the whole maintenance run. Well above the runner's 5-minute cron
+ * default because the run performs five retention sweeps plus three historical
+ * ledger reconciliations; a timeout here would start a concurrent second run.
+ */
+const MAINTENANCE_TIMEOUT_MS = 30 * 60_000;
 
 export type WorkerDefinition = {
 	id: string;
 	description: string;
-	start: WorkerStarter;
+	/**
+	 * Queue lane for cycles, by expected duration/latency class (see
+	 * `JOB_LANE_*` in `@sentinel/queue`): `fast` for sub-minute loops whose
+	 * latency matters, `standard` (default when omitted) for minute-scale
+	 * cycles and quick hourly checks, `slow` for long sweeps/retrains/daily
+	 * syncs that must never occupy fast/standard slots. Every entry below
+	 * sets this explicitly; the registry test guards that.
+	 *
+	 * There is no execution-mode switch left to express: every registered
+	 * worker's cycles run in the worker service via a lane queued executor.
+	 */
+	lane?: JobLane;
+	schedule: RunnerSchedule;
+	/** Cron workers only: cadence recorded for the persisted schedule (bounty finder). */
+	defaultCadenceSeconds?: number;
+	timeoutMs?: number;
+	retryPolicy?: RetryPolicy;
+	bootRun?: boolean;
+	skipBootRun?: boolean;
+	/** Floor applied to the staggered boot delay (FFScouter crawler). */
+	minInitialDelayMs?: number;
 	enabled?: boolean;
 };
 
 /**
- * Declarative registry of all background workers.
+ * Declarative registry of all background workers. Schedules, lanes and
+ * runner options are transcribed from the original worker starter
+ * configuration; see `tests/registry.test.ts` for the guard against
+ * transcription drift. Every worker's cycle runs in the worker service
+ * via its lane's queued executor — there are no local handlers.
  */
 export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "system:maintenance",
+		lane: "slow",
 		description:
 			"Daily 04:00 UTC off-peak sweeps: personal ledger historical reconciliations and guild/module reconciliation",
-		start: startSystemMaintenance,
+		schedule: { type: "cron", pattern: "0 4 * * *", timezone: "Etc/UTC" },
+		timeoutMs: MAINTENANCE_TIMEOUT_MS,
 	},
 	{
 		id: "system:retention",
+		lane: "slow",
 		description:
-			"Six-hourly bounded table retention pruning (war ledgers, verification logs, faction attacks, elims history, metrics, travel stock history)",
-		start: startSystemRetention,
+			"Six-hourly bounded table retention pruning (war ledgers, verification logs, faction attacks, elims history, metrics)",
+		schedule: { type: "cron", pattern: "0 */6 * * *", timezone: "Etc/UTC" },
+		timeoutMs: MAINTENANCE_TIMEOUT_MS,
 	},
 	{
 		id: "torn:territory_data",
+		lane: "slow",
 		description: "Daily territory blueprints extraction via Torn API",
-		start: startTornTerritoryData,
+		schedule: {
+			type: "cron",
+			pattern: process.env.TORN_TERRITORY_CRON ?? "0 3 * * *",
+			timezone: "Etc/UTC",
+		},
 	},
 	{
 		id: "torn:references",
+		lane: "slow",
 		description:
 			"Daily static reference sync (items, crimes, properties, gyms, stocks)",
-		start: startTornReferences,
-	},
-	{
-		id: "torn:abroad_stocks",
-		description:
-			"5-minute YATA abroad stock export poll and 24h history updater",
-		start: startTornAbroadStocks,
+		schedule: {
+			type: "cron",
+			pattern: process.env.TORN_REFERENCE_CRON ?? "15 0 * * *",
+			timezone: "Etc/UTC",
+		},
 	},
 	{
 		id: "torn:territory_activity",
+		lane: "fast",
 		description: "15-second high-frequency territory and war assault monitor",
-		start: startTornTerritoryActivity,
+		schedule: { type: "interval", seconds: 15 },
 	},
 	{
 		id: "bot:verification",
+		lane: "slow",
 		description: "Hourly target guild verification and Discord role sync",
-		start: startVerification,
+		schedule: { type: "cron", pattern: "0 * * * *", timezone: "Etc/UTC" },
+		timeoutMs: 15 * 60_000,
 	},
 	{
 		id: "bot:monitoring",
+		lane: "standard",
 		description: "1-minute faction member hospital and state monitor",
-		start: startFactionMonitoring,
+		schedule: { type: "interval", seconds: 60 },
 	},
 	{
 		id: "personal:log_manager",
+		lane: "standard",
 		description:
 			"1-minute continuous personal log ingestion and backfill engine",
-		start: startLogManager,
+		schedule: { type: "interval", seconds: 60 },
 	},
 	{
-		id: "personal:state_sync",
+		id: "personal:state",
+		lane: "standard",
 		description: "5-minute personal states, cooldowns, and travel monitor",
-		start: startPersonalStateSync,
+		schedule: { type: "interval", seconds: 300 },
 	},
 	{
 		id: "personal:reference_sync",
+		lane: "slow",
 		description: "Daily personal perks and gym unlock calculation",
-		start: startPersonalReferenceSync,
+		schedule: { type: "cron", pattern: "40 0 * * *", timezone: "Etc/UTC" },
 	},
 	{
 		id: "elims:team_tracker",
+		lane: "fast",
 		description: "30-second live elimination team score and attack poller",
-		start: startElimsTeamTracker,
+		schedule: { type: "interval", seconds: 30 },
+		minInitialDelayMs: 1_000,
 	},
 	{
-		id: "elims:member_stats_worker",
+		id: "elims:member_stats",
+		lane: "standard",
 		description: "15-minute elimination team member attack stat calculator",
-		start: startElimsMemberStatsWorker,
+		schedule: { type: "interval", seconds: 900 },
+		minInitialDelayMs: 5_000,
 	},
 	{
-		id: "subversive:recruitment_worker",
+		id: "subversive:recruitment",
+		lane: "standard",
 		description:
 			"5-minute ranked war recruitment scanner and termed war filtering engine",
-		start: startSubversiveRecruitmentWorker,
+		schedule: { type: "interval", seconds: 300 },
+		minInitialDelayMs: 10_000,
 	},
 	{
 		id: "subversive:bounty_finder",
+		lane: "standard",
 		description:
 			"5-minute Subversive Alliance bounty target finder with FF filtering and hospital monitor",
-		start: startSubversiveBountyFinder,
+		schedule: { type: "cron", pattern: "1 */5 * * * *", timezone: "Etc/UTC" },
+		defaultCadenceSeconds: 300,
+		timeoutMs: 25_000,
+		retryPolicy: {
+			maxRetries: 3,
+			initialBackoffMs: 5_000,
+			maxBackoffMs: 30_000,
+		},
 	},
 	{
 		id: "subversive:membership_auditor",
+		lane: "standard",
 		description:
 			"15-minute Subversive family membership auditor (2013 Subversive Alliance, 27312 SA Succession) against each user's own faction roster",
-		start: startSubversiveMembershipAuditor,
+		schedule: { type: "interval", seconds: 900 },
 	},
 	{
-		id: "subversive:target_finder_worker",
+		id: "subversive:target_finder",
+		lane: "standard",
 		description:
 			"15-minute Subversive Alliance target maintenance, expired hospital status cleaner and stat enricher",
-		start: startSubversiveTargetFinderWorker,
+		schedule: { type: "interval", seconds: 900 },
 	},
 	{
-		id: "subversive:ffscouter_crawler_worker",
+		id: "subversive:ffscouter_crawler",
+		lane: "fast",
 		description:
 			"Adaptive (15s active / 60s idle) continuous target discovery crawler via FFScouter get-targets API (PAUSED FOR RANKED WAR)",
-		start: startSubversiveFFScouterCrawlerWorker,
+		schedule: { type: "interval", seconds: 15 },
+		minInitialDelayMs: 5_000,
 	},
 	{
-		id: "subversive:ranked_war_worker",
+		id: "subversive:ranked_war",
+		lane: "fast",
 		description:
 			"30-second per-faction ranked war state auditor and monitoring engine (tracks the ranked war of every Subversive family faction concurrently)",
-		start: startSubversiveRankedWarWorker,
+		schedule: { type: "interval", seconds: 30 },
+		minInitialDelayMs: 1_000,
 	},
 	{
-		id: "subversive:snapshot_ingestion_worker",
+		id: "subversive:snapshot_ingestion",
+		lane: "slow",
 		description:
 			"Daily Torn active players snapshot CSV ingestion and filtering engine",
-		start: startSubversiveSnapshotIngestionWorker,
+		schedule: { type: "interval", seconds: 86400 },
 	},
 	{
-		id: "capital:engine",
+		id: "stocks:engine",
+		lane: "standard",
 		description:
-			"60-second Sentinel Capital market poll, share-level signal engine, paper auto-fill and owner recommendations",
-		start: startCapitalEngine,
+			"60-second market poll, share-level signal engine, paper auto-fill and owner recommendations",
+		schedule: { type: "cron", pattern: "* * * * *", timezone: "Etc/UTC" },
 	},
 	{
-		id: "capital:history",
+		id: "stocks:history",
+		lane: "standard",
 		description:
 			"Hourly check that seeds missing stock history once on a fresh deploy (daily/hourly full, one week of minutes), then idles",
-		start: startCapitalHistory,
+		schedule: { type: "cron", pattern: "17 * * * *", timezone: "Etc/UTC" },
+		timeoutMs: 8 * 60_000 + 120_000,
+		minInitialDelayMs: 15_000,
+		bootRun: true,
 	},
 	{
-		id: "capital:ml",
+		id: "stocks:ml",
+		lane: "standard",
 		description:
 			"Hourly outcome scoring for shadow ML predictions (fills realized return and barrier outcome; never trades)",
-		start: startCapitalMl,
+		schedule: { type: "cron", pattern: "23 * * * *", timezone: "Etc/UTC" },
 	},
 	{
-		id: "capital:ml:train",
+		id: "stocks:ml:train",
+		lane: "slow",
 		description:
 			"Daily check that retrains and shadow-activates the ML meta-label when the active model is older than 30 days",
-		start: startCapitalMlTrain,
+		schedule: { type: "cron", pattern: "17 3 * * *", timezone: "Etc/UTC" },
+		timeoutMs: 20 * 60_000,
+		minInitialDelayMs: 10 * 60_000,
+		bootRun: true,
 	},
 	{
-		id: "capital:ml:health",
+		id: "stocks:ml_health",
+		lane: "standard",
 		description:
-			"Hourly health check on scored ML predictions that auto-disables the overlay on IC, calibration, drawdown or drift breaches",
-		start: startCapitalMlHealth,
+			"Hourly health check on scored ML predictions that auto-disables the overlay only on corroborated breaches (two metrics at once, or the same metric in two consecutive cycles)",
+		schedule: { type: "cron", pattern: "37 * * * *", timezone: "Etc/UTC" },
 	},
 	{
-		id: "capital:accounting",
+		id: "stocks:accounting",
+		lane: "standard",
 		description:
-			"5-minute Sentinel Capital NAV snapshots, payout obligations and reserve checks",
-		start: startCapitalAccounting,
+			"5-minute NAV snapshots, payout obligations and reserve checks",
+		schedule: { type: "cron", pattern: "*/5 * * * *", timezone: "Etc/UTC" },
 	},
 	{
-		id: "capital:alerts",
+		id: "stocks:alerts",
+		lane: "standard",
 		description:
-			"1-minute Sentinel Capital unit-price insights: new highs/lows, 1h/1d moves, hourly trends, return and drawdown milestones, and exposure alerts (both books)",
-		start: startCapitalAlerts,
+			"1-minute unit-price insights: new highs/lows, 1h/1d moves, hourly trends, return and drawdown milestones, and exposure alerts (both books)",
+		schedule: { type: "cron", pattern: "* * * * *", timezone: "Etc/UTC" },
 	},
 	{
-		id: "capital:daily-digest",
+		id: "stocks:daily_digest",
+		lane: "standard",
 		description:
-			"Fixed 07:00 UTC Sentinel Capital book digest for both books (no boot run, deduped across restarts)",
-		start: startCapitalDailyDigest,
+			"Fixed 07:00 UTC book digest for both books (no boot run, deduped across restarts)",
+		schedule: { type: "cron", pattern: "0 7 * * *", timezone: "Etc/UTC" },
+		skipBootRun: true,
 	},
 	{
-		id: "capital:reconcile",
-		description:
-			"5-minute Sentinel Capital live account position and cash reconciliation",
-		start: startCapitalReconcile,
+		id: "stocks:reconcile",
+		lane: "standard",
+		description: "5-minute live account position and cash reconciliation",
+		schedule: { type: "cron", pattern: "*/5 * * * *", timezone: "Etc/UTC" },
 	},
 	{
 		id: "subversive:stock_alerts",
+		lane: "standard",
 		description:
 			"5-minute Torn stock market scanner: 24-hour and all-time highs/lows plus significant price moves for the Subversive family factions",
-		start: startSubversiveStockAlerts,
+		schedule: { type: "cron", pattern: "*/5 * * * *", timezone: "Etc/UTC" },
 	},
 	{
 		id: "subversive:shoplifting_alerts",
+		lane: "standard",
 		description:
 			"1-minute Torn shoplifting security monitor: DMs users when cameras, guards or all security at a shop are disabled",
-		start: startSubversiveShopliftingAlerts,
+		schedule: { type: "cron", pattern: "* * * * *", timezone: "Etc/UTC" },
 	},
 	{
 		id: "subversive:chain_monitor",
+		lane: "fast",
 		description:
 			"Adaptive (idle / 5s active) per-faction chain monitor: warns a configured role when a chain's timer is low, with three low-stat okay targets",
-		start: startSubversiveChainMonitor,
+		schedule: { type: "interval", seconds: 60 },
 	},
 	{
-		id: "merc:contract_worker",
+		id: "subversive:contract",
+		lane: "fast",
 		description:
 			"1-second continuous mercenary contract target monitoring, dibs alerts, and hospital lead tracker",
-		start: startMercContractWorker,
+		schedule: { type: "interval", seconds: 1 },
+		timeoutMs: 25_000,
+		minInitialDelayMs: 1_000,
 	},
 	{
 		id: "subversive:faction_attack_feed",
+		lane: "fast",
 		description:
 			"10-second shared /v2/faction/attacks ingester for the Subversive family factions (single source of truth for merc hit validation and Retal tracking)",
-		start: startFactionAttackFeedWorker,
+		// Boot on the idle tier; the first cycle re-evaluates activity.
+		schedule: { type: "interval", seconds: 60 },
+		minInitialDelayMs: 1500,
 	},
 	{
 		id: "subversive:personal_attack_feed",
+		lane: "fast",
 		description:
 			"Owner personal-key /v2/user/attacks feed that records mercenary hits while the owner is between Subversive family factions",
-		start: startPersonalAttackFeedWorker,
+		schedule: { type: "interval", seconds: 60 },
+		minInitialDelayMs: 7_500,
 	},
 	{
 		id: "subversive:retal_tracker",
+		lane: "fast",
 		description:
 			"Event-driven Retal badge tracker: opponents that struck a family member within the last 5 minutes, scoped to the current ranked war",
-		start: startRetalTracker,
+		schedule: { type: "interval", seconds: 5 },
 	},
 	{
 		id: "subversive:hit_counter",
+		lane: "fast",
 		description:
 			"Event-driven ranked war hit counter tracking each member's landed hits this war, consumed by the userscript scorecard",
-		start: startHitCounter,
+		schedule: { type: "interval", seconds: 60 },
 	},
 	{
-		id: "merc:attack_validator",
+		id: "subversive:attack_validator",
+		lane: "fast",
 		description:
 			"Event-driven mercenary hit validation engine consuming the shared faction attack feed",
-		start: startMercAttackValidatorWorker,
-	},
-	{
-		id: "yaba:nightly",
-		description:
-			"01:00 UK nightly YABA faction activity collection (immediate first run), ranking snapshots and chart dispatch",
-		start: startYabaNightly,
-	},
-	{
-		id: "yaba:backfill",
-		description:
-			"03:00 UK historical 90/30/7/1-day personal-stat anchor backfill for YABA members",
-		start: startYabaBackfill,
-	},
-	{
-		id: "yaba:charts",
-		description: "07:00 UK top-10 YABA faction and player chart posts",
-		start: startYabaCharts,
+		schedule: { type: "interval", seconds: 30 },
 	},
 ];
 
@@ -315,6 +352,35 @@ function getDisabledWorkerIds(): Set<string> {
 }
 
 /**
+ * Partitions registered workers into those that may boot and those skipped.
+ * Workers with `enabled === false` or listed in DISABLED_WORKERS are
+ * skipped; everything else boots — in every environment, since all cycles
+ * run in the worker service via the queue (there is no in-process mode
+ * left to gate on NODE_ENV).
+ */
+export function filterWorkersForBoot(
+	workers: WorkerDefinition[],
+	disabledIds: ReadonlySet<string>,
+): {
+	activeWorkers: WorkerDefinition[];
+	skippedDisabled: number;
+} {
+	const activeWorkers: WorkerDefinition[] = [];
+	let skippedDisabled = 0;
+
+	for (const worker of workers) {
+		if (worker.enabled === false || disabledIds.has(worker.id)) {
+			skippedDisabled++;
+			logger.warn(`Worker '${worker.id}' is disabled. Skipping boot.`);
+			continue;
+		}
+		activeWorkers.push(worker);
+	}
+
+	return { activeWorkers, skippedDisabled };
+}
+
+/**
  * Starts all registered background workers with a staggered boot delay
  * to prevent initial CPU and memory spikes.
  */
@@ -324,13 +390,14 @@ export async function startRegisteredWorkers(options?: {
 	const staggerMs = options?.staggerMs ?? DEFAULT_STAGGER_MS;
 	const disabledIds = getDisabledWorkerIds();
 
-	const activeWorkers = REGISTERED_WORKERS.filter((worker) => {
-		if (worker.enabled === false || disabledIds.has(worker.id)) {
-			logger.warn(`Worker '${worker.id}' is disabled. Skipping boot.`);
-			return false;
-		}
-		return true;
-	});
+	const { activeWorkers, skippedDisabled } = filterWorkersForBoot(
+		REGISTERED_WORKERS,
+		disabledIds,
+	);
+
+	if (skippedDisabled > 0) {
+		logger.info(`Skipped ${skippedDisabled} disabled workers.`);
+	}
 
 	if (activeWorkers.length === 0) {
 		logger.info("No background workers currently active in worker registry.");
@@ -343,8 +410,22 @@ export async function startRegisteredWorkers(options?: {
 
 	let started = 0;
 	for (const worker of activeWorkers) {
-		const initialDelayMs = started * staggerMs;
-		worker.start({ initialDelayMs });
+		const staggerInitialDelayMs = started * staggerMs;
+		const initialDelayMs =
+			worker.minInitialDelayMs !== undefined
+				? Math.max(staggerInitialDelayMs, worker.minInitialDelayMs)
+				: staggerInitialDelayMs;
+		startEventDrivenRunner({
+			worker: worker.id,
+			schedule: worker.schedule,
+			defaultCadenceSeconds: worker.defaultCadenceSeconds,
+			bootRun: worker.bootRun,
+			skipBootRun: worker.skipBootRun,
+			timeoutMs: worker.timeoutMs,
+			retryPolicy: worker.retryPolicy,
+			initialDelayMs,
+			executor: getQueuedExecutor(worker.lane ?? "standard"),
+		});
 		started++;
 	}
 

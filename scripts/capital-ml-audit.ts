@@ -2,7 +2,7 @@
  * Sentinel Capital ML data audit.
  *
  * Read-only. Reports whether the candle store has enough history for the
- * research plan in `docs/capital-ml.md`, and how many forward-return labels
+ * research plan in `docs/stocks-ml.md`, and how many forward-return labels
  * are currently constructible. Run with:
  *
  *   bun run scripts/capital-ml-audit.ts
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
 				? "not trainable yet. Run `bun run stocks:backfill` to seed the history store."
 				: observedHours < 24 * 30
 					? "still too short for daily/weekly ML. Useful only for plumbing and volatility checks."
-					: "long enough for a first walk-forward baseline. See docs/capital-ml-research.md for the reversal findings and the meta-label plan."),
+					: "long enough for a first walk-forward baseline. See docs/stocks-ml-research.md for the reversal findings and the meta-label plan."),
 	);
 }
 

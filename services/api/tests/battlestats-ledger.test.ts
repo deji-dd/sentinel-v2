@@ -1,7 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 
 import { app } from "../src/app";
-import * as schedulerIpc from "../src/lib/scheduler-ipc";
+import * as schedulerIpc from "../src/lib/service-client";
 
 describe("Elysia API Server - Battlestats Ledger Routes", () => {
 	it("GET /v2/system/battlestats-ledger/state returns state object", async () => {

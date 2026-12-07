@@ -8,10 +8,13 @@ import {
 	subversiveTargetFinderTargets,
 	subversiveTargetFinderUsers,
 } from "@sentinel/database";
-import { encryptApiKey, hashApiKey } from "@sentinel/torn-api";
+import {
+	encryptApiKey,
+	hashApiKey,
+	subversiveKeyHealthManager,
+} from "@sentinel/torn-api";
 
 import { app } from "../src/app";
-import { subversiveKeyHealthManager } from "../src/lib/subversive-key-pool";
 import {
 	type CurrentWarInfo,
 	type RankedWarOpponent,

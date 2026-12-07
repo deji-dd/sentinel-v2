@@ -1,0 +1,24 @@
+{
+	"name": "@sentinel/worker",
+	"module": "index.ts",
+	"type": "module",
+	"private": true,
+	"exports": {
+		".": "./index.ts"
+	},
+	"scripts": {
+		"start": "NODE_ENV=production bun run index.ts",
+		"dev": "NODE_ENV=development bun --watch run index.ts"
+	},
+	"dependencies": {
+		"@sentinel/database": "workspace:*",
+		"@sentinel/logger": "workspace:*",
+		"@sentinel/queue": "workspace:*",
+		"@sentinel/schemas": "workspace:*",
+		"@sentinel/sentry": "workspace:*",
+		"@sentinel/torn-api": "workspace:*",
+		"@sentinel/utils": "workspace:*"
+	},
+	"devDependencies": {},
+	"peerDependencies": {}
+}

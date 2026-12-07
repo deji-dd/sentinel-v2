@@ -35,6 +35,7 @@ import {
 	sql,
 	subversiveTargetFinderUsers,
 } from "@sentinel/database";
+import { SlidingWindowLimiter } from "@sentinel/utils";
 
 import {
 	canManage,
@@ -1450,11 +1451,10 @@ export async function postMessage(
 		);
 	}
 	if (
-		!rateLimiter.allow(
-			`msg:${caller.id}`,
-			CHAT_LIMITS.rateCount,
-			CHAT_LIMITS.rateWindowMs,
-		)
+		!rateLimiter.tryAcquire(`msg:${caller.id}`, {
+			limit: CHAT_LIMITS.rateCount,
+			windowMs: CHAT_LIMITS.rateWindowMs,
+		})
 	) {
 		throw new ChatError(429, "Slow down");
 	}
@@ -1994,56 +1994,57 @@ export async function setAvatarConsent(
 
 // ---------------------------------------------------------------- rate limits
 
-class SlidingWindowLimiter {
-	private hits = new Map<string, number[]>();
-	private calls = 0;
+/**
+ * Shared sliding-window limiter, used through its non-blocking
+ * `tryAcquire` (chat answers 429 immediately; it never pauses a request
+ * behind a window). Limits and windows are per-action, so they are passed
+ * on every call and the constructor values are never the effective ones.
+ */
+const rateLimiter = new SlidingWindowLimiter({
+	maxRequests: Number.MAX_SAFE_INTEGER,
+	windowMs: 60_000,
+});
 
-	allow(key: string, limit: number, windowMs: number): boolean {
-		const now = Date.now();
-		if (++this.calls % 1000 === 0) {
-			for (const [id, timestamps] of this.hits) {
-				const last = timestamps[timestamps.length - 1];
-				if (last === undefined || now - last > 3_600_000) this.hits.delete(id);
-			}
-		}
-		const recent = (this.hits.get(key) ?? []).filter(
-			(at) => now - at < windowMs,
-		);
-		if (recent.length >= limit) {
-			this.hits.set(key, recent);
-			return false;
-		}
-		recent.push(now);
-		this.hits.set(key, recent);
-		return true;
-	}
+/**
+ * Largest per-action window passed to `tryAcquire` below (the hourly
+ * invite limit); the sweep must retain keys at least this long or it would
+ * reset the invite budget early.
+ */
+const CHAT_RATE_LIMIT_MAX_WINDOW_MS = 3_600_000;
 
-	check(key: string, limit: number, windowMs: number): void {
-		if (!this.allow(key, limit, windowMs))
-			throw new ChatError(429, "Slow down");
+// Chat only ever calls `tryAcquire`, which never prunes keys it is not
+// called for — without a sweep the limiter retains one entry per distinct
+// caller forever (the previous local limiter swept hourly). Sweep expired
+// keys periodically; `unref` so the timer never keeps the process alive.
+const rateLimiterSweep = setInterval(() => {
+	rateLimiter.pruneExpired(Date.now(), CHAT_RATE_LIMIT_MAX_WINDOW_MS);
+}, 60_000);
+rateLimiterSweep.unref?.();
+
+function enforceChatLimit(key: string, limit: number, windowMs: number): void {
+	if (!rateLimiter.tryAcquire(key, { limit, windowMs })) {
+		throw new ChatError(429, "Slow down");
 	}
 }
 
-const rateLimiter = new SlidingWindowLimiter();
-
 export function enforceReadLimit(caller: ChatCaller): void {
-	rateLimiter.check(`read:${caller.id}`, CHAT_LIMITS.readsPerMinute, 60_000);
+	enforceChatLimit(`read:${caller.id}`, CHAT_LIMITS.readsPerMinute, 60_000);
 }
 
 export function enforceWriteLimit(caller: ChatCaller): void {
-	rateLimiter.check(`write:${caller.id}`, CHAT_LIMITS.writesPerMinute, 60_000);
+	enforceChatLimit(`write:${caller.id}`, CHAT_LIMITS.writesPerMinute, 60_000);
 }
 
 export function enforceInviteLimit(caller: ChatCaller): void {
-	rateLimiter.check(
+	enforceChatLimit(
 		`invite:${caller.id}`,
 		CHAT_LIMITS.invitesPerHour,
-		3_600_000,
+		CHAT_RATE_LIMIT_MAX_WINDOW_MS,
 	);
 }
 
 export function enforceTypingLimit(caller: ChatCaller): void {
-	rateLimiter.check(`typing:${caller.id}`, CHAT_LIMITS.typingPerMinute, 60_000);
+	enforceChatLimit(`typing:${caller.id}`, CHAT_LIMITS.typingPerMinute, 60_000);
 }
 
 // ---------------------------------------------------------------- live streams

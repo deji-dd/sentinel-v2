@@ -1,0 +1,99 @@
+import {
+	db,
+	eq,
+	getElimsWorkersStopped,
+	systemStates,
+} from "@sentinel/database";
+import { enqueueBotEvent } from "@sentinel/queue";
+import {
+	parseElimsGuildConfig,
+	parseElimsStatRolesConfig,
+} from "@sentinel/schemas";
+import { Logger } from "@sentinel/utils";
+
+import { syncTeamMemberStats } from "./member-stats-sync";
+
+const logger = new Logger("Worker", "ElimsMemberStats");
+const ELIMS_CONFIG_ID = "elims:guild_config";
+const STAT_ROLES_CONFIG_ID = "elims:stat_roles";
+
+/**
+ * Periodically syncs guild members with the configured team role:
+ * 1. Discovers new members with the role and fetches their Torn ID & FFScouter stats.
+ * 2. Prunes any records in elims_member_stats for members who no longer possess the role.
+ * 3. Enqueues a bot event instructing the Discord bot to auto-assign bracket roles based on current battle stats.
+ */
+export async function runElimsMemberStatsCycle(): Promise<void> {
+	try {
+		const [existingConfig] = await db
+			.select()
+			.from(systemStates)
+			.where(eq(systemStates.id, ELIMS_CONFIG_ID));
+
+		// Valibot-parsed at the boundary (null = missing/malformed blob):
+		// the checks below then take the existing "not configured" paths.
+		const configData = parseElimsGuildConfig(existingConfig?.data);
+
+		// Power flag is the typed column (sole writer: the API), read
+		// separately from the still-blob guild config above.
+		if (await getElimsWorkersStopped()) {
+			logger.info(
+				"Elims workers are powered off in guild config. Skipping automated stats sync.",
+			);
+			return;
+		}
+
+		if (!configData?.guildId) {
+			logger.debug(
+				"No elimination guild configured. Skipping automated stats sync.",
+			);
+			return;
+		}
+
+		if (configData.autoSyncTeamStats === false) {
+			logger.debug("Automated team stats sync is explicitly disabled.");
+			return;
+		}
+
+		if (!configData.teamRoleId) {
+			logger.debug(
+				"No team role ID configured for elimination guild. Skipping sync.",
+			);
+			return;
+		}
+
+		logger.info(
+			`Executing automated member stats sync for guild ${configData.guildId} (role: ${configData.teamRoleId})...`,
+		);
+
+		// 1. Sync member stats & auto-prune members who no longer hold the role
+		const syncResult = await syncTeamMemberStats({
+			guildId: configData.guildId,
+			roleId: configData.teamRoleId,
+		});
+
+		logger.info(
+			`Automated stats sync complete: ${syncResult.total} members in role, ${syncResult.newProcessed} processed, ${syncResult.resolved} resolved, ${syncResult.ffScouterHits} stat hits.`,
+		);
+
+		// 2. Fetch stat bracket mappings and trigger Discord bot role assignments
+		const [existingRolesConfig] = await db
+			.select()
+			.from(systemStates)
+			.where(eq(systemStates.id, STAT_ROLES_CONFIG_ID));
+
+		const rolesData = parseElimsStatRolesConfig(existingRolesConfig?.data);
+
+		if (rolesData?.mappings && Object.keys(rolesData.mappings).length > 0) {
+			logger.info("Triggering automated stat bracket role assignments...");
+			void enqueueBotEvent("elims_assign_stat_roles", {
+				guildId: configData.guildId,
+				roleMappings: rolesData.mappings,
+			}).catch((err) =>
+				logger.warn("Could not enqueue stat role assignment:", err),
+			);
+		}
+	} catch (err) {
+		logger.error("Error in automated member stats cycle:", err);
+	}
+}

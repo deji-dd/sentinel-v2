@@ -2,11 +2,20 @@ import {
 	and,
 	db,
 	elimsApiKeys,
+	type ElimsGuildConfigData,
 	eq,
+	getElimsGuildConfig,
+	inArray,
 	or,
-	systemStates,
+	saveElimsGuildConfig,
 } from "@sentinel/database";
-import { encryptApiKey, hashApiKey, isValidApiKey } from "@sentinel/torn-api";
+import {
+	encryptApiKey,
+	hashApiKey,
+	isValidApiKey,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
+} from "@sentinel/torn-api";
 import {
 	ActionRowBuilder,
 	ButtonBuilder,
@@ -24,25 +33,11 @@ import {
 } from "discord.js";
 
 import { createErrorEmbed, createSuccessEmbed, EMBED_COLORS } from "./embeds";
-import { sendElimsKeyVerificationRequest } from "./ipc/server";
 import { logger } from "./logger";
+import { sendElimsKeyVerificationRequest } from "./worker-requests";
 
-const ELIMS_CONFIG_ID = "elims:guild_config";
-
-interface ElimsGuildConfigState {
-	guildId: string;
-	guildName: string;
-	guildIcon: string | null;
-	adminRoleIds: string[];
-	keyDonationChannelId?: string | null;
-	keyDonationEmbedMessageId?: string | null;
-	configuredAt: string;
-	configuredBy: {
-		discordId: string;
-		username: string;
-	};
-	updatedAt: string;
-}
+/** Guild config shape from `@sentinel/database`'s centralised getter. */
+type ElimsGuildConfigState = ElimsGuildConfigData;
 
 /**
  * Builds the persistent key donation embed and action button.
@@ -110,12 +105,7 @@ async function performKeyDonationChannelUpdate(
 	guildId?: string,
 ): Promise<void> {
 	try {
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-		const config = state?.data as unknown as ElimsGuildConfigState | undefined;
+		const config = await getElimsGuildConfig();
 		if (!config?.guildId) return;
 
 		const targetGuildId = guildId ?? config.guildId;
@@ -195,13 +185,7 @@ async function performKeyDonationChannelUpdate(
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.update(systemStates)
-				.set({
-					data: updatedConfig as unknown as Record<string, unknown>,
-					updatedAt: new Date(),
-				})
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
+			await saveElimsGuildConfig(updatedConfig);
 		}
 	} catch (err) {
 		logger.error("Error updating elims key donation channel:", err);
@@ -278,11 +262,7 @@ export async function handleKeyDonationModalSubmit(
 		}
 
 		// 2. Fetch guild context
-		const [state] = await db
-			.select()
-			.from(systemStates)
-			.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-		const config = state?.data as unknown as ElimsGuildConfigState | undefined;
+		const config = await getElimsGuildConfig();
 		const targetGuildId = interaction.guildId ?? config?.guildId;
 
 		if (!targetGuildId) {
@@ -298,7 +278,7 @@ export async function handleKeyDonationModalSubmit(
 			return;
 		}
 
-		// 3. Validate with Torn API via Scheduler IPC
+		// 3. Validate with Torn API via worker RPC
 		let tornUserId: number | null = null;
 		let playerName = "Unknown";
 		try {
@@ -316,7 +296,7 @@ export async function handleKeyDonationModalSubmit(
 		}
 
 		// 4. Hash key for duplicate collision checking
-		const pepper = process.env.API_KEY_HASH_PEPPER ?? "";
+		const pepper = requireApiKeyHashPepper();
 		const keyHash = hashApiKey(rawKey, pepper);
 
 		// Check if this exact key is already registered in this guild by a different user
@@ -374,7 +354,7 @@ export async function handleKeyDonationModalSubmit(
 		}
 
 		// 5. Encrypt key with master encryption key
-		const masterKey = process.env.ENCRYPTION_KEY ?? "";
+		const masterKey = requireEncryptionKey();
 		const keyEncrypted = encryptApiKey(rawKey, masterKey);
 
 		// 6. Guard: Check if the user already has a key in the database for this guild
@@ -416,8 +396,13 @@ export async function handleKeyDonationModalSubmit(
 			}
 
 			// Clean up any extra redundant key rows for this user in this guild to maintain 1 key per user
-			for (const redundant of redundantKeys) {
-				await db.delete(elimsApiKeys).where(eq(elimsApiKeys.id, redundant.id));
+			if (redundantKeys.length > 0) {
+				await db.delete(elimsApiKeys).where(
+					inArray(
+						elimsApiKeys.id,
+						redundantKeys.map((row) => row.id),
+					),
+				);
 			}
 
 			const targetGuild = targetGuildId

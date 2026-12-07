@@ -2,9 +2,11 @@ import {
 	and,
 	count,
 	db,
+	defaultElimsGuildConfig,
 	desc,
 	elimsApiKeys,
 	elimsArmoryDeposits,
+	type ElimsGuildConfigData,
 	type ElimsItemRequestConfig,
 	elimsItemRequests,
 	elimsMemberStats,
@@ -13,11 +15,17 @@ import {
 	elimsTeamSnapshots,
 	eq,
 	getArmoryStock,
+	getElimsGuildConfig,
+	getElimsItemRequestsConfig,
+	getElimsWorkersStopped,
 	getStockHolders,
 	guildConfigs,
 	ilike,
 	inArray,
 	or,
+	saveElimsGuildConfig,
+	saveElimsItemRequestsConfig,
+	setElimsWorkersStopped,
 	type SQL,
 	sql,
 	systemStates,
@@ -26,27 +34,32 @@ import {
 	verifiedUsers,
 	type WhitelistedItem,
 } from "@sentinel/database";
+import { requestFromWorker } from "@sentinel/queue";
+import { parseElimsGuildConfig } from "@sentinel/schemas";
 import {
 	encryptApiKey,
 	getElimsKeyPool,
 	hashApiKey,
 	isValidApiKey,
+	requireApiKeyHashPepper,
+	requireEncryptionKey,
 	TornApiClient,
 } from "@sentinel/torn-api";
+import { Logger, TtlCache, TtlMemo } from "@sentinel/utils";
 import { Elysia, t } from "elysia";
 
 import { env } from "../../config/env";
 import {
-	assignElimsStatRolesViaIpc,
-	requestSchedulerAction,
-	resetElimsGuildViaIpc,
-	syncElimsGuildViaIpc,
-	syncElimsItemRequestsViaIpc,
-	syncElimsKeyDonationViaIpc,
-	syncElimsLiveDataViaIpc,
-} from "../../lib/bot-ipc";
-import { fetchDiscordApi } from "../../lib/discord-auth";
+	assignElimsStatRoles,
+	resetElimsGuild,
+	syncElimsGuild,
+	syncElimsItemRequests,
+	syncElimsKeyDonation,
+	syncElimsLiveData,
+} from "../../lib/bot-events";
+import { fetchDiscordApi, getBotGuilds } from "../../lib/discord-auth";
 import { getElimsAttackMatrixSnapshot } from "../../lib/elims-attack-stats";
+import { notifySchedulerForceRun } from "../../lib/service-client";
 import { authPlugin } from "../../middleware/auth";
 
 interface DiscordGuild {
@@ -86,113 +99,67 @@ interface DiscordGuildMember {
 	permissions?: string;
 }
 
-const guildMemberCache = new Map<
-	string,
-	{
-		timestamp: number;
-		members: Array<{
-			id: string;
-			username: string;
-			displayName: string;
-			avatar: string | null;
-		}>;
-	}
->();
-
-interface ElimsConfigData {
-	guildId: string;
-	guildName: string;
-	guildIcon: string | null;
-	adminRoleIds: string[];
-	keyDonationChannelId?: string | null;
-	keyDonationEmbedMessageId?: string | null;
-	liveDataChannelId?: string | null;
-	liveDataEmbedMessageId?: string | null;
-	teamRoleId?: string | null;
-	autoSyncTeamStats?: boolean;
-	workersStopped?: boolean;
-	configuredAt: string;
-	configuredBy: {
-		discordId: string;
-		username: string;
-	};
-	updatedAt: string;
+interface GuildMemberSummary {
+	id: string;
+	username: string;
+	displayName: string;
+	avatar: string | null;
 }
+
+const logger = new Logger("API", "Elims");
+
+/** Three-minute memo of a guild's member list for the picker endpoint. */
+const guildMemberCache = new TtlCache<string, GuildMemberSummary[]>({
+	ttlMs: 3 * 60 * 1000,
+});
+
+/**
+ * The guild config shape, owned by `@sentinel/database`'s centralised
+ * getter (`getElimsGuildConfig`/`saveElimsGuildConfig`) — structurally
+ * identical to the schemas parser's `ElimsGuildConfigData`.
+ * `workersStopped` is NOT part of this blob: it is the typed
+ * `system_states.workers_stopped` column (migration 0103), written only
+ * by the stop/start routes below via `setElimsWorkersStopped`.
+ */
+type ElimsConfigData = ElimsGuildConfigData;
+
+/**
+ * Fallback for read sites when the stored blob is missing/malformed:
+ * `parseElimsGuildConfig` (valibot, @sentinel/schemas) returns null for
+ * non-object or mistyped payloads, and every read below already treats
+ * an empty guildId as "not configured". The empty shape comes from
+ * `defaultElimsGuildConfig()` (@sentinel/database) — the single source
+ * of the defaults — rather than a local copy that could drift from it.
+ * Write sites instead fail closed on null rather than spreading an
+ * empty shape over the stored blob.
+ */
 
 const ADMINISTRATOR_PERMISSION = 0x8;
 const ELIMS_CONFIG_ID = "elims:guild_config";
 const ELIMS_ITEM_REQUESTS_CONFIG_ID = "elims:item_requests_config";
 
 // In-memory cache for Discord member lookups to prevent rate limiting (30s TTL)
-const memberCache = new Map<
-	string,
-	{ member: DiscordGuildMember | null; expiresAt: number }
->();
+const memberCache = new TtlCache<string, DiscordGuildMember | null>({
+	ttlMs: 30_000,
+});
 
 function getCachedMember(
 	cacheKey: string,
 ): DiscordGuildMember | null | undefined {
-	const cached = memberCache.get(cacheKey);
-	if (cached && cached.expiresAt > Date.now()) {
-		return cached.member;
-	}
-	return undefined;
+	// A cached null (lookup miss) is a hit; undefined means not cached.
+	return memberCache.get(cacheKey);
 }
 
 function setCachedMember(
 	cacheKey: string,
 	member: DiscordGuildMember | null,
 ): void {
-	memberCache.set(cacheKey, {
-		member,
-		expiresAt: Date.now() + 30 * 1000,
-	});
+	memberCache.set(cacheKey, member);
 }
 
-// In-memory cache for Discord bot guilds to prevent rate-limit flickers (60s TTL)
-let cachedBotGuilds: { guilds: DiscordGuild[]; expiresAt: number } | null =
-	null;
-let inFlightBotGuildsPromise: Promise<DiscordGuild[] | null> | null = null;
-
-async function getBotGuilds(
-	botToken: string,
-	forceFresh = false,
-): Promise<DiscordGuild[]> {
-	if (
-		!forceFresh &&
-		cachedBotGuilds &&
-		cachedBotGuilds.expiresAt > Date.now()
-	) {
-		return cachedBotGuilds.guilds;
-	}
-
-	if (inFlightBotGuildsPromise) {
-		const res = await inFlightBotGuildsPromise;
-		if (res && res.length > 0) return res;
-	}
-
-	inFlightBotGuildsPromise = fetchDiscordApi<DiscordGuild[]>(
-		"/users/@me/guilds",
-		`Bot ${botToken}`,
-	);
-
-	try {
-		const guilds = await inFlightBotGuildsPromise;
-		if (guilds && Array.isArray(guilds) && guilds.length > 0) {
-			cachedBotGuilds = {
-				guilds,
-				expiresAt: Date.now() + 60 * 1000,
-			};
-			return guilds;
-		}
-		if (cachedBotGuilds) {
-			return cachedBotGuilds.guilds;
-		}
-		return guilds ?? [];
-	} finally {
-		inFlightBotGuildsPromise = null;
-	}
-}
+// The bot-guilds list (60s TTL, stale-on-error) is the shared
+// `getBotGuilds` from lib/discord-auth — this route used to keep its own
+// identical copy, so the two caches could disagree within a process.
 
 function getBotInviteUrl(guildId?: string): string {
 	const clientId = env.DISCORD_CLIENT_ID;
@@ -215,7 +182,8 @@ export async function verifyElimsAdmin(
 		.where(eq(systemStates.id, ELIMS_CONFIG_ID));
 
 	if (!existing?.init || !existing.data) return false;
-	const configData = existing.data as unknown as ElimsConfigData;
+	const configData =
+		parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 	if (!configData.guildId || !user.discordId) return false;
 
 	const botToken = env.DISCORD_TOKEN;
@@ -261,17 +229,17 @@ export interface ElimsUsersQuery {
 	fresh?: string;
 }
 
-let elimsUsersCache: {
-	timestamp: number;
-	data: Array<{
-		id: number | string;
-		name: string;
-		tornId: number | null;
-		tornName: string | null;
-		discordId: string;
-		discordName: string;
-	}>;
-} | null = null;
+interface ElimsCachedUser {
+	id: number | string;
+	name: string;
+	tornId: number | null;
+	tornName: string | null;
+	discordId: string;
+	discordName: string;
+}
+
+/** Sixty-second memo of the combined elims roster. */
+const elimsUsersCache = new TtlMemo<ElimsCachedUser[]>({ ttlMs: 60_000 });
 
 export async function fetchElimsUsers(
 	query: ElimsUsersQuery = {},
@@ -281,19 +249,14 @@ export async function fetchElimsUsers(
 		.from(systemStates)
 		.where(eq(systemStates.id, ELIMS_CONFIG_ID));
 
-	const configData = existing?.data as unknown as ElimsConfigData | undefined;
+	const configData = parseElimsGuildConfig(existing?.data) ?? undefined;
 	const guildId = configData?.guildId;
 	if (!guildId) {
 		return [];
 	}
 
 	const bypassCache = query.fresh === "true";
-	let rawUsers =
-		elimsUsersCache &&
-		!bypassCache &&
-		Date.now() - elimsUsersCache.timestamp < 60_000
-			? elimsUsersCache.data
-			: null;
+	let rawUsers = bypassCache ? null : (elimsUsersCache.get() ?? null);
 
 	if (!rawUsers) {
 		// 1. Fetch verified users linked through verification_logs for this guild
@@ -447,10 +410,7 @@ export async function fetchElimsUsers(
 			}),
 		);
 
-		elimsUsersCache = {
-			timestamp: Date.now(),
-			data: combined,
-		};
+		elimsUsersCache.set(combined);
 		rawUsers = combined;
 	}
 
@@ -557,7 +517,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				};
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 			if (!configData.guildId) {
 				return {
 					configured: false,
@@ -582,7 +543,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 					},
 					adminRoleIds: configData.adminRoleIds,
 					configuredBy: configData.configuredBy,
-					workersStopped: Boolean(configData.workersStopped),
+					workersStopped: existing.workersStopped,
 				};
 			}
 
@@ -673,7 +634,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				},
 				adminRoleIds: hasAdminAccess ? configData.adminRoleIds : undefined,
 				configuredBy: configData.configuredBy,
-				workersStopped: Boolean(configData.workersStopped),
+				workersStopped: existing.workersStopped,
 			};
 		},
 		{
@@ -914,29 +875,13 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.insert(systemStates)
-				.values({
-					id: ELIMS_CONFIG_ID,
-					init: true,
-					data: configPayload as unknown as Record<string, unknown>,
-					createdAt: new Date(),
-					updatedAt: new Date(),
-				})
-				.onConflictDoUpdate({
-					target: systemStates.id,
-					set: {
-						init: true,
-						data: configPayload as unknown as Record<string, unknown>,
-						updatedAt: new Date(),
-					},
-				});
+			await saveElimsGuildConfig(configPayload);
 
 			// Invalidate member cache so subsequent checks use fresh config
 			memberCache.clear();
 
-			// Instant update to bot via IPC
-			void syncElimsGuildViaIpc(guildId, { adminRoleIds: cleanRoleIds });
+			// Instant update to bot via bot-events queue
+			void syncElimsGuild(guildId, { adminRoleIds: cleanRoleIds });
 
 			return {
 				success: true,
@@ -982,7 +927,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				};
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 			const isOwner = user.role === "owner";
 
 			if (isOwner) {
@@ -1084,7 +1030,13 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims server is not initialized yet." };
 			}
 
-			const currentData = existing.data as unknown as ElimsConfigData;
+			const currentData = parseElimsGuildConfig(existing.data);
+			if (!currentData) {
+				set.status = 400;
+				return {
+					error: "Elims guild config is malformed; refusing to overwrite it.",
+				};
+			}
 
 			const cleanRoleIds = body.adminRoleIds
 				? Array.from(
@@ -1102,18 +1054,12 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.update(systemStates)
-				.set({
-					data: updatedData as unknown as Record<string, unknown>,
-					updatedAt: new Date(),
-				})
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
+			await saveElimsGuildConfig(updatedData);
 
 			memberCache.clear();
 
-			// Instant update to bot via IPC
-			void syncElimsGuildViaIpc(updatedData.guildId, {
+			// Instant update to bot via bot-events queue
+			void syncElimsGuild(updatedData.guildId, {
 				adminRoleIds: updatedData.adminRoleIds,
 			});
 
@@ -1148,8 +1094,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 			await db.delete(systemStates).where(eq(systemStates.id, ELIMS_CONFIG_ID));
 			memberCache.clear();
 
-			// Instant update to bot via IPC
-			void resetElimsGuildViaIpc();
+			// Instant update to bot via bot-events queue
+			void resetElimsGuild();
 
 			return { success: true, message: "Elims guild configuration reset." };
 		},
@@ -1228,13 +1174,9 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 
 			const cacheKey = `members_${guildId}`;
 			const bypassCache = query.fresh === "true";
-			const cached = guildMemberCache.get(cacheKey);
-			if (
-				!bypassCache &&
-				cached &&
-				Date.now() - cached.timestamp < 3 * 60 * 1000
-			) {
-				return { members: cached.members };
+			const cached = bypassCache ? undefined : guildMemberCache.get(cacheKey);
+			if (cached) {
+				return { members: cached };
 			}
 
 			const allMembers: Array<{
@@ -1277,10 +1219,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				}),
 			);
 
-			guildMemberCache.set(cacheKey, {
-				timestamp: Date.now(),
-				members: allMembers,
-			});
+			guildMemberCache.set(cacheKey, allMembers);
 
 			return { members: allMembers };
 		},
@@ -1315,7 +1254,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 			const keys = await db
 				.select({
 					id: elimsApiKeys.id,
@@ -1366,7 +1306,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 			const trimmedKey = body.apiKey.trim();
 
 			if (!isValidApiKey(trimmedKey)) {
@@ -1377,7 +1318,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				};
 			}
 
-			const pepper = process.env.API_KEY_HASH_PEPPER ?? "";
+			const pepper = requireApiKeyHashPepper();
 			const keyHash = hashApiKey(trimmedKey, pepper);
 
 			// Check duplicate key for this guild
@@ -1409,6 +1350,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				}>("user/", {
 					apiKey: trimmedKey,
 					queryParams: { selections: "profile" },
+					// Interactive enrolment verification: fail fast.
+					maxAttempts: 1,
 				});
 				tornUserId = profile?.player_id ?? null;
 				playerName = profile?.name ?? `Player ${tornUserId}`;
@@ -1427,7 +1370,9 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				};
 			}
 
-			const masterKey = process.env.ENCRYPTION_KEY ?? "";
+			// Enrolment: fail closed via requireEncryptionKey rather than
+			// relying on encryptApiKey's empty-key guard alone.
+			const masterKey = requireEncryptionKey();
 			const keyEncrypted = encryptApiKey(trimmedKey, masterKey);
 
 			const [inserted] = await db
@@ -1490,7 +1435,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 
 			const [existingKey] = await db
 				.select()
@@ -1548,7 +1494,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 			return { channelId: configData.keyDonationChannelId ?? null };
 		},
 		{
@@ -1579,7 +1526,13 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData = parseElimsGuildConfig(existing.data);
+			if (!configData) {
+				set.status = 400;
+				return {
+					error: "Elims guild config is malformed; refusing to overwrite it.",
+				};
+			}
 			const newChannelId = body.channelId ? body.channelId.trim() : null;
 
 			const updatedConfig: ElimsConfigData = {
@@ -1592,15 +1545,9 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.update(systemStates)
-				.set({
-					data: updatedConfig as unknown as Record<string, unknown>,
-					updatedAt: new Date(),
-				})
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
+			await saveElimsGuildConfig(updatedConfig);
 
-			void syncElimsKeyDonationViaIpc(configData.guildId);
+			void syncElimsKeyDonation(configData.guildId);
 
 			return { success: true, channelId: newChannelId };
 		},
@@ -1636,8 +1583,9 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
-			void syncElimsKeyDonationViaIpc(configData.guildId);
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
+			void syncElimsKeyDonation(configData.guildId);
 
 			return { success: true, message: "Sync signal dispatched to bot." };
 		},
@@ -1670,7 +1618,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
 			return { channelId: configData.liveDataChannelId ?? null };
 		},
 		{
@@ -1702,7 +1651,13 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
+			const configData = parseElimsGuildConfig(existing.data);
+			if (!configData) {
+				set.status = 400;
+				return {
+					error: "Elims guild config is malformed; refusing to overwrite it.",
+				};
+			}
 			const newChannelId = body.channelId ? body.channelId.trim() : null;
 
 			const updatedConfig: ElimsConfigData = {
@@ -1715,16 +1670,10 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.update(systemStates)
-				.set({
-					data: updatedConfig as unknown as Record<string, unknown>,
-					updatedAt: new Date(),
-				})
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
+			await saveElimsGuildConfig(updatedConfig);
 
 			const channelChanged = newChannelId !== configData.liveDataChannelId;
-			void syncElimsLiveDataViaIpc(configData.guildId, {
+			void syncElimsLiveData(configData.guildId, {
 				previousChannelId: channelChanged
 					? (configData.liveDataChannelId ?? null)
 					: null,
@@ -1767,8 +1716,9 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const configData = existing.data as unknown as ElimsConfigData;
-			void syncElimsLiveDataViaIpc(configData.guildId);
+			const configData =
+				parseElimsGuildConfig(existing.data) ?? defaultElimsGuildConfig();
+			void syncElimsLiveData(configData.guildId);
 
 			return { success: true, message: "Sync signal dispatched to bot." };
 		},
@@ -1791,12 +1741,9 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
+			const existingConfig = await getElimsItemRequestsConfig();
 
-			if (!existing?.data) {
+			if (!existingConfig) {
 				const defaultConfig: ElimsItemRequestConfig = {
 					requestChannelId: null,
 					grantingChannelId: null,
@@ -1814,7 +1761,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 			}
 
 			return {
-				config: existing.data as unknown as ElimsItemRequestConfig,
+				config: existingConfig,
 			};
 		},
 		{
@@ -1836,12 +1783,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const [existingState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_ITEM_REQUESTS_CONFIG_ID));
-			const existingConfig =
-				existingState?.data as unknown as ElimsItemRequestConfig | null;
+			const existingConfig = await getElimsItemRequestsConfig();
 
 			// If request channel changed, old embed cannot be reused; otherwise preserve existing embedMessageId
 			const channelChanged =
@@ -1892,37 +1834,14 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.insert(systemStates)
-				.values({
-					id: ELIMS_ITEM_REQUESTS_CONFIG_ID,
-					init: true,
-					data: configPayload as unknown as Record<string, unknown>,
-					createdAt: new Date(),
-					updatedAt: new Date(),
-				})
-				.onConflictDoUpdate({
-					target: systemStates.id,
-					set: {
-						init: true,
-						data: configPayload as unknown as Record<string, unknown>,
-						updatedAt: new Date(),
-					},
-				});
+			await saveElimsItemRequestsConfig(configPayload);
 
-			// Instant update to bot via IPC
-			const [elimsGuildState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const elimsGuildData = elimsGuildState?.data as unknown as
-				ElimsConfigData | undefined;
+			// Instant update to bot via bot-events queue
+			const elimsGuildData = await getElimsGuildConfig();
 			if (elimsGuildData?.guildId) {
-				void syncElimsItemRequestsViaIpc(
-					elimsGuildData.guildId,
-					configPayload as unknown as Record<string, unknown>,
-				);
+				void syncElimsItemRequests(elimsGuildData.guildId, {
+					...configPayload,
+				});
 			}
 
 			return { success: true, config: configPayload };
@@ -1969,12 +1888,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const [elimsGuildState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-			const elimsGuildData = elimsGuildState?.data as unknown as
-				ElimsConfigData | undefined;
+			const elimsGuildData = await getElimsGuildConfig();
 			const targetGuildId = elimsGuildData?.guildId;
 			if (!targetGuildId) {
 				return { holders: [] };
@@ -2002,13 +1916,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden" };
 			}
 
-			const [elimsGuildState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const elimsGuildData = elimsGuildState?.data as unknown as
-				ElimsConfigData | undefined;
+			const elimsGuildData = await getElimsGuildConfig();
 			let guildId = elimsGuildData?.guildId ?? "";
 			if (!guildId) {
 				const [deposit] = await db
@@ -2096,13 +2004,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden" };
 			}
 
-			const [elimsGuildState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const elimsGuildData = elimsGuildState?.data as unknown as
-				ElimsConfigData | undefined;
+			const elimsGuildData = await getElimsGuildConfig();
 			const guildId = elimsGuildData?.guildId ?? "";
 
 			const page = Math.max(1, Number(query.page ?? 1));
@@ -2560,13 +2462,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Only the Sentinel owner can clear tournament logs." };
 			}
 
-			const [elimsGuildState] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const elimsGuildData = elimsGuildState?.data as unknown as
-				ElimsConfigData | undefined;
+			const elimsGuildData = await getElimsGuildConfig();
 			const guildId = elimsGuildData?.guildId ?? "";
 
 			if (!guildId) {
@@ -2587,7 +2483,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 			]);
 
 			// Sync with bot so armory storage channel updates live stock immediately
-			void syncElimsItemRequestsViaIpc(guildId);
+			void syncElimsItemRequests(guildId);
 
 			return {
 				success: true,
@@ -2840,10 +2736,10 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const res = await requestSchedulerAction<{
+			const res = await requestFromWorker<{
 				success?: boolean;
 				error?: string;
-			}>("elims_sync_teams_request", {}, 15000);
+			}>("elims_sync_teams", {}, { timeoutMs: 15_000, retries: 0 });
 
 			if (res?.error) {
 				set.status = 500;
@@ -2871,39 +2767,32 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			// 1. Update persistent state in DB
+			// Sole writer of the power flag (typed column; see
+			// setElimsWorkersStopped). The elims cycles read the column
+			// each tick and pause themselves — no worker RPC write, and no
+			// whole-blob read-modify-write that could revert concurrent
+			// guild-config writes from the bot/other API routes.
+			const stopped = ["elims:team_tracker", "elims:member_stats"];
 			try {
-				const [existing] = await db
-					.select()
-					.from(systemStates)
-					.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-				if (existing?.data) {
-					const updated = {
-						...(existing.data as Record<string, unknown>),
-						workersStopped: true,
-						updatedAt: new Date().toISOString(),
-					};
-					await db
-						.update(systemStates)
-						.set({ data: updated, updatedAt: new Date() })
-						.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-				}
+				await setElimsWorkersStopped(true);
 			} catch (err) {
-				console.error("Failed to update workersStopped in DB:", err);
+				// The API is the sole writer of this flag and there is no
+				// backup writer: swallowing the failure and reporting
+				// `success: true` would lie to the operator while the
+				// workers keep polling. Surface it as a 500 instead.
+				logger.error("Failed to update workersStopped in DB:", err);
+				set.status = 500;
+				return {
+					error:
+						"Failed to persist the elims worker power state; workers were NOT stopped.",
+				};
 			}
-
-			// 2. Notify scheduler via IPC to halt active runners immediately
-			const res = await requestSchedulerAction<{
-				stopped?: string[];
-				workersStopped?: boolean;
-				error?: string;
-			}>("elims_stop_workers", {}, 10000);
 
 			return {
 				success: true,
 				workersStopped: true,
-				message: `Elimination background workers powered off.${res?.stopped?.length ? ` Halted: ${res.stopped.join(", ")}` : ""}`,
-				stopped: res?.stopped ?? [],
+				message: `Elimination background workers powered off. Halted: ${stopped.join(", ")}`,
+				stopped,
 			};
 		},
 		{
@@ -2925,39 +2814,34 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			// 1. Update persistent state in DB
+			// Sole writer of the power flag (typed column), then force-run
+			// both cycles through the scheduler queue to replicate the old
+			// immediate-start behaviour. The worker RPC no longer persists
+			// anything (see worker-rpc.ts) — it must not write this flag.
+			const started = ["elims:team_tracker", "elims:member_stats"];
 			try {
-				const [existing] = await db
-					.select()
-					.from(systemStates)
-					.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-				if (existing?.data) {
-					const updated = {
-						...(existing.data as Record<string, unknown>),
-						workersStopped: false,
-						updatedAt: new Date().toISOString(),
-					};
-					await db
-						.update(systemStates)
-						.set({ data: updated, updatedAt: new Date() })
-						.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-				}
+				await setElimsWorkersStopped(false);
 			} catch (err) {
-				console.error("Failed to update workersStopped in DB:", err);
+				// As for stop above: never report success (or force-run the
+				// cycles) when the power flag write failed — the workers
+				// would still be stopped while the operator is told
+				// otherwise.
+				logger.error("Failed to update workersStopped in DB:", err);
+				set.status = 500;
+				return {
+					error:
+						"Failed to persist the elims worker power state; workers were NOT started.",
+				};
 			}
 
-			// 2. Notify scheduler via IPC to boot runners immediately
-			const res = await requestSchedulerAction<{
-				started?: string[];
-				workersStopped?: boolean;
-				error?: string;
-			}>("elims_start_workers", {}, 10000);
+			void notifySchedulerForceRun("elims:team_tracker").catch(() => false);
+			void notifySchedulerForceRun("elims:member_stats").catch(() => false);
 
 			return {
 				success: true,
 				workersStopped: false,
-				message: `Elimination background workers resumed.${res?.started?.length ? ` Started: ${res.started.join(", ")}` : ""}`,
-				started: res?.started ?? [],
+				message: `Elimination background workers resumed. Started: ${started.join(", ")}`,
+				started,
 			};
 		},
 		{
@@ -2979,15 +2863,8 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const configData = existing?.data as unknown as
-				ElimsConfigData | undefined;
 			return {
-				workersStopped: Boolean(configData?.workersStopped),
+				workersStopped: await getElimsWorkersStopped(),
 			};
 		},
 		{
@@ -3008,13 +2885,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Unauthorized" };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const configData = existing?.data as unknown as
-				ElimsConfigData | undefined;
+			const configData = await getElimsGuildConfig();
 			const guildId = configData?.guildId;
 
 			if (!guildId) {
@@ -3065,13 +2936,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Unauthorized" };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const configData = existing?.data as unknown as
-				ElimsConfigData | undefined;
+			const configData = await getElimsGuildConfig();
 			const guildId = configData?.guildId;
 
 			if (!guildId) {
@@ -3217,13 +3082,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const configData = existing?.data as unknown as
-				ElimsConfigData | undefined;
+			const configData = await getElimsGuildConfig();
 			const guildId = configData?.guildId;
 
 			if (!guildId) {
@@ -3231,7 +3090,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const res = await requestSchedulerAction<{
+			const res = await requestFromWorker<{
 				total?: number;
 				newProcessed?: number;
 				resolved?: number;
@@ -3239,13 +3098,13 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				error?: string;
 				message?: string;
 			}>(
-				"elims_fetch_member_stats_request",
+				"elims_fetch_member_stats",
 				{
 					guildId,
 					roleId: body?.roleId,
 					forceRefresh: body?.forceRefresh,
 				},
-				60000,
+				{ timeoutMs: 60_000, retries: 0 },
 			);
 
 			if (res?.error) {
@@ -3288,13 +3147,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const configData = existing?.data as unknown as
-				ElimsConfigData | undefined;
+			const configData = await getElimsGuildConfig();
 			const guildId = configData?.guildId;
 
 			if (!guildId) {
@@ -3386,13 +3239,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Forbidden: Elims administrator access required." };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const configData = existing?.data as unknown as
-				ElimsConfigData | undefined;
+			const configData = await getElimsGuildConfig();
 			const guildId = configData?.guildId;
 
 			if (!guildId) {
@@ -3426,15 +3273,15 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 					},
 				});
 
-			// Dispatch IPC to bot to auto-assign roles
-			const dispatched = await assignElimsStatRolesViaIpc(guildId, mappings);
+			// Dispatch bot event to auto-assign roles
+			const dispatched = await assignElimsStatRoles(guildId, mappings);
 
 			return {
 				success: true,
 				dispatched,
 				message: dispatched
 					? "Bot has begun auto-assigning roles based on stat distribution."
-					: "Mappings saved. Bot IPC could not be reached (verify bot is running).",
+					: "Mappings saved. Bot event could not be queued (verify Redis/bot is running).",
 			};
 		},
 		{
@@ -3458,13 +3305,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Unauthorized" };
 			}
 
-			const [existing] = await db
-				.select()
-				.from(systemStates)
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
-
-			const configData = existing?.data as unknown as
-				ElimsConfigData | undefined;
+			const configData = await getElimsGuildConfig();
 			return {
 				teamRoleId: configData?.teamRoleId ?? null,
 				autoSyncTeamStats: configData?.autoSyncTeamStats ?? false,
@@ -3499,7 +3340,13 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { error: "Elims guild is not configured." };
 			}
 
-			const currentData = existing.data as unknown as ElimsConfigData;
+			const currentData = parseElimsGuildConfig(existing.data);
+			if (!currentData) {
+				set.status = 400;
+				return {
+					error: "Elims guild config is malformed; refusing to overwrite it.",
+				};
+			}
 			const updatedData: ElimsConfigData = {
 				...currentData,
 				teamRoleId:
@@ -3513,13 +3360,7 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				updatedAt: new Date().toISOString(),
 			};
 
-			await db
-				.update(systemStates)
-				.set({
-					data: updatedData as unknown as Record<string, unknown>,
-					updatedAt: new Date(),
-				})
-				.where(eq(systemStates.id, ELIMS_CONFIG_ID));
+			await saveElimsGuildConfig(updatedData);
 
 			return {
 				success: true,

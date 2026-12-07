@@ -33,7 +33,7 @@ import { logger } from "./logger";
  * displays channel.
  *
  * The bot is a pure renderer for this feature: the scheduler classifies the
- * opposing roster and pushes it over IPC. Nothing here reads Torn or re-derives
+ * opposing roster and pushes it over the bot-events queue. Nothing here reads Torn or re-derives
  * war state.
  */
 
@@ -110,7 +110,7 @@ const PRESENTATION: Record<RwDisplayCategory, CategoryPresentation> = {
 	},
 };
 
-/** In-memory roster per faction, kept fresh by each IPC push. */
+/** In-memory roster per faction, kept fresh by each queued push. */
 interface CachedRoster {
 	opponentFactionName: string;
 	buckets: RwDisplayBuckets;
@@ -574,9 +574,8 @@ function isDisplayCategory(value: string): value is RwDisplayCategory {
 /**
  * Handles a page button press on one of the four displays.
  *
- * Serves from the in-memory roster cache. A miss falls back to asking the
- * scheduler for the faction's live members over IPC, matching how the faction
- * monitoring roster stays clickable.
+ * Serves from the in-memory roster cache. A miss tells the user the displays
+ * refresh automatically within a few seconds.
  */
 export async function handleRwDisplaysButton(
 	interaction: ButtonInteraction,
