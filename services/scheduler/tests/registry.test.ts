@@ -428,14 +428,18 @@ describe("Worker Registry", () => {
 				"system:retention",
 				"torn:territory_data",
 				"torn:references",
+				"torn:territory_activity",
 				"bot:verification",
 				"bot:monitoring",
+				"personal:log_manager",
 				"personal:state",
 				"personal:reference_sync",
 				"subversive:recruitment",
 				"subversive:bounty_finder",
 				"subversive:membership_auditor",
 				"subversive:target_finder",
+				"subversive:ffscouter_crawler",
+				"subversive:ranked_war",
 				"subversive:snapshot_ingestion",
 				"stocks:engine",
 				"stocks:history",
@@ -448,6 +452,10 @@ describe("Worker Registry", () => {
 				"stocks:reconcile",
 				"subversive:stock_alerts",
 				"subversive:shoplifting_alerts",
+				"subversive:chain_monitor",
+				"subversive:contract",
+				"subversive:faction_attack_feed",
+				"subversive:personal_attack_feed",
 				"subversive:retal_tracker",
 				"subversive:hit_counter",
 				"subversive:attack_validator",
@@ -457,18 +465,12 @@ describe("Worker Registry", () => {
 			// system:*, torn:territory_data/references, bot:verification,
 			// personal:reference_sync, subversive:bounty_finder are
 			// BullMQ-scheduled (partition asserted above).
-			expect(seen.get("torn:territory_activity")).toBeInstanceOf(
-				QueuedExecutor,
-			);
+			// torn:territory_activity (tiered), personal:log_manager,
 			// bot:monitoring, personal:state, subversive:recruitment,
 			// membership_auditor, target_finder are BullMQ-scheduled.
-			expect(seen.get("personal:log_manager")).toBeInstanceOf(QueuedExecutor);
 			expect(seen.get("elims:team_tracker")).toBeInstanceOf(QueuedExecutor);
 			expect(seen.get("elims:member_stats")).toBeInstanceOf(QueuedExecutor);
-			expect(seen.get("subversive:ffscouter_crawler")).toBeInstanceOf(
-				QueuedExecutor,
-			);
-			expect(seen.get("subversive:ranked_war")).toBeInstanceOf(QueuedExecutor);
+			// subversive:ffscouter_crawler + ranked_war are tiered BullMQ.
 			// subversive:snapshot_ingestion is BullMQ-scheduled.
 			// stocks:engine is BullMQ-scheduled (asserted absent above).
 			// stocks:history + stocks:ml:train are BullMQ-scheduled.
@@ -479,26 +481,17 @@ describe("Worker Registry", () => {
 			// stocks:daily_digest is BullMQ-scheduled.
 			// stocks:reconcile + subversive:stock_alerts are BullMQ-scheduled.
 			// subversive:shoplifting_alerts is BullMQ-scheduled.
-			expect(seen.get("subversive:chain_monitor")).toBeInstanceOf(
-				QueuedExecutor,
-			);
-			expect(seen.get("subversive:contract")).toBeInstanceOf(QueuedExecutor);
-			expect(seen.get("subversive:faction_attack_feed")).toBeInstanceOf(
-				QueuedExecutor,
-			);
-			expect(seen.get("subversive:personal_attack_feed")).toBeInstanceOf(
-				QueuedExecutor,
-			);
+			// subversive:chain_monitor/contract/faction_attack_feed/
+			// personal_attack_feed are tiered BullMQ.
 			// subversive:retal_tracker/hit_counter/attack_validator are
 			// BullMQ-scheduled (fixed-interval wave).
 			// system:maintenance is BullMQ-scheduled.
-			// One shared executor per lane: same-lane workers share an
-			// instance, different lanes get different instances.
-			expect(seen.get("subversive:contract")).toBe(
-				seen.get("torn:territory_activity"),
-			);
-			expect(seen.get("subversive:contract")).not.toBe(
-				seen.get("personal:log_manager"),
+			// One shared executor per lane: different lanes get
+			// different instances. (Same-lane sharing is untestable now:
+			// the only remaining runners are the elims pair, one per
+			// fast/standard lane.)
+			expect(seen.get("elims:team_tracker")).not.toBe(
+				seen.get("elims:member_stats"),
 			);
 		} finally {
 			startSpy.mockRestore();

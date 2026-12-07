@@ -1,4 +1,6 @@
 import {
+	buildBullmqTierTemplate,
+	bullmqTierSchedulerId,
 	enqueueOneOffJob,
 	getFastQueue,
 	getSlowQueue,
@@ -7,6 +9,7 @@ import {
 	type JobEnvelope,
 	type JobLane,
 	type SentinelQueue,
+	WORKER_BULLMQ_TIERS,
 } from "@sentinel/queue";
 
 /**
@@ -377,6 +380,88 @@ export async function reconcileBullmqSchedulers(
 		for (const def of laneDesired) {
 			const template = buildTemplate(def);
 			try {
+				const tierConfig = WORKER_BULLMQ_TIERS[def.id];
+				if (tierConfig) {
+					// Tiered worker: exactly one tier scheduler should
+					// exist. Seed the idle (largest) tier when none does;
+					// otherwise keep the soonest-next tier (the handler
+					// re-evaluates and switches within one cycle) and
+					// remove crash-window duplicates.
+					const tierEntries = tierConfig.tiers
+						.map((tier) => byId.get(bullmqTierSchedulerId(def.id, tier)))
+						.filter((entry): entry is JobSchedulerJsonLike => Boolean(entry));
+					if (tierEntries.length === 0) {
+						const defaultTier = Math.max(...tierConfig.tiers);
+						const tpl = buildBullmqTierTemplate(def.id, defaultTier);
+						await queue.upsertJobScheduler(
+							bullmqTierSchedulerId(def.id, defaultTier),
+							tpl.repeatOpts,
+							{ name: tpl.name, data: tpl.data, opts: tpl.opts },
+						);
+						summary.created.push(def.id);
+					} else {
+						tierEntries.sort(
+							(a, b) => (a.next ?? Infinity) - (b.next ?? Infinity),
+						);
+						const kept = tierEntries[0];
+						if (kept) {
+							for (const extra of tierEntries.slice(1)) {
+								const extraId = extra.id ?? extra.key;
+								await queue.removeJobScheduler(extraId);
+								logger.warn(
+									`Removed duplicate BullMQ tier scheduler '${extraId}' for '${def.id}' (kept '${kept.id ?? kept.key}').`,
+								);
+							}
+							const keptId = kept.id ?? kept.key;
+							const tpl = buildBullmqTierTemplate(
+								def.id,
+								(kept.every ?? 1000) / 1000,
+							);
+							const synthetic: BullmqSchedulerTemplate = {
+								workerId: def.id,
+								lane: def.lane ?? tierConfig.lane,
+								repeatOpts: tpl.repeatOpts,
+								name: tpl.name,
+								data: tpl.data,
+								opts: tpl.opts,
+							};
+							if (!matchesExisting(kept, synthetic)) {
+								await queue.upsertJobScheduler(keptId, tpl.repeatOpts, {
+									name: tpl.name,
+									data: tpl.data,
+									opts: tpl.opts,
+								});
+								summary.updated.push(def.id);
+							} else if (
+								kept.next !== undefined &&
+								kept.next !== null &&
+								kept.next <= now
+							) {
+								const pendingId = `repeat:${keptId}:${kept.next}`;
+								let state: string | undefined;
+								try {
+									const job = await queue.getJob(pendingId);
+									state = job ? await job.getState() : undefined;
+								} catch {
+									state = undefined;
+								}
+								if (state && PRESERVED_JOB_STATES.has(state)) {
+									summary.preservedOverdue.push(def.id);
+								} else {
+									await queue.upsertJobScheduler(keptId, tpl.repeatOpts, {
+										name: tpl.name,
+										data: tpl.data,
+										opts: tpl.opts,
+									});
+									summary.recreated.push(def.id);
+								}
+							} else {
+								summary.unchanged.push(def.id);
+							}
+						}
+					}
+					continue;
+				}
 				const current = byId.get(def.id);
 				if (!current) {
 					await queue.upsertJobScheduler(def.id, template.repeatOpts, {
@@ -486,7 +571,12 @@ export async function reconcileBullmqSchedulers(
 		if (registeredIds) {
 			const desiredIds = new Set(desired.map((d) => d.id));
 			for (const id of byId.keys()) {
-				if (registeredIds.has(id) && !desiredIds.has(id)) {
+				// Owned scheduler ids are the plain worker id and, for
+				// tiered workers, any `<worker>:tier:<secs>` id.
+				const ownerId = [...registeredIds].find(
+					(rid) => id === rid || id.startsWith(`${rid}:tier:`),
+				);
+				if (ownerId && !desiredIds.has(ownerId)) {
 					try {
 						await queue.removeJobScheduler(id);
 						summary.removed.push(id);
@@ -588,7 +678,25 @@ export async function forceRunBullmqScheduledWorker(
 			continue;
 		}
 
-		const scheduler = await queue.getJobScheduler(definition.id);
+		// Resolve the live scheduler: plain workers use their own id;
+		// tiered workers use whichever tier scheduler currently exists
+		// (soonest next if a crashed switch left two).
+		let scheduler: Awaited<ReturnType<SentinelQueue["getJobScheduler"]>>;
+		let schedulerId = definition.id;
+		const tierConfig = WORKER_BULLMQ_TIERS[definition.id];
+		if (tierConfig) {
+			const count = await queue.getJobSchedulersCount();
+			const list = count > 0 ? await queue.getJobSchedulers(0, count - 1) : [];
+			const byId = new Map(list.map((e) => [e.id ?? e.key, e]));
+			const candidates = tierConfig.tiers
+				.map((tier) => byId.get(bullmqTierSchedulerId(definition.id, tier)))
+				.filter((entry) => Boolean(entry))
+				.sort((a, b) => (a?.next ?? Infinity) - (b?.next ?? Infinity));
+			scheduler = candidates[0];
+			if (scheduler) schedulerId = scheduler.id ?? scheduler.key;
+		} else {
+			scheduler = await queue.getJobScheduler(definition.id);
+		}
 		if (!scheduler?.next) {
 			const enqueue =
 				options.enqueueForceOneOff ??
@@ -613,7 +721,7 @@ export async function forceRunBullmqScheduledWorker(
 			};
 		}
 
-		const job = await queue.getJob(`repeat:${definition.id}:${scheduler.next}`);
+		const job = await queue.getJob(`repeat:${schedulerId}:${scheduler.next}`);
 		const state = job ? await job.getState() : undefined;
 		if (state === "delayed" && job) {
 			await job.promote();
@@ -686,6 +794,8 @@ export function previousSlotMs(
 export type BullmqWorkerStatus = {
 	worker: string;
 	schedule: RunnerSchedule;
+	/** Active cadence tier for tiered workers; null for plain workers. */
+	activeTierSeconds: number | null;
 	nextRunAt: string | null;
 	/** Previous *scheduled* slot (see previousSlotMs), not a completion time. */
 	lastScheduledAt: string | null;
@@ -756,6 +866,25 @@ async function fetchSchedulersByLane(
 }
 
 /**
+ * The live scheduler entry for a worker: the plain scheduler for
+ * fixed workers, or the soonest-next tier scheduler for tiered
+ * workers (normally exactly one tier exists; soonest wins if a
+ * crashed switch left two).
+ */
+function pickSchedulerEntry(
+	definition: BullmqWorkerDefinition,
+	byWorker: Map<string, JobSchedulerJsonLike>,
+): JobSchedulerJsonLike | undefined {
+	const tierConfig = WORKER_BULLMQ_TIERS[definition.id];
+	if (!tierConfig) return byWorker.get(definition.id);
+	const candidates = tierConfig.tiers
+		.map((tier) => byWorker.get(bullmqTierSchedulerId(definition.id, tier)))
+		.filter((entry): entry is JobSchedulerJsonLike => Boolean(entry));
+	candidates.sort((a, b) => (a.next ?? Infinity) - (b.next ?? Infinity));
+	return candidates[0];
+}
+
+/**
  * Live status for BullMQ-scheduled workers (WP4/G6): next tick from
  * Redis, previous scheduled slot derived from it, and failure state
  * from retained failed jobs. Successful-tick completion times do not
@@ -775,19 +904,25 @@ export async function synthesizeBullmqWorkerStatuses(
 		true,
 	);
 	return definitions.map((definition) => {
-		const entry = byWorker.get(definition.id);
+		const entry = pickSchedulerEntry(definition, byWorker);
 		const failed = failedByWorker.get(definition.id);
 		const previous = previousSlotMs(definition, entry);
+		const tierConfig = WORKER_BULLMQ_TIERS[definition.id];
+		const activeTierSeconds =
+			tierConfig && entry?.every ? entry.every / 1000 : null;
 		return {
 			worker: definition.id,
+			activeTierSeconds,
 			schedule:
-				definition.schedule.type === "cron"
-					? {
-							type: "cron",
-							pattern: definition.schedule.pattern,
-							timezone: definition.schedule.timezone ?? "Etc/UTC",
-						}
-					: definition.schedule,
+				activeTierSeconds !== null
+					? { type: "interval", seconds: activeTierSeconds }
+					: definition.schedule.type === "cron"
+						? {
+								type: "cron",
+								pattern: definition.schedule.pattern,
+								timezone: definition.schedule.timezone ?? "Etc/UTC",
+							}
+						: definition.schedule,
 			nextRunAt: entry?.next ? new Date(entry.next).toISOString() : null,
 			lastScheduledAt: previous ? new Date(previous).toISOString() : null,
 			iterationCount: entry?.iterationCount ?? null,
@@ -827,7 +962,7 @@ export async function mergeBullmqScheduleTimes<
 		const definition = defById.get(row.id);
 		if (!definition) return row;
 		if (failedLanes.has(definition.lane ?? "standard")) return row;
-		const entry = byWorker.get(definition.id);
+		const entry = pickSchedulerEntry(definition, byWorker);
 		const previous = previousSlotMs(definition, entry);
 		return {
 			...row,

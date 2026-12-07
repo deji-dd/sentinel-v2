@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import type { JobLane, SentinelQueue } from "@sentinel/queue";
+import {
+	buildBullmqTierTemplate,
+	bullmqTierSchedulerId,
+	type JobLane,
+	type SentinelQueue,
+} from "@sentinel/queue";
 
 import {
 	buildTemplate,
@@ -209,14 +214,18 @@ describe("BullMQ registry partition", () => {
 			"system:retention",
 			"torn:territory_data",
 			"torn:references",
+			"torn:territory_activity",
 			"bot:verification",
 			"bot:monitoring",
+			"personal:log_manager",
 			"personal:state",
 			"personal:reference_sync",
 			"subversive:recruitment",
 			"subversive:bounty_finder",
 			"subversive:membership_auditor",
 			"subversive:target_finder",
+			"subversive:ffscouter_crawler",
+			"subversive:ranked_war",
 			"subversive:snapshot_ingestion",
 			"stocks:engine",
 			"stocks:history",
@@ -229,12 +238,16 @@ describe("BullMQ registry partition", () => {
 			"stocks:reconcile",
 			"subversive:stock_alerts",
 			"subversive:shoplifting_alerts",
+			"subversive:chain_monitor",
+			"subversive:contract",
+			"subversive:faction_attack_feed",
+			"subversive:personal_attack_feed",
 			"subversive:retal_tracker",
 			"subversive:hit_counter",
 			"subversive:attack_validator",
 		]);
 		expect(isBullmqScheduledWorker("stocks:ml_health")).toBe(true);
-		expect(isBullmqScheduledWorker("personal:log_manager")).toBe(false);
+		expect(isBullmqScheduledWorker("elims:team_tracker")).toBe(false);
 		expect(isBullmqScheduledWorker("no:such_worker")).toBe(false);
 	});
 
@@ -248,14 +261,18 @@ describe("BullMQ registry partition", () => {
 				"system:retention",
 				"torn:territory_data",
 				"torn:references",
+				"torn:territory_activity",
 				"bot:verification",
 				"bot:monitoring",
+				"personal:log_manager",
 				"personal:state",
 				"personal:reference_sync",
 				"subversive:recruitment",
 				"subversive:bounty_finder",
 				"subversive:membership_auditor",
 				"subversive:target_finder",
+				"subversive:ffscouter_crawler",
+				"subversive:ranked_war",
 				"subversive:snapshot_ingestion",
 				"stocks:engine",
 				"stocks:history",
@@ -267,6 +284,10 @@ describe("BullMQ registry partition", () => {
 				"stocks:reconcile",
 				"subversive:stock_alerts",
 				"subversive:shoplifting_alerts",
+				"subversive:chain_monitor",
+				"subversive:contract",
+				"subversive:faction_attack_feed",
+				"subversive:personal_attack_feed",
 				"subversive:retal_tracker",
 				"subversive:hit_counter",
 				"subversive:attack_validator",
@@ -479,10 +500,26 @@ class FakeForceQueue {
 		return job;
 	}
 
+	entries = new Map<
+		string,
+		{ key: string; name: string; next: number; every: number }
+	>();
+
+	async getJobSchedulersCount() {
+		return this.entries.size;
+	}
+
+	async getJobSchedulers() {
+		return [...this.entries.values()];
+	}
+
 	async getJobScheduler(id: string) {
-		return this.schedulerNext !== undefined
-			? { key: id, name: id, next: this.schedulerNext }
-			: undefined;
+		return (
+			this.entries.get(id) ??
+			(this.schedulerNext !== undefined
+				? { key: id, name: id, next: this.schedulerNext }
+				: undefined)
+		);
 	}
 
 	async getJob(id: string) {
@@ -678,5 +715,126 @@ describe("synthesizeBullmqWorkerStatuses + mergeBullmqScheduleTimes (G6)", () =>
 		});
 		expect(merged[0]?.nextRunAt).toBeNull();
 		expect(merged[0]?.lastRunAt).toBeNull();
+	});
+});
+
+describe("tiered (adaptive) workers", () => {
+	const contractDef: BullmqWorkerDefinition = {
+		id: "subversive:contract",
+		lane: "fast",
+		schedule: { type: "interval", seconds: 1 },
+	};
+
+	function seedTier(
+		queue: FakeQueue,
+		workerId: string,
+		tier: number,
+		next: number,
+		iterationCount = 2,
+	): void {
+		const tpl = buildBullmqTierTemplate(workerId, tier);
+		queue.seed({
+			key: bullmqTierSchedulerId(workerId, tier),
+			name: workerId,
+			next,
+			iterationCount,
+			every: tier * 1000,
+			template: { data: tpl.data, opts: tpl.opts },
+		});
+	}
+
+	test("seeds the idle (largest) tier when none exists", async () => {
+		const fast = new FakeQueue();
+		const summary = await reconcileBullmqSchedulers([contractDef], {
+			queueForLane: fakeLanes({ fast }),
+			registeredWorkerIds: [contractDef.id],
+		});
+		expect(summary.created).toEqual([contractDef.id]);
+		expect(fast.upserts.map((u) => u.id)).toEqual([
+			"subversive:contract:tier:60",
+		]);
+	});
+
+	test("keeps an existing active tier unchanged (no forced idle reset)", async () => {
+		const fast = new FakeQueue();
+		const now = Date.now();
+		seedTier(fast, contractDef.id, 1, now + 60_000);
+		const summary = await reconcileBullmqSchedulers([contractDef], {
+			now,
+			queueForLane: fakeLanes({ fast }),
+			registeredWorkerIds: [contractDef.id],
+		});
+		expect(summary.unchanged).toEqual([contractDef.id]);
+		expect(fast.upserts).toHaveLength(0);
+	});
+
+	test("duplicate tiers from a crashed switch: keeps soonest-next, removes the rest", async () => {
+		const fast = new FakeQueue();
+		const now = Date.now();
+		seedTier(fast, contractDef.id, 60, now + 600_000);
+		seedTier(fast, contractDef.id, 1, now + 1_000);
+		const summary = await reconcileBullmqSchedulers([contractDef], {
+			now,
+			queueForLane: fakeLanes({ fast }),
+			registeredWorkerIds: [contractDef.id],
+		});
+		expect(summary.unchanged).toEqual([contractDef.id]);
+		expect(fast.removals).toEqual(["subversive:contract:tier:60"]);
+	});
+
+	test("removing tier schedulers when the worker is no longer desired", async () => {
+		const fast = new FakeQueue();
+		const now = Date.now();
+		seedTier(fast, contractDef.id, 60, now + 60_000);
+		seedTier(fast, contractDef.id, 1, now + 1_000);
+		const summary = await reconcileBullmqSchedulers([], {
+			now,
+			queueForLane: fakeLanes({ fast }),
+			registeredWorkerIds: [contractDef.id],
+		});
+		expect(summary.removed).toEqual([
+			"subversive:contract:tier:60",
+			"subversive:contract:tier:1",
+		]);
+	});
+
+	test("synthesis reports the active tier", async () => {
+		const fast = new FakeQueue();
+		seedTier(fast, contractDef.id, 1, 1_000_000, 5);
+		const [status] = await synthesizeBullmqWorkerStatuses([contractDef], {
+			queueForLane: fakeLanes({ fast }),
+		});
+		expect(status?.activeTierSeconds).toBe(1);
+		expect(status?.schedule).toEqual({ type: "interval", seconds: 1 });
+		expect(status?.nextRunAt).toBe(new Date(1_000_000).toISOString());
+		expect(status?.lastScheduledAt).toBe(new Date(999_000).toISOString());
+	});
+
+	test("force-run promotes the active tier's next job", async () => {
+		const queue = new FakeForceQueue();
+		queue.entries.set("subversive:contract:tier:60", {
+			key: "subversive:contract:tier:60",
+			name: contractDef.id,
+			next: 2_000,
+			every: 60_000,
+		});
+		queue.entries.set("subversive:contract:tier:1", {
+			key: "subversive:contract:tier:1",
+			name: contractDef.id,
+			next: 1_000,
+			every: 1_000,
+		});
+		queue.addJob(
+			"repeat:subversive:contract:tier:1:1000",
+			contractDef.id,
+			"delayed",
+		);
+
+		const result = await forceRunBullmqScheduledWorker(contractDef, {
+			queueForLane: () => queue.asQueue(),
+		});
+
+		expect(result.action).toBe("promoted");
+		expect(queue.promoted).toEqual(["repeat:subversive:contract:tier:1:1000"]);
 	});
 });

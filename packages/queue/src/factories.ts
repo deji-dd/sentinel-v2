@@ -816,3 +816,138 @@ export function createHealthServer(options: HealthServerOptions) {
 		},
 	});
 }
+
+/**
+ * Adaptive (tiered) BullMQ workers and their cadence ladders (WP3
+ * adaptive wave). One tier scheduler is active per worker at a time
+ * (`<worker>:tier:<seconds>`); handlers keep computing a desired
+ * delay, which is quantised **up** to the next ladder tier (never
+ * faster than the handler asked for). Idle is 60s for every tiered
+ * worker. This map is the single source both the scheduler's boot
+ * reconcile/seed and the worker's tier switching read.
+ */
+export const WORKER_BULLMQ_TIERS: Readonly<
+	Record<string, { lane: JobLane; tiers: readonly number[] }>
+> = {
+	"torn:territory_activity": { lane: "fast", tiers: [60, 30, 15, 10, 5] },
+	"subversive:chain_monitor": { lane: "fast", tiers: [60, 30, 15, 10, 5] },
+	"subversive:ffscouter_crawler": { lane: "fast", tiers: [60, 15] },
+	"subversive:ranked_war": { lane: "fast", tiers: [60, 15, 1] },
+	"subversive:contract": { lane: "fast", tiers: [60, 1] },
+	"subversive:faction_attack_feed": { lane: "fast", tiers: [60, 5, 1] },
+	"subversive:personal_attack_feed": { lane: "fast", tiers: [60, 5] },
+};
+
+/** Scheduler id for one tier of a tiered worker. */
+export function bullmqTierSchedulerId(
+	workerId: string,
+	tierSeconds: number,
+): string {
+	return `${workerId}:tier:${tierSeconds}`;
+}
+
+/**
+ * Smallest ladder tier whose interval is >= the desired delay
+ * (quantise up, capped at the largest tier; delays below the
+ * smallest tier use the smallest tier).
+ */
+export function quantizeTierSeconds(
+	tiers: readonly number[],
+	delayMs: number,
+): number {
+	const sortedAsc = [...tiers].sort((a, b) => a - b);
+	const delaySec = delayMs / 1000;
+	for (const tier of sortedAsc) {
+		if (tier >= delaySec) return tier;
+	}
+	return sortedAsc[sortedAsc.length - 1] ?? 60;
+}
+
+/** Job-scheduler template for one tier (shared by seed + switch paths). */
+export function buildBullmqTierTemplate(workerId: string, tierSeconds: number) {
+	return {
+		repeatOpts: { every: tierSeconds * 1000 },
+		name: workerId,
+		data: {
+			name: workerId,
+			correlationId: "",
+			payload: {},
+			enqueuedAt: 0,
+		} as JobEnvelope,
+		opts: {
+			attempts: 4,
+			backoff: { type: "exponential" as const, delay: 10_000 },
+			removeOnComplete: true as const,
+			removeOnFail: { count: 100 },
+		},
+	};
+}
+
+export type BullmqWorkerTierConfig =
+	(typeof WORKER_BULLMQ_TIERS)[keyof typeof WORKER_BULLMQ_TIERS];
+
+export type EnsureBullmqWorkerTierResult = {
+	workerId: string;
+	activeTierSeconds: number;
+	schedulerId: string;
+	changed: boolean;
+};
+
+/**
+ * Switches a tiered worker's active BullMQ scheduler to the tier for
+ * `delayMs` (quantised up). Worker-side counterpart of the scheduler's
+ * boot seed: handlers keep returning their desired next-run epoch;
+ * the worker processor converts it to a delay and calls this. The new
+ * tier is upserted before the old one is removed, so there is no
+ * zero-tier window (a crash in between leaves two tiers ticking until
+ * the next switch/reconcile cleans up — handlers are pollers and the
+ * 1s-tier handlers carry in-flight guards).
+ */
+export async function ensureBullmqWorkerTier(
+	workerId: string,
+	delayMs: number,
+	options: { queueForLane?: (lane: JobLane) => SentinelQueue } = {},
+): Promise<EnsureBullmqWorkerTierResult> {
+	const config = WORKER_BULLMQ_TIERS[workerId];
+	if (!config) {
+		throw new Error(`No BullMQ tiers configured for worker '${workerId}'`);
+	}
+	const tierSeconds = quantizeTierSeconds(config.tiers, delayMs);
+	const schedulerId = bullmqTierSchedulerId(workerId, tierSeconds);
+	const queue = (options.queueForLane ?? queueForLane)(config.lane);
+
+	const count = await queue.getJobSchedulersCount();
+	const existing = count > 0 ? await queue.getJobSchedulers(0, count - 1) : [];
+	const tierPrefix = `${workerId}:tier:`;
+	const current = existing.filter((entry) =>
+		(entry.id ?? entry.key).startsWith(tierPrefix),
+	);
+	if (
+		current.length === 1 &&
+		(current[0]?.id ?? current[0]?.key) === schedulerId
+	) {
+		return {
+			workerId,
+			activeTierSeconds: tierSeconds,
+			schedulerId,
+			changed: false,
+		};
+	}
+
+	const template = buildBullmqTierTemplate(workerId, tierSeconds);
+	await queue.upsertJobScheduler(schedulerId, template.repeatOpts, {
+		name: template.name,
+		data: template.data,
+		opts: template.opts,
+	});
+	for (const entry of current) {
+		const id = entry.id ?? entry.key;
+		if (id !== schedulerId) await queue.removeJobScheduler(id);
+	}
+	return {
+		workerId,
+		activeTierSeconds: tierSeconds,
+		schedulerId,
+		changed: true,
+	};
+}
