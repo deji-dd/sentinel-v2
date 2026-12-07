@@ -167,6 +167,85 @@ describe("QueuedExecutor", () => {
 		).toBe(true);
 	});
 
+	// Regression: a fast job can finish (and be removed by
+	// removeOnComplete/removeOnFail) before BullMQ's `waitUntilFinished`
+	// registers its listeners and polls `isFinished`, which then throws
+	// "Missing key for job … isFinished" instead of settling with the
+	// real outcome. The executor's pre-add completed/failed listeners
+	// must recover the true outcome. Observed in prod at boot on
+	// retal_tracker / hit_counter / attack_validator.
+	function createMissingKeyFake(
+		outcome:
+			| { type: "completed"; returnvalue: JobResult }
+			| { type: "failed"; failedReason: string },
+	) {
+		const emitter = new EventEmitter();
+		const queueEvents = emitter as unknown as QueueEvents;
+		const queue = {
+			async add(
+				_name: string,
+				_envelope: JobEnvelope,
+				options: { jobId: string },
+			) {
+				const jobId = options.jobId;
+				queueMicrotask(() => {
+					if (outcome.type === "completed") {
+						emitter.emit(`completed:${jobId}`, {
+							jobId,
+							returnvalue: outcome.returnvalue,
+						});
+					} else {
+						emitter.emit(`failed:${jobId}`, {
+							jobId,
+							failedReason: outcome.failedReason,
+						});
+					}
+				});
+				return {
+					async waitUntilFinished() {
+						throw new Error(
+							`Missing key for job bull:sentinel-fast:${jobId}. isFinished`,
+						);
+					},
+				};
+			},
+		} as unknown as SentinelQueue;
+		return { queue, queueEvents, emitter };
+	}
+
+	test("recovers the completed result when waitUntilFinished dies with Missing key isFinished", async () => {
+		const fake = createMissingKeyFake({
+			type: "completed",
+			returnvalue: { ok: true, data: 3 },
+		});
+		const executor = new QueuedExecutor({
+			createQueue: () => fake.queue,
+			createQueueEvents: () => fake.queueEvents,
+		});
+
+		await expect(executor.execute(request)).resolves.toBe(3);
+		expect(
+			fake.emitter.listenerCount("completed:scheduled-torn-abroad_stocks"),
+		).toBe(0);
+		expect(
+			fake.emitter.listenerCount("failed:scheduled-torn-abroad_stocks"),
+		).toBe(0);
+	});
+
+	test("recovers the worker failure reason when waitUntilFinished dies with Missing key isFinished", async () => {
+		const fake = createMissingKeyFake({
+			type: "failed",
+			failedReason: "handler exploded",
+		});
+		const executor = new QueuedExecutor({
+			createQueue: () => fake.queue,
+			createQueueEvents: () => fake.queueEvents,
+		});
+
+		await expect(executor.execute(request)).rejects.toThrow(JobResultError);
+		await expect(executor.execute(request)).rejects.toThrow("handler exploded");
+	});
+
 	test("dedupes repeat enqueues of the same worker onto one scheduled job ID", async () => {
 		const fake = createFakeQueue({ ok: true, data: 3 });
 		const executor = new QueuedExecutor({
@@ -291,10 +370,11 @@ describe("QueuedExecutor", () => {
 			deadlineAt: Date.now() + 25,
 		});
 		// Let the (fake) enqueue resolve and BullMQ register its listeners.
-		// Two `failed` listeners: BullMQ's wait listener plus the
-		// executor's failed-event attribution listener.
+		// Two listeners per event: BullMQ's wait listener plus the
+		// executor's pre-add outcome listeners (failed attribution +
+		// completed capture for the Missing-key isFinished race).
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(fake.queueEventsEmitter.listenerCount(`completed:${jobId}`)).toBe(1);
+		expect(fake.queueEventsEmitter.listenerCount(`completed:${jobId}`)).toBe(2);
 		expect(fake.queueEventsEmitter.listenerCount(`failed:${jobId}`)).toBe(2);
 		expect(fake.waitTtls[0]).toBeGreaterThan(0);
 		expect(fake.waitTtls[0]).toBeLessThanOrEqual(25);

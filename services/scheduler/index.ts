@@ -20,12 +20,20 @@ import { captureException, flushSentry, initSentry } from "@sentinel/sentry";
 import { Logger } from "@sentinel/utils";
 
 import {
+	getBullmqSchedulerStatus,
+	reconcileBullmqSchedulers,
+} from "./src/lib/bullmq-schedulers";
+import { startHealthchecksHeartbeat } from "./src/lib/healthchecks-heartbeat";
+import {
 	getAllRunnerStatuses,
 	getRunnerCycleCounters,
 	stopAllRunners,
 } from "./src/lib/scheduler";
 import { startSchedulerEventWorker } from "./src/lib/scheduler-event-worker";
-import { startRegisteredWorkers } from "./src/workers/registry";
+import {
+	REGISTERED_WORKERS,
+	startRegisteredWorkers,
+} from "./src/workers/registry";
 
 const logger = new Logger("Scheduler");
 
@@ -51,8 +59,52 @@ async function main() {
 	await recordBootAlert("scheduler");
 
 	// 5. Start registered background workers with staggered boot
-	const workerCount = await startRegisteredWorkers();
-	logger.info(`${workerCount} registered workers.`);
+	const { startedRunners, bullmqWorkers } = await startRegisteredWorkers();
+	const workerCount = startedRunners + bullmqWorkers.length;
+	logger.info(
+		`${workerCount} registered workers (${startedRunners} runners, ${bullmqWorkers.length} BullMQ-scheduled).`,
+	);
+
+	// 6. Reconcile BullMQ job schedulers (WP3). Always run, even with
+	// zero BullMQ-flagged workers: the removal pass is what makes
+	// flipping a worker back to a runner (rollback) or disabling it
+	// actually stop its Redis definition ticking. Bounded so a Redis
+	// outage degrades health (below) instead of hanging boot.
+	try {
+		const summary = await raceWithTimeout(
+			reconcileBullmqSchedulers(bullmqWorkers, {
+				registeredWorkerIds: REGISTERED_WORKERS.map((w) => w.id),
+			}),
+			10_000,
+		);
+		if (summary && summary.missing.length > 0) {
+			logger.error(
+				`BullMQ scheduler reconcile incomplete; missing: ${summary.missing.join(", ")}`,
+			);
+		}
+	} catch (err) {
+		logger.error("BullMQ scheduler reconcile failed:", err);
+		captureException(err, { service: "scheduler" });
+	}
+
+	// Degraded when any runner is failing, or when a producer is
+	// missing: for runner workers this process is the sole producer of
+	// ticks, so a silently absent runner means a worker that will
+	// never fire again; BullMQ-scheduled workers count via the last
+	// reconcile's present/missing (WP4 replaces this with live Redis
+	// synthesis). The same predicate gates the Healthchecks dead-man
+	// success pings below (SPOF §7.2 step 1): while degraded, no ping
+	// is sent and the external check goes down once its grace window
+	// passes.
+	const isDegraded = (): boolean => {
+		const runners = getAllRunnerStatuses();
+		const bullmq = getBullmqSchedulerStatus();
+		return (
+			runners.length + bullmq.present < workerCount ||
+			bullmq.missing.length > 0 ||
+			runners.some((r) => r.consecutiveFailures > 0)
+		);
+	};
 
 	// 5. Start lightweight internal healthcheck server with telemetry.
 	// Subscriber health is reported by the worker's /health, not here.
@@ -66,19 +118,7 @@ async function main() {
 			[SLOW_QUEUE_NAME]: getSlowQueue(),
 			[SCHEDULER_EVENT_QUEUE_NAME]: getSchedulerEventQueue(),
 		},
-		// Degraded when any runner is failing, or when runners are missing:
-		// this process is the sole producer of scheduled ticks (until the
-		// BullMQ migration), so a silently absent runner means a worker
-		// that will never fire again. Near-term SPOF mitigation is a
-		// second scheduler replica (the `scheduled:<worker>` dedupe id
-		// collapses overlap) plus this absence signal for alerting.
-		degraded: () => {
-			const runners = getAllRunnerStatuses();
-			return (
-				runners.length < workerCount ||
-				runners.some((r) => r.consecutiveFailures > 0)
-			);
-		},
+		degraded: isDegraded,
 		payload: () => {
 			const runners = getAllRunnerStatuses();
 			const iso = (ts: number | null) =>
@@ -86,6 +126,7 @@ async function main() {
 			return {
 				workerCount,
 				activeRunnersCount: runners.length,
+				bullmqSchedulers: getBullmqSchedulerStatus(),
 				cycleCounters: getRunnerCycleCounters(),
 				runners: runners.map((r) => ({
 					worker: r.worker,
@@ -96,12 +137,22 @@ async function main() {
 					lastRunAt: iso(r.lastRunAt),
 					lastSuccessAt: iso(r.lastSuccessAt),
 					lastDurationMs: r.lastDurationMs,
+					avgDurationMs: r.avgDurationMs,
+					cycleCount: r.cycleCount,
 					nextRunAt: iso(r.nextRunAt),
 				})),
 			};
 		},
 	});
 	logger.info(`Healthcheck server listening on port ${healthPort}`);
+
+	// External dead-man heartbeat: success pings to Healthchecks only
+	// while healthy (see isDegraded above). Inert unless
+	// HEALTHCHECKS_PING_URL is set in the scheduler's environment.
+	const healthchecksHeartbeat = startHealthchecksHeartbeat({
+		pingUrl: process.env.HEALTHCHECKS_PING_URL,
+		isDegraded,
+	});
 
 	// Graceful shutdown handling
 	let shuttingDown = false;
@@ -115,6 +166,7 @@ async function main() {
 		}
 		shuttingDown = true;
 		logger.warn(`Received ${signal}. Shutting down Scheduler...`);
+		healthchecksHeartbeat?.stop();
 		healthServer.stop();
 
 		// Cap each shutdown step so a Redis outage (or a runner whose

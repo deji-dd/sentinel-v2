@@ -61,6 +61,20 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 		expect(inserted).toEqual([{ id: "stocks:engine", forceRun: true }]);
 	});
 
+	test("force_run_worker for a BullMQ-scheduled worker is rejected without arming the DB flag", async () => {
+		const inserted = mockForceRun(true);
+
+		const result = await processSchedulerEvent({
+			name: "force_run_worker",
+			data: { payload: { workerName: "stocks:ml_health" } },
+		});
+
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain("BullMQ");
+		expect(inserted).toEqual([]);
+		expect(schedulerModule.triggerWorkerByName).not.toHaveBeenCalled();
+	});
+
 	test("force_run_worker without a workerName is rejected without touching the DB", async () => {
 		const inserted = mockForceRun(true);
 

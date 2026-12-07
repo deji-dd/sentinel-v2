@@ -7,6 +7,7 @@ import {
 import { isNonEmptyString, isRecord } from "@sentinel/schemas";
 import { Logger, runWithLogContext } from "@sentinel/utils";
 
+import { isBullmqScheduledWorker } from "../workers/registry";
 import { triggerWorkerByName } from "./scheduler";
 
 const logger = new Logger("Scheduler", "SchedulerEvents");
@@ -33,6 +34,16 @@ export async function processSchedulerEvent(job: {
 					: null;
 			if (!workerName) {
 				return { ok: false, error: "force_run_worker requires a workerName" };
+			}
+			// BullMQ-scheduled workers have no in-memory runner to trigger
+			// (WP3 §8.1): say so explicitly instead of arming the DB
+			// `forceRun` flag for a runner that does not exist. The
+			// BullMQ force-run path itself is WP4 (gate G5).
+			if (isBullmqScheduledWorker(workerName)) {
+				return {
+					ok: false,
+					error: `Worker '${workerName}' is scheduled by BullMQ; force-run is not supported until WP4.`,
+				};
 			}
 			try {
 				await db

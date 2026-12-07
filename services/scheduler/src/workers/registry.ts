@@ -31,6 +31,15 @@ export type WorkerDefinition = {
 	 * worker's cycles run in the worker service via a lane queued executor.
 	 */
 	lane?: JobLane;
+	/**
+	 * How ticks for this worker are produced. `"runner"` (default) is
+	 * the in-process `ScheduledRunner` timer chain. `"bullmq"` means
+	 * the cadence lives in Redis as a BullMQ job scheduler, reconciled
+	 * at scheduler boot by `lib/bullmq-schedulers.ts` (WP3); no runner
+	 * is started for such workers. Flipping back to `"runner"` is the
+	 * rollback path — boot reconcile removes the Redis definition.
+	 */
+	scheduleSource?: "runner" | "bullmq";
 	schedule: RunnerSchedule;
 	/** Cron workers only: cadence recorded for the persisted schedule (bounty finder). */
 	defaultCadenceSeconds?: number;
@@ -219,6 +228,10 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:ml",
 		lane: "standard",
+		// WP3 wave 1: plain hourly cron on a BullMQ job scheduler
+		// (docs/scheduler-bullmq-job-schedulers.md §8). Rollback =
+		// remove this flag; boot reconcile deletes the Redis definition.
+		scheduleSource: "bullmq",
 		description:
 			"Hourly outcome scoring for shadow ML predictions (fills realized return and barrier outcome; never trades)",
 		schedule: { type: "cron", pattern: "23 * * * *", timezone: "Etc/UTC" },
@@ -236,6 +249,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:ml_health",
 		lane: "standard",
+		// WP3 canary (docs/scheduler-bullmq-job-schedulers.md §8):
+		// hourly plain cron, idempotent scoring, no boot flags.
+		scheduleSource: "bullmq",
 		description:
 			"Hourly health check on scored ML predictions that auto-disables the overlay only on corroborated breaches (two metrics at once, or the same metric in two consecutive cycles)",
 		schedule: { type: "cron", pattern: "37 * * * *", timezone: "Etc/UTC" },
@@ -381,12 +397,47 @@ export function filterWorkersForBoot(
 }
 
 /**
- * Starts all registered background workers with a staggered boot delay
- * to prevent initial CPU and memory spikes.
+ * Workers whose ticks are produced by BullMQ job schedulers (WP3)
+ * rather than in-process runners: enabled, not in `DISABLED_WORKERS`,
+ * and flagged `scheduleSource: "bullmq"`. Pure (no boot logging) so
+ * hot paths like the scheduler-event worker can consult it per event.
+ */
+export function getBullmqScheduledWorkers(
+	workers: readonly WorkerDefinition[] = REGISTERED_WORKERS,
+): WorkerDefinition[] {
+	const disabledIds = getDisabledWorkerIds();
+	return workers.filter(
+		(w) =>
+			w.scheduleSource === "bullmq" &&
+			w.enabled !== false &&
+			!disabledIds.has(w.id),
+	);
+}
+
+/** Whether `workerId` currently ticks from Redis (BullMQ) not a runner. */
+export function isBullmqScheduledWorker(
+	workerId: string,
+	workers: readonly WorkerDefinition[] = REGISTERED_WORKERS,
+): boolean {
+	return getBullmqScheduledWorkers(workers).some((w) => w.id === workerId);
+}
+
+export type StartRegisteredWorkersResult = {
+	/** In-process runners actually started. */
+	startedRunners: number;
+	/** Enabled workers flagged for BullMQ job schedulers (no runner started). */
+	bullmqWorkers: WorkerDefinition[];
+};
+
+/**
+ * Starts all runner-scheduled registered workers with a staggered boot
+ * delay to prevent initial CPU and memory spikes. BullMQ-flagged
+ * workers are returned for the boot reconcile in
+ * `lib/bullmq-schedulers.ts` instead of getting a runner.
  */
 export async function startRegisteredWorkers(options?: {
 	staggerMs?: number;
-}): Promise<number> {
+}): Promise<StartRegisteredWorkersResult> {
 	const staggerMs = options?.staggerMs ?? DEFAULT_STAGGER_MS;
 	const disabledIds = getDisabledWorkerIds();
 
@@ -399,17 +450,31 @@ export async function startRegisteredWorkers(options?: {
 		logger.info(`Skipped ${skippedDisabled} disabled workers.`);
 	}
 
+	const bullmqWorkers = activeWorkers.filter(
+		(w) => w.scheduleSource === "bullmq",
+	);
+	const runnerWorkers = activeWorkers.filter(
+		(w) => w.scheduleSource !== "bullmq",
+	);
+	if (bullmqWorkers.length > 0) {
+		logger.info(
+			`${bullmqWorkers.length} worker(s) tick from BullMQ job schedulers: ${bullmqWorkers
+				.map((w) => w.id)
+				.join(", ")}`,
+		);
+	}
+
 	if (activeWorkers.length === 0) {
 		logger.info("No background workers currently active in worker registry.");
-		return 0;
+		return { startedRunners: 0, bullmqWorkers };
 	}
 
 	logger.info(
-		`Starting ${activeWorkers.length} workers with ${staggerMs}ms stagger delay...`,
+		`Starting ${runnerWorkers.length} runner workers with ${staggerMs}ms stagger delay...`,
 	);
 
 	let started = 0;
-	for (const worker of activeWorkers) {
+	for (const worker of runnerWorkers) {
 		const staggerInitialDelayMs = started * staggerMs;
 		const initialDelayMs =
 			worker.minInitialDelayMs !== undefined
@@ -429,5 +494,5 @@ export async function startRegisteredWorkers(options?: {
 		started++;
 	}
 
-	return started;
+	return { startedRunners: started, bullmqWorkers };
 }

@@ -120,10 +120,20 @@ type ApiTerritoryWarV1 = {
 };
 
 /**
+ * Floor for the dynamic territory cadence, in seconds. Even with a large
+ * donated key pool the loop never polls faster than this: at the prod pool
+ * size the raw 30 req/min/key formula produced a ~3.2s loop (11 requests
+ * every ~3s ≈ the full per-key budget with zero headroom for retries or
+ * other alliance-pool consumers), and territory changes do not need
+ * sub-5s detection.
+ */
+export const MIN_TERRITORY_CADENCE_SECONDS = 5;
+
+/**
  * Calculates safe polling cadence in seconds based on available Alliance key
- * pool size. Never faster than once per second — with a large donated pool the
- * raw 30 req/min/key formula can otherwise produce sub-second loops that waste
- * the key budget on overlapping cycles.
+ * pool size. Never faster than {@link MIN_TERRITORY_CADENCE_SECONDS} — with a
+ * large donated pool the raw 30 req/min/key formula can otherwise produce
+ * sub-second loops that waste the key budget on overlapping cycles.
  */
 export function calculateOptimalCadence(
 	keyCount: number,
@@ -132,7 +142,7 @@ export function calculateOptimalCadence(
 	const maxRequestsPerMinute = Math.max(1, keyCount) * 30;
 	const maxLoopsPerMinute = Math.floor(maxRequestsPerMinute / requestsPerLoop);
 	const cadence = 60 / Math.max(1, maxLoopsPerMinute);
-	return Math.max(1, Number(cadence.toFixed(2)));
+	return Math.max(MIN_TERRITORY_CADENCE_SECONDS, Number(cadence.toFixed(2)));
 }
 
 /**

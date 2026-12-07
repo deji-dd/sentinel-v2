@@ -472,11 +472,15 @@ export class ScheduledRunner {
 				if (customNextRunMs !== undefined) {
 					nextRunTimeMs = customNextRunMs;
 				} else if (executionFailed) {
-					// Exponential backoff calculation
-					const attempt = Math.min(
-						this.consecutiveFailures,
-						this.retryPolicy.maxRetries,
-					);
+					// Exponential backoff calculation. The attempt count is
+					// deliberately NOT capped at maxRetries: previously
+					// `attempt = min(failures, maxRetries)` froze the
+					// post-exhaustion delay at the attempt-3 level forever
+					// (and, combined with the interval branch's cadence cap
+					// below, meant sub-10s-cadence workers retried at their
+					// own cadence with no backoff at all). Growth is bounded
+					// only by maxBackoffMs.
+					const attempt = this.consecutiveFailures;
 					const backoffMs = Math.min(
 						this.retryPolicy.initialBackoffMs * 2 ** (attempt - 1),
 						this.retryPolicy.maxBackoffMs,
@@ -490,27 +494,26 @@ export class ScheduledRunner {
 							`Scheduling retry #${this.consecutiveFailures} in ${Math.round(backoffMs / 1000)}s (target: ${new Date(nextRunTimeMs).toISOString()})`,
 						);
 					} else {
-						const standardCadenceMs = this.schedule.seconds * 1000;
+						// True exponential backoff, not capped by the cadence:
+						// the previous `min(standardCadenceMs, backoffMs)` retry
+						// delay meant 1s/5s-cadence workers (contract, retal,
+						// hit-counter's 60s retry window aside) retried at full
+						// cadence rate during the retry window — no dynamic
+						// backoff where it matters most. A timed-out cycle is
+						// the one case where the handler may still be running
+						// (it did not observe the abort signal), so the retry is
+						// additionally held for at least the execution budget
+						// to avoid piling up overlapping cycles.
+						const minRetryDelayMs = timedOut && timeoutMs > 0 ? timeoutMs : 0;
+						const retryDelayMs = Math.max(backoffMs, minRetryDelayMs);
+						nextRunTimeMs = Date.now() + retryDelayMs;
 						if (this.consecutiveFailures <= this.retryPolicy.maxRetries) {
-							// Active retry attempt: retry after backoffMs (or standard interval if shorter).
-							// A timed-out cycle is the one case where the handler may still be running
-							// (it did not observe the abort signal), so hold the retry for at least the
-							// execution budget to avoid piling up overlapping cycles.
-							const minRetryDelayMs = timedOut && timeoutMs > 0 ? timeoutMs : 0;
-							const retryDelayMs = Math.max(
-								Math.min(standardCadenceMs, backoffMs),
-								minRetryDelayMs,
-							);
-							nextRunTimeMs = Date.now() + retryDelayMs;
 							this.logger.warn(
 								`Scheduling retry #${this.consecutiveFailures} in ${Math.round(retryDelayMs / 1000)}s (target: ${new Date(nextRunTimeMs).toISOString()})`,
 							);
 						} else {
-							// Retries exhausted: back off worker beyond standard cadence
-							const effectiveBackoff = Math.max(standardCadenceMs, backoffMs);
-							nextRunTimeMs = Date.now() + effectiveBackoff;
 							this.logger.warn(
-								`Backing off interval worker (failure #${this.consecutiveFailures}): next run in ${Math.round(effectiveBackoff / 1000)}s`,
+								`Backing off interval worker (failure #${this.consecutiveFailures}): next run in ${Math.round(retryDelayMs / 1000)}s`,
 							);
 						}
 					}

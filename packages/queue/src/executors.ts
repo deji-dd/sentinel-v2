@@ -170,15 +170,44 @@ export class QueuedExecutor implements JobExecutor {
 		// would then be misattributed by the message/state fallback.
 		const queueEvents = this.getQueueEvents();
 		const events = queueEvents as unknown as {
-			on?: (event: string, listener: () => void) => void;
-			removeListener?: (event: string, listener: () => void) => void;
+			on?: (event: string, listener: (...args: unknown[]) => void) => void;
+			removeListener?: (
+				event: string,
+				listener: (...args: unknown[]) => void,
+			) => void;
 		};
 		const failedEventName = `failed:${scheduledJobId(request.worker)}`;
+		const completedEventName = `completed:${scheduledJobId(request.worker)}`;
 		let sawFailedEvent = false;
-		const onFailedEvent = (): void => {
+		let failedReasonFromEvent: string | undefined;
+		const onFailedEvent = (args?: unknown): void => {
 			sawFailedEvent = true;
+			if (typeof args === "string") {
+				failedReasonFromEvent = args;
+			} else if (args !== null && typeof args === "object") {
+				const reason = (args as { failedReason?: unknown }).failedReason;
+				if (typeof reason === "string") failedReasonFromEvent = reason;
+			}
+		};
+		// Completed listener, also registered BEFORE `queue.add`: BullMQ's
+		// `waitUntilFinished` registers its own listeners only after
+		// `queue.waitUntilReady()`, then polls `isFinished` — a job that
+		// finished (and was removed by `removeOnComplete`/`removeOnFail`)
+		// before that poll throws "Missing key for job … isFinished"
+		// instead of settling with the real outcome. Capturing the
+		// outcome here, ahead of the add, lets the catch below recover
+		// the true result/reason for such fast jobs (observed in prod at
+		// boot on sub-millisecond handlers: retal_tracker, hit_counter,
+		// attack_validator — spurious runner failures + retries).
+		let sawCompletedEvent = false;
+		let completedReturnValue: unknown;
+		const onCompletedEvent = (args?: unknown): void => {
+			sawCompletedEvent = true;
+			completedReturnValue = (args as { returnvalue?: unknown } | undefined)
+				?.returnvalue;
 		};
 		events.on?.(failedEventName, onFailedEvent);
+		events.on?.(completedEventName, onCompletedEvent);
 
 		let job: Awaited<ReturnType<SentinelQueue["add"]>>;
 		try {
@@ -214,9 +243,10 @@ export class QueuedExecutor implements JobExecutor {
 			});
 		} catch (err) {
 			// Enqueue itself failed: nothing was published, so there is no
-			// outcome to attribute — drop the listener and surface the
+			// outcome to attribute — drop the listeners and surface the
 			// enqueue error as-is.
 			events.removeListener?.(failedEventName, onFailedEvent);
+			events.removeListener?.(completedEventName, onCompletedEvent);
 			throw err;
 		}
 
@@ -260,10 +290,35 @@ export class QueuedExecutor implements JobExecutor {
 			// message check; there, and only there, the message check
 			// uses the wider Redis regex above.)
 			const message = err instanceof Error ? err.message : String(err);
-			if (/Job wait .*timed out before finishing/.test(message)) {
-				throw err;
+			// Fast-job race (see the pre-add listeners above): the job
+			// finished and was removed before BullMQ's initial
+			// `isFinished` poll, so the wait rejects with "Missing key
+			// for job … isFinished" instead of the real outcome.
+			// Recover that outcome from the events captured BEFORE the
+			// add: a seen failure keeps the worker-reported mapping
+			// (with the real failedReason), a seen completion returns
+			// its return value through the normal result handling
+			// below. With neither event seen the removal is
+			// unexplained — fall through to the attribution below.
+			let recoveredCompletedResult = false;
+			if (/Missing key for job .*\. isFinished/.test(message)) {
+				if (sawFailedEvent) {
+					throw new JobResultError(
+						failedReasonFromEvent ?? message,
+						request.worker,
+					);
+				}
+				if (sawCompletedEvent) {
+					rawResult = completedReturnValue;
+					recoveredCompletedResult = true;
+				}
 			}
-			if (!sawFailedEvent) {
+			if (recoveredCompletedResult) {
+				// Recovered above; the normal result handling below
+				// (ok/error/data extraction) applies to rawResult.
+			} else if (/Job wait .*timed out before finishing/.test(message)) {
+				throw err;
+			} else if (!sawFailedEvent) {
 				if (QUEUE_INFRA_ERROR_RE.test(message)) {
 					throw err;
 				}
@@ -293,9 +348,12 @@ export class QueuedExecutor implements JobExecutor {
 					throw err;
 				}
 			}
-			throw new JobResultError(message, request.worker);
+			if (!recoveredCompletedResult) {
+				throw new JobResultError(message, request.worker);
+			}
 		} finally {
 			events.removeListener?.(failedEventName, onFailedEvent);
+			events.removeListener?.(completedEventName, onCompletedEvent);
 		}
 		const result = rawResult as JobResult | undefined;
 		if (!result?.ok) {

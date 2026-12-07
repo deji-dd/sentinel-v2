@@ -218,7 +218,10 @@ export function createWorker(
 		runWithLogContext(
 			{
 				job: job.name,
-				correlationId: job.data?.correlationId ?? String(job.id),
+				// `||` not `??`: BullMQ job-scheduler templates carry an
+				// empty correlationId (frozen at upsert time), and each tick
+				// must log under its own repeat job id instead.
+				correlationId: job.data?.correlationId || String(job.id),
 			},
 			() => processor(job, token),
 		);

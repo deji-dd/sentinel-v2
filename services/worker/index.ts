@@ -91,7 +91,9 @@ const processScheduledJob: Parameters<typeof createLaneWorker>[0] = async (
 		name: job.name,
 		deadlineAt: job.data.deadlineAt,
 		processedOn: job.processedOn,
-		correlationId: job.data.correlationId,
+		// Empty on BullMQ job-scheduler templates (frozen data); fall
+		// back to the per-tick job id so logs/Sentry stay per-iteration.
+		correlationId: job.data.correlationId || String(job.id),
 		schedulerOrigin: isSchedulerOriginJob(job),
 		payload: job.data.payload,
 		handler,

@@ -28,6 +28,14 @@ const hitStateByFaction = new Map<number, FactionHitState>();
 const lastBroadcastAtMs = new Map<number, number>();
 const lastBroadcastSignature = new Map<number, string>();
 /**
+ * Factions already warned about having no engaged war. `broadcastHitCounts`
+ * runs on every ingested attack batch (attack-feed cadence), so warning per
+ * call spams the worker log several times a minute whenever no war is
+ * engaged (117 lines in ~4 minutes observed in prod). Warn once per
+ * faction per no-war stretch, then stay quiet until a war resolves.
+ */
+const warnedNoWarFactions = new Set<number>();
+/**
  * The attack feed's `to` cursor is inclusive, so attacks on the watermark
  * second are re-read on the next cycle. Keep live increments idempotent by
  * attack id rather than trusting the feed to hand us each attack exactly once.
@@ -215,11 +223,21 @@ export function broadcastHitCounts(): void {
 		if (state.warId === null) {
 			// Diagnostics: a null warId here means the war worker has not learned
 			// about the engagement, so nothing can ever be counted or published.
-			logger.warn(
-				`Hit count broadcast skipped for faction ${factionId}: no engaged war id resolved.`,
-			);
+			// Warned once per no-war stretch (see warnedNoWarFactions) — this
+			// path runs on every attack-feed batch, not once per cycle.
+			if (!warnedNoWarFactions.has(factionId)) {
+				warnedNoWarFactions.add(factionId);
+				logger.warn(
+					`Hit count broadcast skipped for faction ${factionId}: no engaged war id resolved.`,
+				);
+			} else {
+				logger.debug(
+					`Hit count broadcast skipped for faction ${factionId}: no engaged war id resolved.`,
+				);
+			}
 			continue;
 		}
+		warnedNoWarFactions.delete(factionId);
 
 		const counts: Record<string, number> = {};
 		for (const [playerId, count] of state.counts) {
@@ -252,6 +270,7 @@ export function resetHitCounter(): void {
 	lastBroadcastAtMs.clear();
 	lastBroadcastSignature.clear();
 	countedAttackIdsByFaction.clear();
+	warnedNoWarFactions.clear();
 }
 
 /** Test seam: stops the broadcast timer. */
