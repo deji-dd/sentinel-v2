@@ -367,6 +367,10 @@ async function loadPublicInvestors(
 	book: CapitalBook,
 	navPerUnit: bigint,
 ): Promise<CapitalPublicInvestor[]> {
+	// Public rows carry metrics only (no name), so they are anonymous by
+	// construction. Paper lists its seeded test investors; live lists only
+	// the operator — external live investors stay private.
+	const publicKinds = book === "paper" ? ["test"] : ["operator"];
 	const [investors, lots] = await Promise.all([
 		db
 			.select()
@@ -374,7 +378,7 @@ async function loadPublicInvestors(
 			.where(
 				and(
 					eq(capitalInvestors.book, book),
-					eq(capitalInvestors.kind, "test"),
+					inArray(capitalInvestors.kind, publicKinds),
 					eq(capitalInvestors.status, "active"),
 				),
 			),
@@ -660,9 +664,7 @@ export async function getCapitalPublicOverview(
 				: Promise.resolve([] as CapitalPublicTrade[]),
 			config.publicShowTrades ? countCapitalFills(book) : Promise.resolve(0),
 			loadPositions(book, stockMap, nav.totalValue),
-			book === "paper"
-				? loadPublicInvestors(book, nav.navPerUnit)
-				: Promise.resolve([] as CapitalPublicInvestor[]),
+			loadPublicInvestors(book, nav.navPerUnit),
 		]);
 
 	return {

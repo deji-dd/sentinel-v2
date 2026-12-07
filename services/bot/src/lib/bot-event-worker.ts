@@ -21,6 +21,7 @@ import type {
 import {
 	isBulkVerificationProgressEvent,
 	isCapitalAlertPayload,
+	isCapitalAlertReplacePayload,
 	isCapitalPaperAlertPayload,
 	isCapitalPersonalAlertPayload,
 	isDibsRecord,
@@ -49,6 +50,7 @@ import { deployGuildCommands } from "../scripts/deploy-commands";
 import { updateAllianceKeyDonationChannel } from "./alliance-key-donation";
 import {
 	handleCapitalAlert,
+	handleCapitalAlertReplace,
 	handleCapitalPaperAlert,
 } from "./capital-alert-distributor";
 import { handleCapitalPersonalAlert } from "./capital-personal-alert-distributor";
@@ -269,6 +271,17 @@ export async function handleBotEventJob(
 					job.data.payload,
 					isCapitalAlertPayload,
 					"capital_alert",
+				),
+			);
+			return { ok: true };
+		}
+		case "capital_alert_replace": {
+			await handleCapitalAlertReplace(
+				client,
+				payloadOrThrow(
+					job.data.payload,
+					isCapitalAlertReplacePayload,
+					"capital_alert_replace",
 				),
 			);
 			return { ok: true };

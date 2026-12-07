@@ -212,14 +212,14 @@ describe("Personal State Sync Worker", () => {
 			}) as unknown as typeof tornApi.getPersonal,
 		);
 
-		// The cycle must reject so `ScheduledRunner` records the failure, applies
-		// its backoff and reports `degraded` on /health. Previously the error was
-		// swallowed inside the handler, so this worker reported success on every
-		// cycle while never actually syncing.
+		// The cycle must reject so BullMQ attempts/backoff record the failure
+		// (and lane failed counts report `degraded` on /health). Previously
+		// the error was swallowed inside the handler, so this worker reported
+		// success on every cycle while never actually syncing.
 		//
-		// "Graceful" is now the runner's job: it catches this rejection, so the
-		// process still does not crash — that containment is covered by the
-		// scheduler runner's own tests.
+		// "Graceful" is now the processor's job: it catches this rejection, so
+		// the process still does not crash — that containment is covered by
+		// the job-processor tests.
 		await expect(runPersonalStateCycle()).rejects.toThrow(
 			"Network timeout or connection reset",
 		);

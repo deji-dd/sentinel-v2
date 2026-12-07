@@ -113,6 +113,148 @@ describe("capital API", () => {
 		}
 	});
 
+	test("live public overview includes the funded operator anonymously", async () => {
+		let operatorId: string | null = null;
+		let createdOperator = false;
+		let lotId: string | null = null;
+		try {
+			const [existing] = await db
+				.select()
+				.from(capitalInvestors)
+				.where(
+					and(
+						eq(capitalInvestors.book, "live"),
+						eq(capitalInvestors.kind, "operator"),
+					),
+				)
+				.limit(1);
+			if (existing) {
+				operatorId = existing.id;
+			} else {
+				const [op] = await db
+					.insert(capitalInvestors)
+					.values({
+						book: "live",
+						kind: "operator",
+						displayName: "Operator",
+					})
+					.returning();
+				if (!op) throw new Error("operator fixture failed");
+				operatorId = op.id;
+				createdOperator = true;
+			}
+			const [lot] = await db
+				.insert(capitalInvestments)
+				.values({
+					book: "live",
+					investorId: operatorId,
+					frequency: "weekly",
+					payoutMode: "cash",
+					principal: "2000000",
+					units: "2000000",
+					navAtDeposit: "1",
+					highWaterNav: "1",
+				})
+				.returning();
+			lotId = lot?.id ?? null;
+
+			const response = await app.handle(
+				new Request("http://localhost/v2/capital/public?book=live"),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				investors: Array<Record<string, unknown>>;
+			};
+			const row = body.investors.find((i) => Number(i.principal) === 2_000_000);
+			expect(row).toBeDefined();
+			expect(row?.displayName).toBeUndefined();
+		} finally {
+			if (lotId) {
+				await db
+					.delete(capitalInvestments)
+					.where(eq(capitalInvestments.id, lotId));
+			}
+			if (createdOperator && operatorId) {
+				await db
+					.delete(capitalInvestors)
+					.where(eq(capitalInvestors.id, operatorId));
+			}
+		}
+	});
+
+	test("owner with a Torn-linked investor resolves it on /me and /me/alerts", async () => {
+		if (!sessionId || userId === null) throw new Error("No session fixture.");
+		const tornId = 1_900_000_000 + Math.floor(Math.random() * 90_000_000);
+		let investorId: string | null = null;
+		let lotId: string | null = null;
+		try {
+			const [inv] = await db
+				.insert(capitalInvestors)
+				.values({
+					book: "live",
+					kind: "user",
+					displayName: "Link Test",
+					tornId,
+				})
+				.returning();
+			if (!inv) throw new Error("investor fixture failed");
+			investorId = inv.id;
+			const [lot] = await db
+				.insert(capitalInvestments)
+				.values({
+					book: "live",
+					investorId,
+					frequency: "weekly",
+					payoutMode: "cash",
+					principal: "3000000",
+					units: "3000000",
+					navAtDeposit: "1",
+					highWaterNav: "1",
+				})
+				.returning();
+			lotId = lot?.id ?? null;
+			await db.update(users).set({ tornId }).where(eq(users.id, userId));
+
+			const meResponse = await app.handle(
+				new Request("http://localhost/v2/capital/me", {
+					headers: cookieFor(sessionId),
+				}),
+			);
+			expect(meResponse.status).toBe(200);
+			const meBody = (await meResponse.json()) as {
+				investor: { id: string } | null;
+			};
+			expect(meBody.investor?.id).toBe(investorId);
+
+			const alertsResponse = await app.handle(
+				new Request("http://localhost/v2/capital/me/alerts", {
+					headers: cookieFor(sessionId),
+				}),
+			);
+			expect(alertsResponse.status).toBe(200);
+			const alertsBody = (await alertsResponse.json()) as {
+				preferences: { payoutsEnabled: boolean } | null;
+			};
+			expect(alertsBody.preferences).not.toBeNull();
+			expect(alertsBody.preferences?.payoutsEnabled).toBe(true);
+		} finally {
+			await db.update(users).set({ tornId: null }).where(eq(users.id, userId));
+			if (lotId) {
+				await db
+					.delete(capitalInvestments)
+					.where(eq(capitalInvestments.id, lotId));
+			}
+			if (investorId) {
+				await db
+					.delete(capitalAlertPreferences)
+					.where(eq(capitalAlertPreferences.investorId, investorId));
+				await db
+					.delete(capitalInvestors)
+					.where(eq(capitalInvestors.id, investorId));
+			}
+		}
+	});
+
 	test("capital rejects another dashboard origin", async () => {
 		const blocked = await app.handle(
 			new Request("http://localhost/v2/capital/public", {

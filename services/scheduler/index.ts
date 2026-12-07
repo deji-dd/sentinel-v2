@@ -25,11 +25,6 @@ import {
 	synthesizeBullmqWorkerStatuses,
 } from "./src/lib/bullmq-schedulers";
 import { startHealthchecksHeartbeat } from "./src/lib/healthchecks-heartbeat";
-import {
-	getAllRunnerStatuses,
-	getRunnerCycleCounters,
-	stopAllRunners,
-} from "./src/lib/scheduler";
 import { startSchedulerEventWorker } from "./src/lib/scheduler-event-worker";
 import {
 	getBullmqScheduledWorkers,
@@ -60,55 +55,65 @@ async function main() {
 	// 3. Record boot alert in database
 	await recordBootAlert("scheduler");
 
-	// 5. Start registered background workers with staggered boot
-	const { startedRunners, bullmqWorkers } = await startRegisteredWorkers();
-	const workerCount = startedRunners + bullmqWorkers.length;
+	// 5. Partition registered workers (all tick from BullMQ; the
+	// in-process runner loop was deleted with the adaptive wave).
+	const { bullmqWorkers } = await startRegisteredWorkers();
+	const workerCount = bullmqWorkers.length;
 	logger.info(
-		`${workerCount} registered workers (${startedRunners} runners, ${bullmqWorkers.length} BullMQ-scheduled).`,
+		`${workerCount} registered workers, all ticking from BullMQ job schedulers.`,
 	);
 
-	// 6. Reconcile BullMQ job schedulers (WP3). Always run, even with
-	// zero BullMQ-flagged workers: the removal pass is what makes
-	// flipping a worker back to a runner (rollback) or disabling it
-	// actually stop its Redis definition ticking. Bounded so a Redis
-	// outage degrades health (below) instead of hanging boot.
-	try {
-		const summary = await raceWithTimeout(
-			reconcileBullmqSchedulers(bullmqWorkers, {
-				registeredWorkerIds: REGISTERED_WORKERS.map((w) => w.id),
-			}),
-			10_000,
-		);
-		if (summary && summary.missing.length > 0) {
-			logger.error(
-				`BullMQ scheduler reconcile incomplete; missing: ${summary.missing.join(", ")}`,
-			);
-		}
-	} catch (err) {
-		logger.error("BullMQ scheduler reconcile failed:", err);
-		captureException(err, { service: "scheduler" });
-	}
+	// 6. Reconcile BullMQ job schedulers (WP3 + periodic housekeeping).
+	// Always run, even with zero BullMQ-flagged workers: the removal
+	// pass is what makes disabling a worker actually stop its Redis
+	// definition ticking. Bounded so a Redis outage degrades health
+	// (below) instead of hanging boot. The periodic re-run recreates
+	// definitions lost to a Redis flush and cleans duplicate tiers
+	// from crashed switches without needing a scheduler restart;
+	// overlapping runs are coalesced.
+	let reconcileInFlight: Promise<void> | null = null;
+	const runReconcile = (reason: string): Promise<void> => {
+		if (reconcileInFlight) return reconcileInFlight;
+		reconcileInFlight = (async () => {
+			try {
+				const summary = await raceWithTimeout(
+					reconcileBullmqSchedulers(bullmqWorkers, {
+						registeredWorkerIds: REGISTERED_WORKERS.map((w) => w.id),
+					}),
+					10_000,
+				);
+				if (summary && summary.missing.length > 0) {
+					logger.error(
+						`BullMQ scheduler reconcile (${reason}) incomplete; missing: ${summary.missing.join(", ")}`,
+					);
+				}
+			} catch (err) {
+				logger.error(`BullMQ scheduler reconcile (${reason}) failed:`, err);
+				captureException(err, { service: "scheduler" });
+			} finally {
+				reconcileInFlight = null;
+			}
+		})();
+		return reconcileInFlight;
+	};
+	await runReconcile("boot");
+	const reconcileTimer = setInterval(() => {
+		void runReconcile("periodic");
+	}, 15 * 60_000);
+	reconcileTimer.unref?.();
 
-	// Degraded when any runner is failing, or when a producer is
-	// missing: for runner workers this process is the sole producer of
-	// ticks, so a silently absent runner means a worker that will
-	// never fire again; BullMQ-scheduled workers count via the last
-	// reconcile's present/missing (WP4 replaces this with live Redis
-	// synthesis). The same predicate gates the Healthchecks dead-man
+	// Degraded when the last reconcile found BullMQ definitions
+	// missing (e.g. Redis flushed and not yet healed by a periodic
+	// reconcile). The same predicate gates the Healthchecks dead-man
 	// success pings below (SPOF §7.2 step 1): while degraded, no ping
 	// is sent and the external check goes down once its grace window
 	// passes.
 	const isDegraded = (): boolean => {
-		const runners = getAllRunnerStatuses();
 		const bullmq = getBullmqSchedulerStatus();
-		return (
-			runners.length + bullmq.present < workerCount ||
-			bullmq.missing.length > 0 ||
-			runners.some((r) => r.consecutiveFailures > 0)
-		);
+		return bullmq.present < workerCount || bullmq.missing.length > 0;
 	};
 
-	// 5. Start lightweight internal healthcheck server with telemetry.
+	// 7. Start lightweight internal healthcheck server with telemetry.
 	// Subscriber health is reported by the worker's /health, not here.
 	const healthPort = Number(process.env.SCHEDULER_HEALTH_PORT) || 3001;
 	const healthServer = createHealthServer({
@@ -122,32 +127,14 @@ async function main() {
 		},
 		degraded: isDegraded,
 		payload: async () => {
-			const runners = getAllRunnerStatuses();
-			const iso = (ts: number | null) =>
-				ts ? new Date(ts).toISOString() : null;
 			return {
 				workerCount,
-				activeRunnersCount: runners.length,
 				bullmqSchedulers: getBullmqSchedulerStatus(),
 				// Live Redis synthesis for migrated workers (WP4/G6):
 				// next tick + previous scheduled slot + retained failures.
 				bullmqWorkers: await synthesizeBullmqWorkerStatuses(
 					getBullmqScheduledWorkers(),
 				),
-				cycleCounters: getRunnerCycleCounters(),
-				runners: runners.map((r) => ({
-					worker: r.worker,
-					schedule: r.schedule,
-					isExecuting: r.isExecuting,
-					consecutiveFailures: r.consecutiveFailures,
-					lastError: r.lastError,
-					lastRunAt: iso(r.lastRunAt),
-					lastSuccessAt: iso(r.lastSuccessAt),
-					lastDurationMs: r.lastDurationMs,
-					avgDurationMs: r.avgDurationMs,
-					cycleCount: r.cycleCount,
-					nextRunAt: iso(r.nextRunAt),
-				})),
 			};
 		},
 	});
@@ -165,7 +152,7 @@ async function main() {
 	let shuttingDown = false;
 	const shutdown = async (signal: string) => {
 		// Re-entrancy guard (mirrors bot/worker/api): a second signal must
-		// not re-stop the health server or re-await the runners.
+		// not re-stop the health server or re-run the shutdown steps.
 		if (shuttingDown) {
 			// Second signal: exit now rather than ignoring it until SIGKILL.
 			logger.warn("Second shutdown signal received; exiting immediately.");
@@ -173,28 +160,21 @@ async function main() {
 		}
 		shuttingDown = true;
 		logger.warn(`Received ${signal}. Shutting down Scheduler...`);
+		clearInterval(reconcileTimer);
 		healthchecksHeartbeat?.stop();
 		healthServer.stop();
 
-		// Cap each shutdown step so a Redis outage (or a runner whose
-		// current cycle never finishes) cannot hang a redeploy's SIGTERM.
-		// The steps are sequenced, each with its own cap — a slow stop
-		// must not starve the queue closes of their budget, and
-		// `closeDatabase()` (sql.end()) must not start until the runners
-		// and consumers have settled, or it would cut their in-flight
-		// writes off mid-flight. (Array order inside
+		// Cap each shutdown step so a Redis outage cannot hang a
+		// redeploy's SIGTERM. The steps are sequenced, each with its
+		// own cap — a slow stop must not starve the queue closes of
+		// their budget, and `closeDatabase()` (sql.end()) must not
+		// start until the consumers have settled, or it would cut
+		// their in-flight writes off mid-flight. (Array order inside
 		// `Promise.allSettled` does not sequence anything: the closes in
 		// a batch still run concurrently, which is why the DB close is
 		// its own step, last — mirrors the worker's shutdown.)
 		//
-		// 1. Stop the runners: this persists runner/schedule state.
-		try {
-			await raceWithTimeout(stopAllRunners(), 5_000);
-		} catch (err) {
-			logger.warn("Failed to stop runners cleanly:", err);
-		}
-
-		// 2. Consumers and producer queues. closeAllQueues releases the
+		// 1. Consumers and producer queues. closeAllQueues releases the
 		//    per-lane queued executors' producer queues/event streams and
 		//    every other lazily opened queue — they were previously
 		//    abandoned to process exit.
@@ -207,7 +187,7 @@ async function main() {
 			logger.warn("Failed to close queue workers cleanly:", err);
 		}
 
-		// 3. Database, last.
+		// 2. Database, last.
 		try {
 			await raceWithTimeout(closeDatabase(), 5_000);
 		} catch (err) {

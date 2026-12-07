@@ -1,11 +1,7 @@
-import { getQueuedExecutor, type JobLane } from "@sentinel/queue";
+import type { JobLane } from "@sentinel/queue";
 import { Logger } from "@sentinel/utils";
 
-import {
-	type RetryPolicy,
-	type RunnerSchedule,
-	startEventDrivenRunner,
-} from "../lib/scheduler";
+import type { RetryPolicy, RunnerSchedule } from "../lib/scheduler";
 
 const logger = new Logger("Scheduler", "WorkerRegistry");
 
@@ -32,26 +28,23 @@ export type WorkerDefinition = {
 	 */
 	lane?: JobLane;
 	/**
-	 * How ticks for this worker are produced. `"runner"` (default) is
-	 * the in-process `ScheduledRunner` timer chain. `"bullmq"` means
-	 * the cadence lives in Redis as a BullMQ job scheduler, reconciled
-	 * at scheduler boot by `lib/bullmq-schedulers.ts` (WP3); no runner
-	 * is started for such workers. Flipping back to `"runner"` is the
-	 * rollback path — boot reconcile removes the Redis definition.
-	 * Tiered (adaptive) workers are also `"bullmq"`: their active
-	 * scheduler is one Redis tier at a time, resolved via
-	 * `WORKER_BULLMQ_TIERS` in `@sentinel/queue` (the `schedule` field
-	 * below is then only the legacy runner fallback shape).
+	 * How ticks for this worker are produced. Every registered worker
+	 * is `"bullmq"`: the cadence lives in Redis as a BullMQ job
+	 * scheduler, reconciled at scheduler boot (and periodically) by
+	 * `lib/bullmq-schedulers.ts`. The in-process runner was deleted
+	 * once the adaptive wave completed; a definition without this
+	 * flag no longer ticks at all (boot logs a warning). Tiered
+	 * (adaptive) workers' active scheduler is one Redis tier at a
+	 * time, resolved via `WORKER_BULLMQ_TIERS` in `@sentinel/queue`
+	 * (the `schedule` field below is then only the seed/fallback shape).
 	 */
 	scheduleSource?: "runner" | "bullmq";
 	schedule: RunnerSchedule;
-	/** Cron workers only: cadence recorded for the persisted schedule (bounty finder). */
-	defaultCadenceSeconds?: number;
 	timeoutMs?: number;
 	retryPolicy?: RetryPolicy;
+	/** bootRun workers get one delayed bootstrap run when their scheduler is first created (WP3.1). */
 	bootRun?: boolean;
-	skipBootRun?: boolean;
-	/** Floor applied to the staggered boot delay (FFScouter crawler). */
+	/** Bootstrap one-off delay for bootRun workers (WP3.1). */
 	minInitialDelayMs?: number;
 	enabled?: boolean;
 };
@@ -165,20 +158,11 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 		description: "Daily personal perks and gym unlock calculation",
 		schedule: { type: "cron", pattern: "40 0 * * *", timezone: "Etc/UTC" },
 	},
-	{
-		id: "elims:team_tracker",
-		lane: "fast",
-		description: "30-second live elimination team score and attack poller",
-		schedule: { type: "interval", seconds: 30 },
-		minInitialDelayMs: 1_000,
-	},
-	{
-		id: "elims:member_stats",
-		lane: "standard",
-		description: "15-minute elimination team member attack stat calculator",
-		schedule: { type: "interval", seconds: 900 },
-		minInitialDelayMs: 5_000,
-	},
+	// NOTE: elims:team_tracker / elims:member_stats definitions were
+	// removed with the runner deletion (2026-12). They were env-disabled
+	// (dormant until the Sept 2027 event); their worker handlers remain
+	// registered. Re-adding them = restore two bullmq definitions here
+	// (see git history) and drop them from DISABLED_WORKERS.
 	{
 		id: "subversive:recruitment",
 		lane: "standard",
@@ -201,7 +185,7 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 		description:
 			"5-minute Subversive Alliance bounty target finder with FF filtering and hospital monitor",
 		schedule: { type: "cron", pattern: "1 */5 * * * *", timezone: "Etc/UTC" },
-		defaultCadenceSeconds: 300,
+
 		timeoutMs: 25_000,
 		retryPolicy: {
 			maxRetries: 3,
@@ -346,7 +330,6 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 		description:
 			"Fixed 07:00 UTC book digest for both books (no boot run, deduped across restarts)",
 		schedule: { type: "cron", pattern: "0 7 * * *", timezone: "Etc/UTC" },
-		skipBootRun: true,
 	},
 	{
 		id: "stocks:reconcile",
@@ -444,8 +427,6 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	},
 ];
 
-const DEFAULT_STAGGER_MS = 500;
-
 function getDisabledWorkerIds(): Set<string> {
 	const raw = process.env.DISABLED_WORKERS?.trim();
 	if (!raw) return new Set();
@@ -521,22 +502,21 @@ export function getBullmqScheduledWorker(
 }
 
 export type StartRegisteredWorkersResult = {
-	/** In-process runners actually started. */
+	/** Always 0 since the runner deletion; kept for call-site shape. */
 	startedRunners: number;
-	/** Enabled workers flagged for BullMQ job schedulers (no runner started). */
+	/** Enabled workers flagged for BullMQ job schedulers. */
 	bullmqWorkers: WorkerDefinition[];
 };
 
 /**
- * Starts all runner-scheduled registered workers with a staggered boot
- * delay to prevent initial CPU and memory spikes. BullMQ-flagged
- * workers are returned for the boot reconcile in
- * `lib/bullmq-schedulers.ts` instead of getting a runner.
+ * Partitions active workers for boot. The in-process runner loop was
+ * deleted once every active worker migrated to BullMQ: this now only
+ * filters disabled workers, logs the partition, and returns the
+ * BullMQ-desired set for the reconcile in `lib/bullmq-schedulers.ts`.
+ * A definition without `scheduleSource: "bullmq"` no longer ticks at
+ * all — that is logged loudly rather than silently skipped.
  */
-export async function startRegisteredWorkers(options?: {
-	staggerMs?: number;
-}): Promise<StartRegisteredWorkersResult> {
-	const staggerMs = options?.staggerMs ?? DEFAULT_STAGGER_MS;
+export async function startRegisteredWorkers(): Promise<StartRegisteredWorkersResult> {
 	const disabledIds = getDisabledWorkerIds();
 
 	const { activeWorkers, skippedDisabled } = filterWorkersForBoot(
@@ -551,9 +531,16 @@ export async function startRegisteredWorkers(options?: {
 	const bullmqWorkers = activeWorkers.filter(
 		(w) => w.scheduleSource === "bullmq",
 	);
-	const runnerWorkers = activeWorkers.filter(
+	const unflaggedWorkers = activeWorkers.filter(
 		(w) => w.scheduleSource !== "bullmq",
 	);
+	if (unflaggedWorkers.length > 0) {
+		logger.error(
+			`Worker(s) without scheduleSource "bullmq" will NOT tick (runner deleted): ${unflaggedWorkers
+				.map((w) => w.id)
+				.join(", ")}`,
+		);
+	}
 	if (bullmqWorkers.length > 0) {
 		logger.info(
 			`${bullmqWorkers.length} worker(s) tick from BullMQ job schedulers: ${bullmqWorkers
@@ -564,33 +551,7 @@ export async function startRegisteredWorkers(options?: {
 
 	if (activeWorkers.length === 0) {
 		logger.info("No background workers currently active in worker registry.");
-		return { startedRunners: 0, bullmqWorkers };
 	}
 
-	logger.info(
-		`Starting ${runnerWorkers.length} runner workers with ${staggerMs}ms stagger delay...`,
-	);
-
-	let started = 0;
-	for (const worker of runnerWorkers) {
-		const staggerInitialDelayMs = started * staggerMs;
-		const initialDelayMs =
-			worker.minInitialDelayMs !== undefined
-				? Math.max(staggerInitialDelayMs, worker.minInitialDelayMs)
-				: staggerInitialDelayMs;
-		startEventDrivenRunner({
-			worker: worker.id,
-			schedule: worker.schedule,
-			defaultCadenceSeconds: worker.defaultCadenceSeconds,
-			bootRun: worker.bootRun,
-			skipBootRun: worker.skipBootRun,
-			timeoutMs: worker.timeoutMs,
-			retryPolicy: worker.retryPolicy,
-			initialDelayMs,
-			executor: getQueuedExecutor(worker.lane ?? "standard"),
-		});
-		started++;
-	}
-
-	return { startedRunners: started, bullmqWorkers };
+	return { startedRunners: 0, bullmqWorkers };
 }

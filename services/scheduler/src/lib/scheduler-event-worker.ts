@@ -12,7 +12,6 @@ import {
 	isBullmqScheduledWorker,
 } from "../workers/registry";
 import { forceRunBullmqScheduledWorker } from "./bullmq-schedulers";
-import { triggerWorkerByName } from "./scheduler";
 
 const logger = new Logger("Scheduler", "SchedulerEvents");
 
@@ -31,12 +30,11 @@ async function persistForceRunFlag(workerName: string): Promise<void> {
  * Applies one scheduler-event job. Exported for tests; the consumer below
  * is the production entry point.
  *
- * `force_run_worker` persists `forceRun` on the worker's schedule row (so
- * the request survives a scheduler restart and is honoured on boot) and
- * then triggers the live in-memory runner immediately. If the worker is
- * mid-cycle, `triggerWorkerByName` queues the re-run for when it finishes.
- * BullMQ-scheduled workers have no runner: their next scheduled tick is
- * promoted instead (see `forceRunBullmqScheduledWorker`).
+ * `force_run_worker` arms the `forceRun` DB flag, then promotes the
+ * worker's next BullMQ-scheduled tick so it runs immediately (waiting
+ * out any active cycle first — see `forceRunBullmqScheduledWorker`).
+ * Every registered worker is BullMQ-scheduled since the runner
+ * deletion; names that are not are rejected.
  */
 export async function processSchedulerEvent(job: {
 	name: string;
@@ -52,14 +50,10 @@ export async function processSchedulerEvent(job: {
 			if (!workerName) {
 				return { ok: false, error: "force_run_worker requires a workerName" };
 			}
-			// BullMQ-scheduled workers have no in-memory runner to trigger:
-			// promote their next scheduled tick instead (WP4, gate G5 —
-			// see forceRunBullmqScheduledWorker for the exact semantics).
-			// The DB `forceRun` flag is still armed first (as on the
-			// runner path below): handler-side gates (recruitment's
-			// paused-scan bypass) read it, and the recruitment handler
-			// now consumes-and-clears it itself since BullMQ cycles
-			// have no runner persist step to clear it.
+			// Every registered worker ticks from BullMQ: arm the DB
+			// `forceRun` flag first (handler-side gates such as
+			// recruitment's paused-scan bypass read it and the handler
+			// consumes-and-clears it), then promote the next tick.
 			if (isBullmqScheduledWorker(workerName)) {
 				const definition = getBullmqScheduledWorker(workerName);
 				if (!definition) {
@@ -86,25 +80,10 @@ export async function processSchedulerEvent(job: {
 					};
 				}
 			}
-			try {
-				await persistForceRunFlag(workerName);
-
-				logger.info(`Set forceRun = true for worker '${workerName}'.`);
-
-				const triggered = triggerWorkerByName(workerName);
-				if (triggered) {
-					logger.info(
-						`Triggered active in-memory runner for '${workerName}' immediately.`,
-					);
-				}
-				return { ok: true };
-			} catch (err) {
-				logger.error(`Failed to force trigger worker '${workerName}':`, err);
-				return {
-					ok: false,
-					error: err instanceof Error ? err.message : String(err),
-				};
-			}
+			return {
+				ok: false,
+				error: `Worker '${workerName}' is not BullMQ-scheduled (unknown or removed worker).`,
+			};
 		}
 		default:
 			logger.warn(`Unknown scheduler event action: ${job.name}`);

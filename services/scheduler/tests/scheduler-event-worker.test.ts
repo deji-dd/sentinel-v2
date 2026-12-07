@@ -3,7 +3,6 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as databaseModule from "@sentinel/database";
 
 import * as bullmqModule from "../src/lib/bullmq-schedulers";
-import * as schedulerModule from "../src/lib/scheduler";
 import { processSchedulerEvent } from "../src/lib/scheduler-event-worker";
 
 describe("processSchedulerEvent (scheduler-events queue)", () => {
@@ -14,7 +13,7 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 		spies = [];
 	});
 
-	function mockForceRun(triggered: boolean) {
+	function mockDbInsert() {
 		const inserted: Array<Record<string, unknown>> = [];
 		spies.push(
 			spyOn(databaseModule.db, "insert").mockImplementation(
@@ -28,42 +27,12 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 						},
 					}) as never,
 			),
-			spyOn(schedulerModule, "triggerWorkerByName").mockImplementation(
-				() => triggered,
-			),
 		);
 		return inserted;
 	}
 
-	test("force_run_worker persists forceRun and triggers the live runner", async () => {
-		const inserted = mockForceRun(true);
-
-		const result = await processSchedulerEvent({
-			name: "force_run_worker",
-			data: { payload: { workerName: "elims:team_tracker" } },
-		});
-
-		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "elims:team_tracker", forceRun: true }]);
-		expect(schedulerModule.triggerWorkerByName).toHaveBeenCalledWith(
-			"elims:team_tracker",
-		);
-	});
-
-	test("force_run_worker still succeeds when no live runner is registered", async () => {
-		const inserted = mockForceRun(false);
-
-		const result = await processSchedulerEvent({
-			name: "force_run_worker",
-			data: { payload: { workerName: "elims:team_tracker" } },
-		});
-
-		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "elims:team_tracker", forceRun: true }]);
-	});
-
 	test("force_run_worker for a BullMQ-scheduled worker arms the DB flag and promotes its next tick", async () => {
-		const inserted = mockForceRun(true);
+		const inserted = mockDbInsert();
 		spies.push(
 			spyOn(bullmqModule, "forceRunBullmqScheduledWorker").mockResolvedValue({
 				action: "promoted",
@@ -82,14 +51,13 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 		// The legacy flag is armed first (handler-side gates such as
 		// recruitment's paused-scan bypass consume-and-clear it).
 		expect(inserted).toEqual([{ id: "stocks:ml_health", forceRun: true }]);
-		expect(schedulerModule.triggerWorkerByName).not.toHaveBeenCalled();
 		expect(bullmqModule.forceRunBullmqScheduledWorker).toHaveBeenCalledWith(
 			expect.objectContaining({ id: "stocks:ml_health" }),
 		);
 	});
 
 	test("force_run_worker for a BullMQ-scheduled worker surfaces force-run failures", async () => {
-		const inserted = mockForceRun(true);
+		const inserted = mockDbInsert();
 		spies.push(
 			spyOn(bullmqModule, "forceRunBullmqScheduledWorker").mockRejectedValue(
 				new Error("Timed out waiting for the active cycle"),
@@ -103,12 +71,25 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain("Timed out");
-		// Flag was armed before the promotion attempt (runner-path parity).
+		// Flag was armed before the promotion attempt.
 		expect(inserted).toEqual([{ id: "stocks:ml_health", forceRun: true }]);
 	});
 
+	test("force_run_worker for a non-BullMQ worker is rejected without touching the DB", async () => {
+		const inserted = mockDbInsert();
+
+		const result = await processSchedulerEvent({
+			name: "force_run_worker",
+			data: { payload: { workerName: "elims:team_tracker" } },
+		});
+
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain("not BullMQ-scheduled");
+		expect(inserted).toEqual([]);
+	});
+
 	test("force_run_worker without a workerName is rejected without touching the DB", async () => {
-		const inserted = mockForceRun(true);
+		const inserted = mockDbInsert();
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",

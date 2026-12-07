@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import {
 	capitalAlertDelivery,
+	capitalOrders,
 	db,
 	eq,
 	getCapitalAlertDelivery,
@@ -18,7 +19,10 @@ import type {
 	CapitalPersonalAlertPayload,
 } from "@sentinel/schemas";
 
-import { handleCapitalAlert } from "../src/lib/capital-alert-distributor";
+import {
+	handleCapitalAlert,
+	handleCapitalAlertReplace,
+} from "../src/lib/capital-alert-distributor";
 import { handleCapitalPersonalAlert } from "../src/lib/capital-personal-alert-distributor";
 
 const RECIPIENT = `capital-alert-test-${crypto.randomUUID()}`;
@@ -127,6 +131,123 @@ describe("capital personal alert delivery", () => {
 			expect(delivery?.dmClosed).toBe(false);
 			expect(delivery?.lastSuccessAtIso).not.toBeNull();
 		} finally {
+			if (previous === undefined) {
+				delete process.env.DISCORD_USER_ID;
+			} else {
+				process.env.DISCORD_USER_ID = previous;
+			}
+		}
+	});
+
+	test("stores the sent message ref on the order for later replacement", async () => {
+		const previous = process.env.DISCORD_USER_ID;
+		process.env.DISCORD_USER_ID = OWNER;
+		const [order] = await db
+			.insert(capitalOrders)
+			.values({
+				book: "paper",
+				stockId: 900022,
+				side: "buy",
+				status: "recommended",
+				recommendedShares: 10,
+				priceGuide: "100",
+				expiresAt: new Date(Date.now() + 3_600_000),
+			})
+			.returning();
+		if (!order) throw new Error("order fixture failed");
+		try {
+			const fake = fakeClient(async () => ({
+				id: "msg-42",
+				channelId: "dm-42",
+			}));
+			await handleCapitalAlert(fake.client, {
+				kind: "recommendation",
+				book: "paper",
+				title: "[TS] Buy 10 shares",
+				body: "Buy the dip",
+				orderId: order.id,
+			});
+			expect(fake.sent).toHaveLength(1);
+			const [updated] = await db
+				.select()
+				.from(capitalOrders)
+				.where(eq(capitalOrders.id, order.id));
+			expect(updated?.discordMessageId).toBe("msg-42");
+			expect(updated?.discordChannelId).toBe("dm-42");
+		} finally {
+			await db.delete(capitalOrders).where(eq(capitalOrders.id, order.id));
+			if (previous === undefined) {
+				delete process.env.DISCORD_USER_ID;
+			} else {
+				process.env.DISCORD_USER_ID = previous;
+			}
+		}
+	});
+
+	test("replace deletes the original message before sending its replacement", async () => {
+		const previous = process.env.DISCORD_USER_ID;
+		process.env.DISCORD_USER_ID = OWNER;
+		const [order] = await db
+			.insert(capitalOrders)
+			.values({
+				book: "paper",
+				stockId: 900023,
+				side: "buy",
+				status: "filled",
+				recommendedShares: 10,
+				filledShares: 10,
+				priceGuide: "100",
+				discordChannelId: "dm-1",
+				discordMessageId: "msg-old",
+				expiresAt: new Date(Date.now() + 3_600_000),
+			})
+			.returning();
+		if (!order) throw new Error("order fixture failed");
+		const deleted: string[] = [];
+		const sent: unknown[] = [];
+		const client = {
+			users: {
+				fetch: async () => ({
+					send: async (message: unknown) => {
+						sent.push(message);
+						return { id: "msg-new", channelId: "dm-1" };
+					},
+				}),
+			},
+			channels: {
+				fetch: async () => ({
+					isSendable: () => true,
+					messages: {
+						fetch: async (id: string) => ({
+							delete: async () => {
+								deleted.push(id);
+							},
+						}),
+					},
+				}),
+			},
+		} as never;
+		try {
+			await handleCapitalAlertReplace(client, {
+				channelId: "dm-1",
+				messageId: "msg-old",
+				alert: {
+					kind: "recommendation",
+					book: "paper",
+					title: "[TS] — Buy filled",
+					body: "Acknowledged",
+					orderId: order.id,
+				},
+			});
+			expect(deleted).toEqual(["msg-old"]);
+			expect(sent).toHaveLength(1);
+			const [updated] = await db
+				.select()
+				.from(capitalOrders)
+				.where(eq(capitalOrders.id, order.id));
+			expect(updated?.discordMessageId).toBe("msg-new");
+		} finally {
+			await db.delete(capitalOrders).where(eq(capitalOrders.id, order.id));
 			if (previous === undefined) {
 				delete process.env.DISCORD_USER_ID;
 			} else {

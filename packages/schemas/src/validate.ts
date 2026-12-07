@@ -32,6 +32,7 @@ import {
 	CAPITAL_BOOKS,
 	CAPITAL_PERSONAL_ALERT_KINDS,
 	type CapitalAlertPayload,
+	type CapitalAlertReplacePayload,
 	type CapitalPaperAlertPayload,
 	type CapitalPersonalAlertPayload,
 } from "./capital";
@@ -205,6 +206,7 @@ export const capitalAlertPayloadSchema = v.object({
 	),
 	trade: v.optional(capitalTradeContextSchema),
 	chart: v.optional(capitalAlertChartContextSchema),
+	orderId: optionalNullableStringSchema,
 });
 
 // The schema is the single source for the payload type: if either drifts,
@@ -218,6 +220,23 @@ export function isCapitalAlertPayload(
 	value: unknown,
 ): value is CapitalAlertPayload {
 	return v.safeParse(capitalAlertPayloadSchema, value).success;
+}
+
+export const capitalAlertReplacePayloadSchema = v.object({
+	channelId: optionalNullableStringSchema,
+	messageId: optionalNullableStringSchema,
+	alert: capitalAlertPayloadSchema,
+});
+
+type _CapitalAlertReplacePayloadMatchesType = AssertEqual<
+	v.InferOutput<typeof capitalAlertReplacePayloadSchema>,
+	CapitalAlertReplacePayload
+>;
+
+export function isCapitalAlertReplacePayload(
+	value: unknown,
+): value is CapitalAlertReplacePayload {
+	return v.safeParse(capitalAlertReplacePayloadSchema, value).success;
 }
 
 export const capitalPaperAlertPayloadSchema = v.object({

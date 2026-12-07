@@ -275,6 +275,109 @@ async function processStockLog(log: {
 				updatedAt: new Date(),
 			})
 			.where(eq(capitalOrders.id, order.id));
+
+		// Acknowledge the executed trade in Discord by replacing the original
+		// recommendation alert (delete + resend) when its message ref is known:
+		// a fully filled order's alert becomes the filled confirmation, and a
+		// partial fill becomes a fresh alert for the shares still remaining
+		// instead of a stale "buy all of these" message. Orders alerted before
+		// message refs were stored fall back to a follow-up alert. Best-effort
+		// — the fill is already recorded above.
+		try {
+			const stockDisplay = await stockDisplayLabel(event.stockId);
+			const action = event.side === "buy" ? "Buy" : "Sell";
+			const fullyFilled = nextFilled >= order.recommendedShares;
+			const remaining = Math.max(0, order.recommendedShares - nextFilled);
+			const guidePrice = Number(order.priceGuide);
+			const commonFields = [
+				{
+					name: "Fill price",
+					value: formatCurrency(event.price, 2),
+					inline: true,
+				},
+				{ name: "Guide", value: formatCurrency(guidePrice, 2), inline: true },
+				{
+					name: "Slippage",
+					value: `${variance.slippageBps.toFixed(1)} bps`,
+					inline: true,
+				},
+				{ name: "Delay", value: `${variance.delaySeconds}s`, inline: true },
+			];
+			const alert: CapitalAlertPayload = fullyFilled
+				? {
+						kind: "recommendation",
+						book: "live",
+						stockId: event.stockId,
+						orderId: order.id,
+						title: `${stockDisplay} — ${action} filled`,
+						body: `Acknowledged: your Torn ${action.toLowerCase()} matched this recommendation and has been booked to the live fund.`,
+						fields: [
+							{ name: "Shares", value: String(fillShares), inline: true },
+							...commonFields,
+							{ name: "Status", value: "Filled", inline: true },
+						],
+						link: "https://stocks.blasted-labs.tech/desk",
+						trade: {
+							side: event.side,
+							exitPrice: event.price,
+							filled: true,
+							entryPrice: event.side === "buy" ? event.price : null,
+							stopPrice: order.stopPrice ? Number(order.stopPrice) : null,
+							targetPrice: order.targetPrice ? Number(order.targetPrice) : null,
+							entryAt: order.generatedAt.toISOString(),
+							exitAt: new Date().toISOString(),
+							score: order.score,
+						},
+					}
+				: {
+						kind: "recommendation",
+						book: "live",
+						stockId: event.stockId,
+						orderId: order.id,
+						title: `${stockDisplay} — ${action} partially filled`,
+						body: `${fillShares.toLocaleString()} of ${order.recommendedShares.toLocaleString()} shares were booked from your Torn ${action.toLowerCase()}. This alert replaces the original recommendation and now covers only the shares still remaining.`,
+						fields: [
+							// Plain digits: copy-paste ready for Torn.
+							{ name: "Shares", value: String(remaining), inline: true },
+							{
+								name: "Filled so far",
+								value: String(nextFilled),
+								inline: true,
+							},
+							...commonFields.map((field) =>
+								field.name === "Fill price"
+									? { ...field, name: "Last fill" }
+									: field,
+							),
+							{
+								name: "Status",
+								value: "Partially filled",
+								inline: true,
+							},
+							{
+								name: "Order",
+								value: `Open — valid until <t:${Math.floor(order.expiresAt.getTime() / 1000)}:t> (<t:${Math.floor(order.expiresAt.getTime() / 1000)}:R>)`,
+								inline: false,
+							},
+						],
+						link: "https://stocks.blasted-labs.tech/desk",
+					};
+			if (order.discordChannelId && order.discordMessageId) {
+				void enqueueBotEvent("capital_alert_replace", {
+					channelId: order.discordChannelId,
+					messageId: order.discordMessageId,
+					alert,
+				}).catch((err) =>
+					logger.warn("Could not enqueue capital alert replacement:", err),
+				);
+			} else {
+				broadcastAlert(alert);
+			}
+		} catch (error) {
+			logger.warn(
+				`Could not send fill acknowledgement for stock ${event.stockId}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
 		return;
 	}
 
