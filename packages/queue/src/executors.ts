@@ -300,8 +300,19 @@ export class QueuedExecutor implements JobExecutor {
 			// its return value through the normal result handling
 			// below. With neither event seen the removal is
 			// unexplained — fall through to the attribution below.
+			//
+			// Grace window: QueueEvents delivery is stream-based and can
+			// lag BullMQ's poll by a few ms, so neither flag may be set
+			// yet even though the event is already in the stream (seen
+			// in prod: retal_tracker, one spurious failure ~100s after
+			// boot despite the pre-add listeners). Wait briefly for
+			// delivery before concluding "unexplained" — this path is
+			// rare (fast jobs only), so ≤250ms latency here is fine.
 			let recoveredCompletedResult = false;
 			if (/Missing key for job .*\. isFinished/.test(message)) {
+				for (let i = 0; i < 10 && !sawFailedEvent && !sawCompletedEvent; i++) {
+					await new Promise((resolve) => setTimeout(resolve, 25));
+				}
 				if (sawFailedEvent) {
 					throw new JobResultError(
 						failedReasonFromEvent ?? message,

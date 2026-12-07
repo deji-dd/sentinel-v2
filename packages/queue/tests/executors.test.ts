@@ -178,6 +178,7 @@ describe("QueuedExecutor", () => {
 		outcome:
 			| { type: "completed"; returnvalue: JobResult }
 			| { type: "failed"; failedReason: string },
+		emitDelayMs = 0,
 	) {
 		const emitter = new EventEmitter();
 		const queueEvents = emitter as unknown as QueueEvents;
@@ -188,7 +189,7 @@ describe("QueuedExecutor", () => {
 				options: { jobId: string },
 			) {
 				const jobId = options.jobId;
-				queueMicrotask(() => {
+				const emit = () => {
 					if (outcome.type === "completed") {
 						emitter.emit(`completed:${jobId}`, {
 							jobId,
@@ -200,7 +201,9 @@ describe("QueuedExecutor", () => {
 							failedReason: outcome.failedReason,
 						});
 					}
-				});
+				};
+				if (emitDelayMs > 0) setTimeout(emit, emitDelayMs);
+				else queueMicrotask(emit);
 				return {
 					async waitUntilFinished() {
 						throw new Error(
@@ -230,6 +233,23 @@ describe("QueuedExecutor", () => {
 		expect(
 			fake.emitter.listenerCount("failed:scheduled-torn-abroad_stocks"),
 		).toBe(0);
+	});
+
+	test("recovers a completion delivered after the Missing-key rejection (stream lag grace)", async () => {
+		// Prod-shaped lag (retal_tracker): BullMQ's poll throws before
+		// the QueueEvents stream delivers the completed event; the
+		// executor must wait briefly for delivery instead of failing
+		// the cycle spuriously.
+		const fake = createMissingKeyFake(
+			{ type: "completed", returnvalue: { ok: true, data: 7 } },
+			40,
+		);
+		const executor = new QueuedExecutor({
+			createQueue: () => fake.queue,
+			createQueueEvents: () => fake.queueEvents,
+		});
+
+		await expect(executor.execute(request)).resolves.toBe(7);
 	});
 
 	test("recovers the worker failure reason when waitUntilFinished dies with Missing key isFinished", async () => {
