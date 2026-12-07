@@ -109,7 +109,7 @@ describe("service-client queue dispatches", () => {
 			expect(addCalls[0]?.envelope.payload).toEqual({});
 			expect(typeof addCalls[0]?.envelope.correlationId).toBe("string");
 			expect(addCalls[0]?.options).toEqual({
-				jobId: `oneoff:${jobName}`,
+				jobId: `oneoff-${jobName}`,
 				attempts: 1,
 				removeOnComplete: true,
 				removeOnFail: true,
