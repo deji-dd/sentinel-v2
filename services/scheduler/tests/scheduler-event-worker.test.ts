@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import * as databaseModule from "@sentinel/database";
 
+import * as bullmqModule from "../src/lib/bullmq-schedulers";
 import * as schedulerModule from "../src/lib/scheduler";
 import { processSchedulerEvent } from "../src/lib/scheduler-event-worker";
 
@@ -39,13 +40,13 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",
-			data: { payload: { workerName: "stocks:engine" } },
+			data: { payload: { workerName: "bot:monitoring" } },
 		});
 
 		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "stocks:engine", forceRun: true }]);
+		expect(inserted).toEqual([{ id: "bot:monitoring", forceRun: true }]);
 		expect(schedulerModule.triggerWorkerByName).toHaveBeenCalledWith(
-			"stocks:engine",
+			"bot:monitoring",
 		);
 	});
 
@@ -54,15 +55,44 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",
-			data: { payload: { workerName: "stocks:engine" } },
+			data: { payload: { workerName: "bot:monitoring" } },
 		});
 
 		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "stocks:engine", forceRun: true }]);
+		expect(inserted).toEqual([{ id: "bot:monitoring", forceRun: true }]);
 	});
 
-	test("force_run_worker for a BullMQ-scheduled worker is rejected without arming the DB flag", async () => {
+	test("force_run_worker for a BullMQ-scheduled worker promotes its next tick without arming the DB flag", async () => {
 		const inserted = mockForceRun(true);
+		spies.push(
+			spyOn(bullmqModule, "forceRunBullmqScheduledWorker").mockResolvedValue({
+				action: "promoted",
+				workerId: "stocks:ml_health",
+				waitedForActive: false,
+			}),
+		);
+
+		const result = await processSchedulerEvent({
+			name: "force_run_worker",
+			data: { payload: { workerName: "stocks:ml_health" } },
+		});
+
+		expect(result.ok).toBe(true);
+		expect(result.data).toBe("promoted");
+		expect(inserted).toEqual([]);
+		expect(schedulerModule.triggerWorkerByName).not.toHaveBeenCalled();
+		expect(bullmqModule.forceRunBullmqScheduledWorker).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "stocks:ml_health" }),
+		);
+	});
+
+	test("force_run_worker for a BullMQ-scheduled worker surfaces force-run failures", async () => {
+		const inserted = mockForceRun(true);
+		spies.push(
+			spyOn(bullmqModule, "forceRunBullmqScheduledWorker").mockRejectedValue(
+				new Error("Timed out waiting for the active cycle"),
+			),
+		);
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",
@@ -70,9 +100,8 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 		});
 
 		expect(result.ok).toBe(false);
-		expect(result.error).toContain("BullMQ");
+		expect(result.error).toContain("Timed out");
 		expect(inserted).toEqual([]);
-		expect(schedulerModule.triggerWorkerByName).not.toHaveBeenCalled();
 	});
 
 	test("force_run_worker without a workerName is rejected without touching the DB", async () => {

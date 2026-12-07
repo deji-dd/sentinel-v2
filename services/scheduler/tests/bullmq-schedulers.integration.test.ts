@@ -12,7 +12,9 @@ import {
 import { runQueuedJobHandler } from "../../worker/src/job-processor";
 import {
 	type BullmqWorkerDefinition,
+	forceRunBullmqScheduledWorker,
 	reconcileBullmqSchedulers,
+	synthesizeBullmqWorkerStatuses,
 } from "../src/lib/bullmq-schedulers";
 
 // Local-only integration (mirrors packages/queue/tests/redis-integration):
@@ -205,4 +207,192 @@ integrationTest(
 		});
 	},
 	30_000,
+);
+
+integrationTest(
+	"force-run promotes the next scheduled tick to run immediately, exactly once (WP4)",
+	async () => {
+		await withRedisSocket(async () => {
+			const queueName = `sentinel-wp4-force-${crypto.randomUUID()}`;
+			const def: BullmqWorkerDefinition = {
+				id: "test:wp4-force",
+				lane: "standard",
+				schedule: { type: "interval", seconds: 60 },
+			};
+			let tickCount = 0;
+			let queue: SentinelQueue | undefined;
+			let worker: SentinelWorker | undefined;
+			try {
+				queue = createQueue(queueName);
+				worker = createWorker(
+					async (job) =>
+						runQueuedJobHandler({
+							name: job.name,
+							deadlineAt: job.data.deadlineAt,
+							processedOn: job.processedOn,
+							correlationId: job.data.correlationId || String(job.id),
+							schedulerOrigin: isSchedulerOriginJob(job),
+							payload: job.data.payload,
+							handler: async () => {
+								tickCount++;
+							},
+						}),
+					queueName,
+					{ concurrency: 1 },
+				);
+				const created = await reconcileBullmqSchedulers([def], {
+					queueForLane: () => queue as SentinelQueue,
+					registeredWorkerIds: [def.id],
+				});
+				expect(created.created).toEqual([def.id]);
+				// The first every-job fires immediately at upsert.
+				await waitFor(() => tickCount >= 1, 5_000, "first tick");
+				await sleep(300);
+
+				const forced = await forceRunBullmqScheduledWorker(def, {
+					queueForLane: () => queue as SentinelQueue,
+				});
+				expect(forced.action).toBe("promoted");
+
+				await waitFor(() => tickCount >= 2, 4_000, "promoted tick");
+				await sleep(700);
+				// Exactly one extra run: the promoted tick, no duplicate
+				// (the following scheduled slot is 60s out).
+				expect(tickCount).toBe(2);
+			} finally {
+				await worker?.close().catch(() => {});
+				await queue?.obliterate({ force: true }).catch(() => {});
+				await queue?.close().catch(() => {});
+			}
+		});
+	},
+	20_000,
+);
+
+integrationTest(
+	"synthesized status reports the live next slot and previous scheduled slot (G6)",
+	async () => {
+		await withRedisSocket(async () => {
+			const queueName = `sentinel-wp4-g6-${crypto.randomUUID()}`;
+			const def: BullmqWorkerDefinition = {
+				id: "test:wp4-g6",
+				lane: "standard",
+				schedule: { type: "interval", seconds: 60 },
+			};
+			let tickCount = 0;
+			let queue: SentinelQueue | undefined;
+			let worker: SentinelWorker | undefined;
+			try {
+				queue = createQueue(queueName);
+				worker = createWorker(
+					async (job) =>
+						runQueuedJobHandler({
+							name: job.name,
+							deadlineAt: job.data.deadlineAt,
+							processedOn: job.processedOn,
+							correlationId: job.data.correlationId || String(job.id),
+							schedulerOrigin: isSchedulerOriginJob(job),
+							payload: job.data.payload,
+							handler: async () => {
+								tickCount++;
+							},
+						}),
+					queueName,
+					{ concurrency: 1 },
+				);
+				await reconcileBullmqSchedulers([def], {
+					queueForLane: () => queue as SentinelQueue,
+					registeredWorkerIds: [def.id],
+				});
+				await waitFor(() => tickCount >= 1, 5_000, "first tick");
+
+				const [status] = await synthesizeBullmqWorkerStatuses([def], {
+					queueForLane: () => queue as SentinelQueue,
+				});
+				expect(status?.worker).toBe(def.id);
+				const nextMs = status?.nextRunAt ? Date.parse(status.nextRunAt) : NaN;
+				expect(Number.isFinite(nextMs)).toBe(true);
+				expect(nextMs).toBeGreaterThan(Date.now());
+				// Previous scheduled slot is exactly one interval back.
+				expect(status?.lastScheduledAt).toBe(
+					new Date(nextMs - 60_000).toISOString(),
+				);
+				expect(status?.iterationCount ?? 0).toBeGreaterThanOrEqual(2);
+				expect(status?.retainedFailedCount).toBe(0);
+			} finally {
+				await worker?.close().catch(() => {});
+				await queue?.obliterate({ force: true }).catch(() => {});
+				await queue?.close().catch(() => {});
+			}
+		});
+	},
+	20_000,
+);
+
+integrationTest(
+	"bootRun worker gets exactly one delayed bootstrap run when its scheduler is created (WP3.1)",
+	async () => {
+		await withRedisSocket(async () => {
+			const queueName = `sentinel-wp31-boot-${crypto.randomUUID()}`;
+			const def: BullmqWorkerDefinition = {
+				id: "test:wp31-boot",
+				lane: "standard",
+				// Pattern next tick is tomorrow 03:17 — any immediate run
+				// can only be the bootstrap one-off.
+				schedule: {
+					type: "cron",
+					pattern: "17 3 * * *",
+					timezone: "Etc/UTC",
+				},
+				bootRun: true,
+				minInitialDelayMs: 100,
+			};
+			let tickCount = 0;
+			let queue: SentinelQueue | undefined;
+			let worker: SentinelWorker | undefined;
+			try {
+				queue = createQueue(queueName);
+				worker = createWorker(
+					async (job) =>
+						runQueuedJobHandler({
+							name: job.name,
+							deadlineAt: job.data.deadlineAt,
+							processedOn: job.processedOn,
+							correlationId: job.data.correlationId || String(job.id),
+							schedulerOrigin: isSchedulerOriginJob(job),
+							payload: job.data.payload,
+							handler: async () => {
+								tickCount++;
+							},
+						}),
+					queueName,
+					{ concurrency: 1 },
+				);
+				const created = await reconcileBullmqSchedulers([def], {
+					queueForLane: () => queue as SentinelQueue,
+					registeredWorkerIds: [def.id],
+				});
+				expect(created.created).toEqual([def.id]);
+				expect(created.bootstrapped).toEqual([def.id]);
+
+				await waitFor(() => tickCount >= 1, 5_000, "bootstrap tick");
+				await sleep(600);
+				expect(tickCount).toBe(1);
+
+				// Reconcile again (scheduler exists): no second bootstrap.
+				const again = await reconcileBullmqSchedulers([def], {
+					queueForLane: () => queue as SentinelQueue,
+					registeredWorkerIds: [def.id],
+				});
+				expect(again.bootstrapped).toEqual([]);
+				await sleep(400);
+				expect(tickCount).toBe(1);
+			} finally {
+				await worker?.close().catch(() => {});
+				await queue?.obliterate({ force: true }).catch(() => {});
+				await queue?.close().catch(() => {});
+			}
+		});
+	},
+	20_000,
 );

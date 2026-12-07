@@ -63,6 +63,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "system:maintenance",
 		lane: "slow",
+		// WP3 wave 4 (daily plain cron, slow lane): period ≫ duration.
+		scheduleSource: "bullmq",
 		description:
 			"Daily 04:00 UTC off-peak sweeps: personal ledger historical reconciliations and guild/module reconciliation",
 		schedule: { type: "cron", pattern: "0 4 * * *", timezone: "Etc/UTC" },
@@ -71,6 +73,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "system:retention",
 		lane: "slow",
+		// WP3 wave 4 (6-hourly plain cron, slow lane).
+		scheduleSource: "bullmq",
 		description:
 			"Six-hourly bounded table retention pruning (war ledgers, verification logs, faction attacks, elims history, metrics)",
 		schedule: { type: "cron", pattern: "0 */6 * * *", timezone: "Etc/UTC" },
@@ -79,6 +83,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "torn:territory_data",
 		lane: "slow",
+		// WP3 wave 4 (daily plain cron, slow lane; env pattern applies
+		// at reconcile like a definition change).
+		scheduleSource: "bullmq",
 		description: "Daily territory blueprints extraction via Torn API",
 		schedule: {
 			type: "cron",
@@ -89,6 +96,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "torn:references",
 		lane: "slow",
+		// WP3 wave 4 (daily plain cron, slow lane; env pattern as above).
+		scheduleSource: "bullmq",
 		description:
 			"Daily static reference sync (items, crimes, properties, gyms, stocks)",
 		schedule: {
@@ -106,6 +115,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "bot:verification",
 		lane: "slow",
+		// WP3 wave 4 (hourly plain cron, slow lane; prod duration ~64ms,
+		// 15m timeout budget, slow-lane serialisation bounds overlap).
+		scheduleSource: "bullmq",
 		description: "Hourly target guild verification and Discord role sync",
 		schedule: { type: "cron", pattern: "0 * * * *", timezone: "Etc/UTC" },
 		timeoutMs: 15 * 60_000,
@@ -132,6 +144,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "personal:reference_sync",
 		lane: "slow",
+		// WP3 wave 4 (daily plain cron, slow lane).
+		scheduleSource: "bullmq",
 		description: "Daily personal perks and gym unlock calculation",
 		schedule: { type: "cron", pattern: "40 0 * * *", timezone: "Etc/UTC" },
 	},
@@ -160,6 +174,10 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:bounty_finder",
 		lane: "standard",
+		// WP3 wave 4 (6-field cron proven in prototype Phase A; prod
+		// avg ~11.5s vs 300s cadence; custom retry 3×5s→30s maps to
+		// template attempts/backoff).
+		scheduleSource: "bullmq",
 		description:
 			"5-minute Subversive Alliance bounty target finder with FF filtering and hospital monitor",
 		schedule: { type: "cron", pattern: "1 */5 * * * *", timezone: "Etc/UTC" },
@@ -211,6 +229,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:engine",
 		lane: "standard",
+		// WP3 wave 3 (1-minute plain cron): prod avg ~2.7s over 38 cycles
+		// vs 60s cadence (~22x margin, G3).
+		scheduleSource: "bullmq",
 		description:
 			"60-second market poll, share-level signal engine, paper auto-fill and owner recommendations",
 		schedule: { type: "cron", pattern: "* * * * *", timezone: "Etc/UTC" },
@@ -218,6 +239,10 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:history",
 		lane: "standard",
+		// WP3 wave 5 (bootRun hourly cron): WP3.1 bootstrap enqueues the
+		// delayed boot run when the definition is first created; the
+		// handler self-guards (seeds only missing history).
+		scheduleSource: "bullmq",
 		description:
 			"Hourly check that seeds missing stock history once on a fresh deploy (daily/hourly full, one week of minutes), then idles",
 		schedule: { type: "cron", pattern: "17 * * * *", timezone: "Etc/UTC" },
@@ -239,6 +264,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:ml:train",
 		lane: "slow",
+		// WP3 wave 5 (bootRun daily cron, slow lane): WP3.1 bootstrap;
+		// handler self-guards on model age.
+		scheduleSource: "bullmq",
 		description:
 			"Daily check that retrains and shadow-activates the ML meta-label when the active model is older than 30 days",
 		schedule: { type: "cron", pattern: "17 3 * * *", timezone: "Etc/UTC" },
@@ -259,6 +287,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:accounting",
 		lane: "standard",
+		// WP3 wave 2 (5-minute plain cron): prod duration evidence
+		// ~1.6s avg vs 300s cadence (G3, >100x margin).
+		scheduleSource: "bullmq",
 		description:
 			"5-minute NAV snapshots, payout obligations and reserve checks",
 		schedule: { type: "cron", pattern: "*/5 * * * *", timezone: "Etc/UTC" },
@@ -266,6 +297,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:alerts",
 		lane: "standard",
+		// WP3 wave 3 (1-minute plain cron): prod avg ~0.08s vs 60s (G3).
+		scheduleSource: "bullmq",
 		description:
 			"1-minute unit-price insights: new highs/lows, 1h/1d moves, hourly trends, return and drawdown milestones, and exposure alerts (both books)",
 		schedule: { type: "cron", pattern: "* * * * *", timezone: "Etc/UTC" },
@@ -273,6 +306,10 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:daily_digest",
 		lane: "standard",
+		// WP3 wave 4 (skipBootRun daily cron): pattern upsert's
+		// next-future-tick is exactly skipBootRun semantics; the
+		// handler's own 24h cooldown dedupes any stray tick.
+		scheduleSource: "bullmq",
 		description:
 			"Fixed 07:00 UTC book digest for both books (no boot run, deduped across restarts)",
 		schedule: { type: "cron", pattern: "0 7 * * *", timezone: "Etc/UTC" },
@@ -281,12 +318,16 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "stocks:reconcile",
 		lane: "standard",
+		// WP3 wave 2 (5-minute plain cron): prod duration ~0.1s vs 300s (G3).
+		scheduleSource: "bullmq",
 		description: "5-minute live account position and cash reconciliation",
 		schedule: { type: "cron", pattern: "*/5 * * * *", timezone: "Etc/UTC" },
 	},
 	{
 		id: "subversive:stock_alerts",
 		lane: "standard",
+		// WP3 wave 2 (5-minute plain cron): prod duration ~2.2s vs 300s (G3).
+		scheduleSource: "bullmq",
 		description:
 			"5-minute Torn stock market scanner: 24-hour and all-time highs/lows plus significant price moves for the Subversive family factions",
 		schedule: { type: "cron", pattern: "*/5 * * * *", timezone: "Etc/UTC" },
@@ -294,6 +335,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:shoplifting_alerts",
 		lane: "standard",
+		// WP3 wave 3 (1-minute plain cron): prod avg ~0.11s vs 60s (G3).
+		scheduleSource: "bullmq",
 		description:
 			"1-minute Torn shoplifting security monitor: DMs users when cameras, guards or all security at a shop are disabled",
 		schedule: { type: "cron", pattern: "* * * * *", timezone: "Etc/UTC" },
@@ -420,6 +463,14 @@ export function isBullmqScheduledWorker(
 	workers: readonly WorkerDefinition[] = REGISTERED_WORKERS,
 ): boolean {
 	return getBullmqScheduledWorkers(workers).some((w) => w.id === workerId);
+}
+
+/** The BullMQ-flagged definition for `workerId`, if it currently ticks from Redis. */
+export function getBullmqScheduledWorker(
+	workerId: string,
+	workers: readonly WorkerDefinition[] = REGISTERED_WORKERS,
+): WorkerDefinition | undefined {
+	return getBullmqScheduledWorkers(workers).find((w) => w.id === workerId);
 }
 
 export type StartRegisteredWorkersResult = {

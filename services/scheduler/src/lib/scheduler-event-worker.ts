@@ -7,7 +7,11 @@ import {
 import { isNonEmptyString, isRecord } from "@sentinel/schemas";
 import { Logger, runWithLogContext } from "@sentinel/utils";
 
-import { isBullmqScheduledWorker } from "../workers/registry";
+import {
+	getBullmqScheduledWorker,
+	isBullmqScheduledWorker,
+} from "../workers/registry";
+import { forceRunBullmqScheduledWorker } from "./bullmq-schedulers";
 import { triggerWorkerByName } from "./scheduler";
 
 const logger = new Logger("Scheduler", "SchedulerEvents");
@@ -20,6 +24,8 @@ const logger = new Logger("Scheduler", "SchedulerEvents");
  * the request survives a scheduler restart and is honoured on boot) and
  * then triggers the live in-memory runner immediately. If the worker is
  * mid-cycle, `triggerWorkerByName` queues the re-run for when it finishes.
+ * BullMQ-scheduled workers have no runner: their next scheduled tick is
+ * promoted instead (see `forceRunBullmqScheduledWorker`).
  */
 export async function processSchedulerEvent(job: {
 	name: string;
@@ -35,15 +41,35 @@ export async function processSchedulerEvent(job: {
 			if (!workerName) {
 				return { ok: false, error: "force_run_worker requires a workerName" };
 			}
-			// BullMQ-scheduled workers have no in-memory runner to trigger
-			// (WP3 §8.1): say so explicitly instead of arming the DB
-			// `forceRun` flag for a runner that does not exist. The
-			// BullMQ force-run path itself is WP4 (gate G5).
+			// BullMQ-scheduled workers have no in-memory runner to trigger:
+			// promote their next scheduled tick instead (WP4, gate G5 —
+			// see forceRunBullmqScheduledWorker for the exact semantics).
+			// The DB `forceRun` flag is a runner-only mechanism and is
+			// deliberately not armed here.
 			if (isBullmqScheduledWorker(workerName)) {
-				return {
-					ok: false,
-					error: `Worker '${workerName}' is scheduled by BullMQ; force-run is not supported until WP4.`,
-				};
+				const definition = getBullmqScheduledWorker(workerName);
+				if (!definition) {
+					return {
+						ok: false,
+						error: `Worker '${workerName}' is scheduled by BullMQ but has no active definition.`,
+					};
+				}
+				try {
+					const result = await forceRunBullmqScheduledWorker(definition);
+					logger.info(
+						`Force-run for BullMQ worker '${workerName}': ${result.action}.`,
+					);
+					return { ok: true, data: result.action };
+				} catch (err) {
+					logger.error(
+						`Failed to force-run BullMQ worker '${workerName}':`,
+						err,
+					);
+					return {
+						ok: false,
+						error: err instanceof Error ? err.message : String(err),
+					};
+				}
 			}
 			try {
 				await db

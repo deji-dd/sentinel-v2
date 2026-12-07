@@ -1,7 +1,9 @@
 import {
+	enqueueOneOffJob,
 	getFastQueue,
 	getSlowQueue,
 	getStandardQueue,
+	getWorkerTimeoutBudgetMs,
 	type JobEnvelope,
 	type JobLane,
 	type SentinelQueue,
@@ -17,6 +19,7 @@ export type JobSchedulerJsonLike = {
 	name: string;
 	id?: string | null;
 	next?: number;
+	iterationCount?: number;
 	pattern?: string;
 	every?: number;
 	tz?: string;
@@ -28,6 +31,7 @@ export type JobSchedulerJsonLike = {
 };
 import { captureException } from "@sentinel/sentry";
 import { Logger } from "@sentinel/utils";
+import { Cron } from "croner";
 
 import type { RetryPolicy, RunnerSchedule } from "./scheduler";
 
@@ -44,6 +48,9 @@ export type BullmqWorkerDefinition = {
 	schedule: RunnerSchedule;
 	timeoutMs?: number;
 	retryPolicy?: RetryPolicy;
+	/** Mirror of the runner's boot flags (WP3.1 bootstrap, see reconcile). */
+	bootRun?: boolean;
+	minInitialDelayMs?: number;
 };
 
 export type BullmqSchedulerTemplate = {
@@ -219,6 +226,8 @@ export function matchesExisting(
 
 export type BullmqReconcileSummary = {
 	created: string[];
+	/** bootRun workers whose one-off bootstrap run was enqueued (WP3.1). */
+	bootstrapped: string[];
 	updated: string[];
 	recreated: string[];
 	preservedOverdue: string[];
@@ -274,6 +283,8 @@ const PRESERVED_JOB_STATES = new Set([
 export type ReconcileBullmqSchedulersOptions = {
 	/** Injected clock (tests). */
 	now?: number;
+	/** Bootstrap one-off enqueue for bootRun workers (tests inject a fake). */
+	enqueueBootOneOff?: (definition: BullmqWorkerDefinition) => Promise<unknown>;
 	/** Lane queue resolver (tests inject a fake). */
 	queueForLane?: (lane: JobLane) => SentinelQueue;
 	/**
@@ -306,6 +317,7 @@ export async function reconcileBullmqSchedulers(
 		: null;
 	const summary: BullmqReconcileSummary = {
 		created: [],
+		bootstrapped: [],
 		updated: [],
 		recreated: [],
 		preservedOverdue: [],
@@ -373,6 +385,53 @@ export async function reconcileBullmqSchedulers(
 						opts: template.opts,
 					});
 					summary.created.push(def.id);
+					// WP3.1 bootRun bootstrap (§5 Phase E): BullMQ has no
+					// "run at boot" for pattern schedulers (the first tick
+					// is the next future slot), so a bootRun worker whose
+					// definition was just created gets one deduped delayed
+					// one-off mirroring the runner's bootRun +
+					// minInitialDelayMs. Keyed on Redis absence: only the
+					// created branch bootstraps, never on later boots.
+					// (After a Redis flush this re-fires once; the two
+					// bootRun handlers self-guard — history seeds only
+					// what is missing, ml:train checks model age.)
+					if (def.bootRun) {
+						try {
+							if (options.enqueueBootOneOff) {
+								await options.enqueueBootOneOff(def);
+							} else {
+								await enqueueOneOffJob(
+									def.lane ?? "standard",
+									def.id,
+									{},
+									{
+										createQueue: () => queue,
+										dedupeId: `scheduled-${def.id.replaceAll(":", "-")}`,
+										correlationId: crypto.randomUUID(),
+										delayMs: def.minInitialDelayMs ?? 0,
+									},
+								);
+							}
+							summary.bootstrapped.push(def.id);
+						} catch (err) {
+							// The scheduler definition exists and ticks; only
+							// the bootstrap run failed. Record it without
+							// marking the worker missing.
+							const message = err instanceof Error ? err.message : String(err);
+							summary.errors.push({
+								worker: def.id,
+								error: `bootstrap enqueue failed: ${message}`,
+							});
+							logger.error(
+								`BullMQ bootRun bootstrap enqueue failed for '${def.id}':`,
+								err,
+							);
+							captureException(err, {
+								service: "scheduler",
+								tags: { job: def.id, job_name: def.id, worker: def.id },
+							});
+						}
+					}
 					continue;
 				}
 				if (!matchesExisting(current, template)) {
@@ -452,7 +511,328 @@ export async function reconcileBullmqSchedulers(
 		reconciledAt: now,
 	};
 	logger.info(
-		`BullMQ scheduler reconcile: ${summary.created.length} created, ${summary.updated.length} updated, ${summary.recreated.length} recreated, ${summary.preservedOverdue.length} preserved-overdue, ${summary.unchanged.length} unchanged, ${summary.removed.length} removed, ${summary.errors.length} error(s).`,
+		`BullMQ scheduler reconcile: ${summary.created.length} created (${summary.bootstrapped.length} bootstrapped), ${summary.updated.length} updated, ${summary.recreated.length} recreated, ${summary.preservedOverdue.length} preserved-overdue, ${summary.unchanged.length} unchanged, ${summary.removed.length} removed, ${summary.errors.length} error(s).`,
 	);
 	return summary;
+}
+
+export type BullmqForceRunResult = {
+	workerId: string;
+	/**
+	 * `promoted` — the next scheduled tick was delayed and is now
+	 * promoted to run immediately (its slot identity is preserved, so
+	 * this is exactly one run). `already-queued` — the next tick is
+	 * already waiting to run. `one-off-enqueued` — no scheduler
+	 * definition exists (e.g. Redis was flushed); a deduped one-off
+	 * job was enqueued instead so the force-run still executes once.
+	 */
+	action: "promoted" | "already-queued" | "one-off-enqueued";
+	/** True when an active cycle had to finish before promoting. */
+	waitedForActive: boolean;
+};
+
+export type ForceRunBullmqScheduledWorkerOptions = {
+	queueForLane?: (lane: JobLane) => SentinelQueue;
+	/** One-off fallback enqueue (tests inject a fake). */
+	enqueueForceOneOff?: (definition: BullmqWorkerDefinition) => Promise<unknown>;
+	/** Poll interval while waiting for an active cycle (tests). */
+	pollIntervalMs?: number;
+	/** Overall wait budget; defaults to the worker's timeout budget. */
+	timeoutMs?: number;
+	/** Injected clock (tests). */
+	now?: () => number;
+};
+
+const sleep = (ms: number): Promise<void> =>
+	new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * "Run this worker now" for a BullMQ-scheduled worker (WP4, gate G5) —
+ * the Redis counterpart of the runner's `triggerNow`.
+ *
+ * Semantics mirror the runner: a force-run arriving while a cycle is
+ * active re-runs *after* it finishes (we poll for the active cycle of
+ * this worker to finish, bounded by the worker's timeout budget, then
+ * promote the next scheduled tick early — exactly one run, no
+ * concurrent duplicate). A delayed next tick is promoted in place. A
+ * missing scheduler definition (Redis flushed before the next boot
+ * reconcile) falls back to a deduped one-off job.
+ */
+export async function forceRunBullmqScheduledWorker(
+	definition: BullmqWorkerDefinition,
+	options: ForceRunBullmqScheduledWorkerOptions = {},
+): Promise<BullmqForceRunResult> {
+	const queue = (options.queueForLane ?? defaultQueueForLane)(
+		definition.lane ?? "standard",
+	);
+	const pollIntervalMs = options.pollIntervalMs ?? 500;
+	const now = options.now ?? Date.now;
+	const budgetMs =
+		options.timeoutMs ?? getWorkerTimeoutBudgetMs(definition.id) ?? 300_000;
+	const deadline = now() + budgetMs;
+	let waitedForActive = false;
+
+	const timeoutError = (): Error =>
+		new Error(
+			`Timed out after ${budgetMs}ms waiting for the active cycle of '${definition.id}' to finish before force-run`,
+		);
+
+	for (;;) {
+		const active = (await queue.getJobs(["active"], 0, 49)).filter(
+			(job) => job.name === definition.id,
+		);
+		if (active.length > 0) {
+			waitedForActive = true;
+			if (now() >= deadline) throw timeoutError();
+			await sleep(pollIntervalMs);
+			continue;
+		}
+
+		const scheduler = await queue.getJobScheduler(definition.id);
+		if (!scheduler?.next) {
+			const enqueue =
+				options.enqueueForceOneOff ??
+				(async (def: BullmqWorkerDefinition) =>
+					enqueueOneOffJob(
+						def.lane ?? "standard",
+						def.id,
+						{},
+						{
+							dedupeId: `force-${def.id}`,
+							correlationId: crypto.randomUUID(),
+						},
+					));
+			await enqueue(definition);
+			logger.warn(
+				`Force-run for '${definition.id}': no BullMQ scheduler definition found; enqueued a one-off run instead.`,
+			);
+			return {
+				action: "one-off-enqueued",
+				workerId: definition.id,
+				waitedForActive,
+			};
+		}
+
+		const job = await queue.getJob(`repeat:${definition.id}:${scheduler.next}`);
+		const state = job ? await job.getState() : undefined;
+		if (state === "delayed" && job) {
+			await job.promote();
+			return {
+				action: "promoted",
+				workerId: definition.id,
+				waitedForActive,
+			};
+		}
+		if (
+			state === "waiting" ||
+			state === "prioritized" ||
+			state === "waiting-children"
+		) {
+			return {
+				action: "already-queued",
+				workerId: definition.id,
+				waitedForActive,
+			};
+		}
+		// Race window: the next job was just picked up (now active — the
+		// loop's active check catches it) or momentarily missing between
+		// slots. Re-evaluate until the budget expires.
+		if (now() >= deadline) throw timeoutError();
+		await sleep(pollIntervalMs);
+	}
+}
+
+/**
+ * The scheduled slot immediately before `entry.next`, or null when no
+ * tick has been scheduled yet (`iterationCount <= 1`: the first job
+ * BullMQ created at upsert is still the upcoming one). This is the
+ * *scheduled* previous slot, not a completion record — completed jobs
+ * are removed by template design, so no true last-run timestamp exists
+ * in Redis for successful ticks (see synthesizeBullmqWorkerStatuses).
+ */
+export function previousSlotMs(
+	definition: BullmqWorkerDefinition,
+	entry:
+		| {
+				next?: number | null;
+				iterationCount?: number | null;
+				every?: number;
+				pattern?: string;
+				tz?: string;
+		  }
+		| undefined
+		| null,
+): number | null {
+	if (!entry?.next || !entry.iterationCount || entry.iterationCount <= 1) {
+		return null;
+	}
+	const next = entry.next;
+	if (definition.schedule.type === "interval") {
+		const every = entry.every ?? definition.schedule.seconds * 1000;
+		return next - every;
+	}
+	try {
+		const pattern = entry.pattern ?? definition.schedule.pattern;
+		const tz = entry.tz ?? definition.schedule.timezone ?? "Etc/UTC";
+		const cron = new Cron(pattern, { timezone: tz });
+		const previous = cron.previousRuns(1, new Date(next - 1));
+		const first = previous[0];
+		return first ? new Date(first).getTime() : null;
+	} catch {
+		return null;
+	}
+}
+
+export type BullmqWorkerStatus = {
+	worker: string;
+	schedule: RunnerSchedule;
+	nextRunAt: string | null;
+	/** Previous *scheduled* slot (see previousSlotMs), not a completion time. */
+	lastScheduledAt: string | null;
+	iterationCount: number | null;
+	retainedFailedCount: number;
+	lastError: string | null;
+	lastFailureAt: string | null;
+};
+
+type FailedJobSummary = {
+	count: number;
+	lastError: string | null;
+	lastFailureAt: number | null;
+};
+
+async function fetchSchedulersByLane(
+	definitions: readonly BullmqWorkerDefinition[],
+	queueForLane: (lane: JobLane) => SentinelQueue,
+	includeFailedJobs: boolean,
+): Promise<{
+	byWorker: Map<string, JobSchedulerJsonLike>;
+	failedByWorker: Map<string, FailedJobSummary>;
+	failedLanes: Set<JobLane>;
+}> {
+	const byWorker = new Map<string, JobSchedulerJsonLike>();
+	const failedByWorker = new Map<string, FailedJobSummary>();
+	const failedLanes = new Set<JobLane>();
+	const lanes = new Set(definitions.map((d) => d.lane ?? "standard"));
+	for (const lane of lanes) {
+		try {
+			const queue = queueForLane(lane);
+			const count = await queue.getJobSchedulersCount();
+			if (count > 0) {
+				for (const entry of await queue.getJobSchedulers(0, count - 1)) {
+					const id = entry.id ?? entry.key;
+					if (id) byWorker.set(id, entry);
+				}
+			}
+			if (includeFailedJobs) {
+				const failedJobs = await queue.getJobs(["failed"], 0, 99);
+				for (const job of failedJobs) {
+					const summary = failedByWorker.get(job.name) ?? {
+						count: 0,
+						lastError: null,
+						lastFailureAt: null,
+					};
+					summary.count += 1;
+					const finishedOn = job.finishedOn ?? job.timestamp ?? null;
+					if (
+						summary.lastFailureAt === null ||
+						(finishedOn !== null && finishedOn >= summary.lastFailureAt)
+					) {
+						summary.lastFailureAt = finishedOn;
+						summary.lastError = job.failedReason ?? null;
+					}
+					failedByWorker.set(job.name, summary);
+				}
+			}
+		} catch (err) {
+			failedLanes.add(lane);
+			logger.warn(
+				`Could not read BullMQ scheduler status for lane '${lane}':`,
+				err,
+			);
+		}
+	}
+	return { byWorker, failedByWorker, failedLanes };
+}
+
+/**
+ * Live status for BullMQ-scheduled workers (WP4/G6): next tick from
+ * Redis, previous scheduled slot derived from it, and failure state
+ * from retained failed jobs. Successful-tick completion times do not
+ * exist in Redis (templates remove completed jobs), so `lastScheduledAt`
+ * is a scheduled slot, clearly named as such — failure *recency* for
+ * health purposes continues to come from the lane queues'
+ * recent-failed counts in the shared health payload.
+ */
+export async function synthesizeBullmqWorkerStatuses(
+	definitions: readonly BullmqWorkerDefinition[],
+	options: { queueForLane?: (lane: JobLane) => SentinelQueue } = {},
+): Promise<BullmqWorkerStatus[]> {
+	const queueForLane = options.queueForLane ?? defaultQueueForLane;
+	const { byWorker, failedByWorker } = await fetchSchedulersByLane(
+		definitions,
+		queueForLane,
+		true,
+	);
+	return definitions.map((definition) => {
+		const entry = byWorker.get(definition.id);
+		const failed = failedByWorker.get(definition.id);
+		const previous = previousSlotMs(definition, entry);
+		return {
+			worker: definition.id,
+			schedule:
+				definition.schedule.type === "cron"
+					? {
+							type: "cron",
+							pattern: definition.schedule.pattern,
+							timezone: definition.schedule.timezone ?? "Etc/UTC",
+						}
+					: definition.schedule,
+			nextRunAt: entry?.next ? new Date(entry.next).toISOString() : null,
+			lastScheduledAt: previous ? new Date(previous).toISOString() : null,
+			iterationCount: entry?.iterationCount ?? null,
+			retainedFailedCount: failed?.count ?? 0,
+			lastError: failed?.lastError ?? null,
+			lastFailureAt: failed?.lastFailureAt
+				? new Date(failed.lastFailureAt).toISOString()
+				: null,
+		};
+	});
+}
+
+/**
+ * Replaces stale `worker_schedules` times with live Redis times for
+ * BullMQ-scheduled workers (trigger-CLI display, WP4/G6). Runner rows
+ * pass through untouched; rows on lanes whose Redis read failed also
+ * pass through (stale beats falsely-empty during an outage). A
+ * BullMQ-scheduled row with no Redis definition reads as unknown
+ * (null times) rather than a frozen runner-era timestamp.
+ */
+export async function mergeBullmqScheduleTimes<
+	T extends { id: string; lastRunAt: Date | null; nextRunAt: Date | null },
+>(
+	rows: readonly T[],
+	definitions: readonly BullmqWorkerDefinition[],
+	options: { queueForLane?: (lane: JobLane) => SentinelQueue } = {},
+): Promise<T[]> {
+	if (definitions.length === 0) return [...rows];
+	const queueForLane = options.queueForLane ?? defaultQueueForLane;
+	const { byWorker, failedLanes } = await fetchSchedulersByLane(
+		definitions,
+		queueForLane,
+		false,
+	);
+	const defById = new Map(definitions.map((d) => [d.id, d]));
+	return rows.map((row) => {
+		const definition = defById.get(row.id);
+		if (!definition) return row;
+		if (failedLanes.has(definition.lane ?? "standard")) return row;
+		const entry = byWorker.get(definition.id);
+		const previous = previousSlotMs(definition, entry);
+		return {
+			...row,
+			lastRunAt: previous ? new Date(previous) : null,
+			nextRunAt: entry?.next ? new Date(entry.next) : null,
+		};
+	});
 }

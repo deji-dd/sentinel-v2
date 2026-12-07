@@ -132,6 +132,14 @@ export type EnqueueOneOffJobOptions = {
 	 * the request by one (e.g. bulk verification's `requestId`).
 	 */
 	correlationId?: string;
+	/**
+	 * Delay before the job becomes available, in ms (BullMQ `delay`).
+	 * Used by the scheduler's bootRun bootstrap (WP3.1): a one-off
+	 * delayed by the worker's `minInitialDelayMs` so a migrated
+	 * bootRun worker fires once shortly after its scheduler definition
+	 * is first created, mirroring the runner's boot behaviour.
+	 */
+	delayMs?: number;
 	/** Override the producer factory (used by tests to inject a fake queue). */
 	createQueue?: (lane: JobLane) => SentinelQueue;
 };
@@ -184,6 +192,7 @@ export async function enqueueOneOffJob<TPayload = unknown>(
 			attempts: 1,
 			removeOnComplete: true,
 			removeOnFail: true,
+			...(options.delayMs !== undefined ? { delay: options.delayMs } : {}),
 		},
 	);
 }
