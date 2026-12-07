@@ -97,19 +97,6 @@
         "discord.js": "latest",
       },
     },
-    "services/scheduler": {
-      "name": "@sentinel/scheduler",
-      "dependencies": {
-        "@sentinel/database": "workspace:*",
-        "@sentinel/logger": "workspace:*",
-        "@sentinel/queue": "workspace:*",
-        "@sentinel/schemas": "workspace:*",
-        "@sentinel/sentry": "workspace:*",
-        "@sentinel/torn-api": "workspace:*",
-        "@sentinel/utils": "workspace:*",
-        "croner": "latest",
-      },
-    },
     "services/worker": {
       "name": "@sentinel/worker",
       "dependencies": {
@@ -120,6 +107,7 @@
         "@sentinel/sentry": "workspace:*",
         "@sentinel/torn-api": "workspace:*",
         "@sentinel/utils": "workspace:*",
+        "croner": "latest",
       },
     },
     "web/dashboard": {
@@ -685,8 +673,6 @@
 
     "@sentinel/queue": ["@sentinel/queue@workspace:packages/queue"],
 
-    "@sentinel/scheduler": ["@sentinel/scheduler@workspace:services/scheduler"],
-
     "@sentinel/schemas": ["@sentinel/schemas@workspace:packages/schemas"],
 
     "@sentinel/sentry": ["@sentinel/sentry@workspace:packages/sentry"],
@@ -933,7 +919,7 @@
 
     "cron-parser": ["cron-parser@5.10.7", "", { "dependencies": { "luxon": "^3.7.2" } }, "sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q=="],
 
-    "croner": ["croner@10.0.1", "", {}, "sha512-ixNtAJndqh173VQ4KodSdJEI6nuioBWI0V1ITNKhZZsO0pEMoDxz539T4FTTbSZ/xIOSuDnzxLVRqBVSvPNE2g=="],
+    "croner": ["croner@11.1.0", "", {}, "sha512-M22AqGQpnUb35pzV2lu0VNH4M0DzUrcqzkI71K8u6OtbVmkIWH4Jkb+2jwqi1kAooaNezm5AbErJizspj6k4qw=="],
 
     "cross-spawn": ["cross-spawn@7.0.6", "", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA=="],
 

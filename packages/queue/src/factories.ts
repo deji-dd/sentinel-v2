@@ -1,5 +1,6 @@
 import { Logger, runWithLogContext } from "@sentinel/logger";
 import { type Job, type Processor, Queue, QueueEvents, Worker } from "bullmq";
+import Redis from "ioredis";
 
 import { getRedisConnectionOptions } from "./connection";
 import {
@@ -195,6 +196,54 @@ export async function enqueueOneOffJob<TPayload = unknown>(
 			...(options.delayMs !== undefined ? { delay: options.delayMs } : {}),
 		},
 	);
+}
+
+/**
+ * Redis key for a worker's armed force-run flag. The flag replaced the
+ * `worker_schedules.force_run` DB column when that table was retired:
+ * the scheduler-event consumer arms it (`armWorkerForceRun`), and a
+ * handler-side gate (recruitment's paused-scan bypass) atomically
+ * consumes-and-clears it (`consumeWorkerForceRun`, GETDEL).
+ */
+export function workerForceRunKey(workerId: string): string {
+	return `${QUEUE_PREFIX}:worker-force-run:${workerId}`;
+}
+
+let forceRunClient: Redis | null = null;
+
+function getForceRunClient(): Redis {
+	forceRunClient ??= (() => {
+		const client = new Redis(getRedisConnectionOptions());
+		// Same rule as the BullMQ components: a Redis `error` event with
+		// no listener is an uncaught exception.
+		client.on("error", (error) => {
+			queueLogger.error("[queue] worker-force-run Redis error:", error);
+		});
+		lazyQueueClosers.add(async () => {
+			await client.quit().catch(() => {});
+			if (forceRunClient === client) forceRunClient = null;
+		});
+		return client;
+	})();
+	return forceRunClient;
+}
+
+/** Arms a worker's force-run flag (7-day TTL safety bound). */
+export async function armWorkerForceRun(workerId: string): Promise<void> {
+	await getForceRunClient().set(
+		workerForceRunKey(workerId),
+		"1",
+		"EX",
+		604_800,
+	);
+}
+
+/** Atomically reads and clears a worker's force-run flag. */
+export async function consumeWorkerForceRun(
+	workerId: string,
+): Promise<boolean> {
+	const value = await getForceRunClient().getdel(workerForceRunKey(workerId));
+	return value !== null;
 }
 
 /** Release every lazily opened lane producer queue (shutdown paths). */

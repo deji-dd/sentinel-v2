@@ -12,20 +12,6 @@ import {
 	timestamp,
 } from "drizzle-orm/pg-core";
 
-export const workerSchedules = pgTable("worker_schedules", {
-	id: text("id").primaryKey(),
-	cadenceSeconds: integer("cadence_seconds").default(86400).notNull(),
-	lastRunAt: timestamp("last_run_at", { withTimezone: true, mode: "date" }),
-	nextRunAt: timestamp("next_run_at", { withTimezone: true, mode: "date" }),
-	forceRun: boolean("force_run").default(false).notNull(),
-	createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-	updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-});
-
 export const systemStates = pgTable("system_states", {
 	id: text("id").primaryKey(),
 	init: boolean("init").default(false).notNull(),

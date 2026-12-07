@@ -29,11 +29,13 @@ export {
 	STANDARD_QUEUE_NAME,
 } from "./src/constants";
 export {
+	armWorkerForceRun,
 	assessQueueHealth,
 	attachQueueErrorHandler,
 	buildBullmqTierTemplate,
 	buildQueueHealthPayload,
 	bullmqTierSchedulerId,
+	consumeWorkerForceRun,
 	clearQueueHealthCache,
 	closeAllLazyQueues,
 	closeLaneQueues,
@@ -68,6 +70,7 @@ export {
 	oneOffJobId,
 	type OneOffJobEnqueueOptions,
 	quantizeTierSeconds,
+	workerForceRunKey,
 	QUEUE_HEALTH_CACHE_TTL_MS,
 	QUEUE_HEALTH_RECENT_FAILURE_WINDOW_MS,
 	WORKER_BULLMQ_TIERS,

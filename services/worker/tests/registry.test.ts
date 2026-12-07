@@ -2,8 +2,8 @@ import { describe, expect, spyOn, test } from "bun:test";
 
 import { WORKER_TIMEOUT_BUDGETS_MS } from "@sentinel/queue";
 
-import { HANDLERS, ONE_OFF_JOB_NAMES } from "../../worker/src/handlers";
-import { resolveEffectiveTimeoutMs } from "../src/lib/scheduler";
+import { HANDLERS, ONE_OFF_JOB_NAMES } from "../src/handlers";
+import { resolveEffectiveTimeoutMs } from "../src/lib/scheduler-types";
 import {
 	filterWorkersForBoot,
 	REGISTERED_WORKERS,

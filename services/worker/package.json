@@ -17,7 +17,8 @@
 		"@sentinel/schemas": "workspace:*",
 		"@sentinel/sentry": "workspace:*",
 		"@sentinel/torn-api": "workspace:*",
-		"@sentinel/utils": "workspace:*"
+		"@sentinel/utils": "workspace:*",
+		"croner": "latest"
 	},
 	"devDependencies": {},
 	"peerDependencies": {}

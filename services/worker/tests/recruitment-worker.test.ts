@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import * as databaseModule from "@sentinel/database";
+import * as queueModule from "@sentinel/queue";
 import * as tornApiModule from "@sentinel/torn-api";
 import * as keyPoolModule from "@sentinel/torn-api";
 
@@ -83,7 +84,7 @@ describe("Subversive Recruitment Worker", () => {
 	let getPlayerStatsSpy: ReturnType<typeof spyOn>;
 	let dbSelectSpy: ReturnType<typeof spyOn>;
 	let dbInsertSpy: ReturnType<typeof spyOn>;
-	let dbUpdateSpy: ReturnType<typeof spyOn>;
+	let consumeForceRunSpy: ReturnType<typeof spyOn>;
 
 	let mockRankedWarsRows: Array<{ id: number }> = [];
 	let mockCandidatesRows: Array<{ warId: number; playerId: number }> = [];
@@ -156,9 +157,6 @@ describe("Subversive Recruitment Worker", () => {
 								);
 								return found ? [{ id: found.id }] : [];
 							}
-							if (table === databaseModule.workerSchedules) {
-								return [{ forceRun: mockForceRunFlag }];
-							}
 							return [];
 						}),
 					orderBy: () =>
@@ -199,22 +197,15 @@ describe("Subversive Recruitment Worker", () => {
 				}),
 		})) as unknown as typeof databaseModule.db.insert);
 
-		// Mock Drizzle db.update (forceRun consume-and-clear)
-		dbUpdateSpy = spyOn(databaseModule.db, "update").mockImplementation(((
-			table: unknown,
-		) => ({
-			set: (val: Record<string, unknown>) => ({
-				where: async () => {
-					if (
-						table === databaseModule.workerSchedules &&
-						val.forceRun === false
-					) {
-						mockForceRunFlag = false;
-					}
-					return [];
-				},
-			}),
-		})) as unknown as typeof databaseModule.db.update);
+		// Mock the Redis force-run flag (consume-and-clear semantics)
+		consumeForceRunSpy = spyOn(
+			queueModule,
+			"consumeWorkerForceRun",
+		).mockImplementation(async () => {
+			const value = mockForceRunFlag;
+			mockForceRunFlag = false;
+			return value;
+		});
 
 		getPlayerStatsSpy = spyOn(
 			tornApiModule,
@@ -235,7 +226,7 @@ describe("Subversive Recruitment Worker", () => {
 		getPlayerStatsSpy?.mockRestore();
 		dbSelectSpy?.mockRestore();
 		dbInsertSpy?.mockRestore();
-		dbUpdateSpy?.mockRestore();
+		consumeForceRunSpy?.mockRestore();
 	});
 
 	it("uses keys from subversive script key pool and returns 0 when no keys are available", async () => {

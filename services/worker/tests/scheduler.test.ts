@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { resolveEffectiveTimeoutMs } from "../src/lib/scheduler";
+import { resolveEffectiveTimeoutMs } from "../src/lib/scheduler-types";
 
 // The ScheduledRunner itself was deleted once every active worker
 // migrated to BullMQ job schedulers (adaptive wave). What remains in

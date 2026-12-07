@@ -693,6 +693,18 @@ building it for all nine.
 > (backfill removed). All 35 active workers now tick from Redis;
 > the only runner definitions left are the two env-disabled elims
 > workers (dormant until the Sept 2027 event).
+> **Update (housekeeping + container retirement):** periodic
+> reconcile (15m) landed, the in-process runner was deleted, the
+> `worker_schedules` table was dropped (migration 0105; force-run
+> flag now lives in Redis, trigger CLI lists from registry +
+> synthesis), and the `sentinel-scheduler` container itself was
+> deleted — boot/periodic reconcile, the force-run event consumer,
+> /health BullMQ synthesis and the Healthchecks heartbeat now run
+> in the worker process (`services/worker/index.ts`,
+> `services/worker/src/workers/registry.ts`,
+> `services/worker/src/lib/bullmq-schedulers.ts`). The scheduler
+> service directory is gone; elims definitions were removed with
+> it (handlers retained; re-add definitions + env for Sept 2027).
 > **Operator decisions (2026-12-07):** snapshot_ingestion migrates to
 > an explicit daily cron at 05:00 UTC (after the 04:00 maintenance
 > window); recruitment's forceRun-flag coupling gets redesigned

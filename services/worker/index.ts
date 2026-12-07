@@ -7,12 +7,14 @@ import {
 	FAST_QUEUE_NAME,
 	getFastQueue,
 	getRpcStats,
+	getSchedulerEventQueue,
 	getSlowQueue,
 	getStandardQueue,
 	getWorkerEventQueue,
 	getWorkerRpcQueue,
 	isSchedulerOriginJob,
 	raceWithTimeout,
+	SCHEDULER_EVENT_QUEUE_NAME,
 	SLOW_QUEUE_NAME,
 	STANDARD_QUEUE_NAME,
 	WORKER_BULLMQ_TIERS,
@@ -27,6 +29,13 @@ import { HANDLERS } from "./src/handlers.ts";
 import { mercTargetManager } from "./src/handlers/subversive/contract.handler.ts";
 import { runQueuedJobHandler } from "./src/job-processor.ts";
 import {
+	getBullmqSchedulerStatus,
+	reconcileBullmqSchedulers,
+	synthesizeBullmqWorkerStatuses,
+} from "./src/lib/bullmq-schedulers";
+import { startHealthchecksHeartbeat } from "./src/lib/healthchecks-heartbeat";
+import { startSchedulerEventWorker } from "./src/lib/scheduler-event-worker";
+import {
 	getSubscriberHealth,
 	isSubscriberHealthAttentionNeeded,
 	isSubscriberHealthDegraded,
@@ -39,6 +48,10 @@ import { ensureStockFillsSubscription } from "./src/subscribers/stocks/fills.ts"
 import { ensureStockPaymentsSubscription } from "./src/subscribers/stocks/payments.ts";
 import { startWorkerEventConsumer } from "./src/worker-events.ts";
 import { startWorkerRpcConsumer } from "./src/worker-rpc.ts";
+import {
+	REGISTERED_WORKERS,
+	startRegisteredWorkers,
+} from "./src/workers/registry";
 
 const logger = new Logger("Worker");
 
@@ -171,6 +184,52 @@ if (isOilRigEnabled()) {
 ensureStockPaymentsSubscription();
 ensureStockFillsSubscription();
 
+// Scheduler control plane (moved here when the sentinel-scheduler
+// container was deleted): partition workers, reconcile BullMQ
+// definitions at boot and every 15m, consume force-run events, and
+// send the Healthchecks dead-man heartbeat. All workers tick from
+// Redis; this process only maintains the definitions.
+const { bullmqWorkers } = await startRegisteredWorkers();
+let reconcileInFlight: Promise<void> | null = null;
+const runReconcile = (reason: string): Promise<void> => {
+	if (reconcileInFlight) return reconcileInFlight;
+	reconcileInFlight = (async () => {
+		try {
+			const summary = await raceWithTimeout(
+				reconcileBullmqSchedulers(bullmqWorkers, {
+					registeredWorkerIds: REGISTERED_WORKERS.map((w) => w.id),
+				}),
+				10_000,
+			);
+			if (summary && summary.missing.length > 0) {
+				logger.error(
+					`BullMQ scheduler reconcile (${reason}) incomplete; missing: ${summary.missing.join(", ")}`,
+				);
+			}
+		} catch (err) {
+			logger.error(`BullMQ scheduler reconcile (${reason}) failed:`, err);
+			captureException(err, { service: "worker" });
+		} finally {
+			reconcileInFlight = null;
+		}
+	})();
+	return reconcileInFlight;
+};
+await runReconcile("boot");
+const reconcileTimer = setInterval(() => {
+	void runReconcile("periodic");
+}, 15 * 60_000);
+reconcileTimer.unref?.();
+const schedulerEventWorker = startSchedulerEventWorker();
+const isBullmqDegraded = (): boolean => {
+	const bullmq = getBullmqSchedulerStatus();
+	return bullmq.present < bullmqWorkers.length || bullmq.missing.length > 0;
+};
+const healthchecksHeartbeat = startHealthchecksHeartbeat({
+	pingUrl: process.env.HEALTHCHECKS_PING_URL,
+	isDegraded: isBullmqDegraded,
+});
+
 const healthPort = Number(process.env.WORKER_HEALTH_PORT) || 3003;
 const healthServer = createHealthServer({
 	port: healthPort,
@@ -181,13 +240,14 @@ const healthServer = createHealthServer({
 		[SLOW_QUEUE_NAME]: getSlowQueue(),
 		[WORKER_EVENT_QUEUE_NAME]: getWorkerEventQueue(),
 		[WORKER_RPC_QUEUE_NAME]: getWorkerRpcQueue(),
+		[SCHEDULER_EVENT_QUEUE_NAME]: getSchedulerEventQueue(),
 	},
 	// Liveness split, as for queues: only a subscriber failing *now*
 	// (recent failure, no success since) degrades; a recovered or stale
 	// failure is attention-needed only, so one transient subscriber error
 	// cannot keep this service 503 until restart.
-	degraded: () => isSubscriberHealthDegraded(),
-	payload: (queues) => ({
+	degraded: () => isSubscriberHealthDegraded() || isBullmqDegraded(),
+	payload: async (queues) => ({
 		queue: queues[STANDARD_QUEUE_NAME] ?? null,
 		subscribers: getSubscriberHealth(),
 		subscribersAttentionNeeded: isSubscriberHealthAttentionNeeded(),
@@ -198,6 +258,8 @@ const healthServer = createHealthServer({
 		// outbound worker/bot RPC calls.
 		rpc: getRpcStats(),
 		handlers: Object.keys(HANDLERS).length,
+		bullmqSchedulers: getBullmqSchedulerStatus(),
+		bullmqWorkers: await synthesizeBullmqWorkerStatuses(bullmqWorkers),
 	}),
 });
 logger.info(`Healthcheck server listening on port ${healthPort}`);
@@ -211,6 +273,8 @@ const shutdown = async (signal: string): Promise<void> => {
 	}
 	shuttingDown = true;
 	logger.warn(`Received ${signal}. Shutting down Worker...`);
+	clearInterval(reconcileTimer);
+	healthchecksHeartbeat?.stop();
 	healthServer.stop();
 
 	// A Redis outage must not turn a redeploy's SIGTERM into a hang: cap
@@ -239,6 +303,7 @@ const shutdown = async (signal: string): Promise<void> => {
 				...laneWorkers.map((laneWorker) => laneWorker.close()),
 				workerEventConsumer.close(),
 				workerRpcConsumer.close(),
+				schedulerEventWorker.close(),
 				closeAllQueues(),
 			]),
 			5_000,

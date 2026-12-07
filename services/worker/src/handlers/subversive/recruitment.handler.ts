@@ -11,9 +11,8 @@ import {
 	subversiveRecruitmentConfigs,
 	upsertWorkerState,
 	WORKER_STATE_IDS,
-	workerSchedules,
 } from "@sentinel/database";
-import { enqueueBotEvent } from "@sentinel/queue";
+import { consumeWorkerForceRun, enqueueBotEvent } from "@sentinel/queue";
 import type {
 	FactionMembersResponse,
 	FactionRankedWarDetails,
@@ -242,28 +241,18 @@ async function runRecruitmentCycleInner(options?: {
 	const config = await getRecruitmentConfig();
 
 	if (!config.autoScanEnabled && !options?.force) {
-		const [sched] = await db
-			.select({ forceRun: workerSchedules.forceRun })
-			.from(workerSchedules)
-			.where(eq(workerSchedules.id, WORKER_ID));
-
-		if (!sched?.forceRun) {
+		// Consume-and-clear: the scheduler-event worker arms the Redis
+		// force-run flag; GETDEL here atomically reads and clears it,
+		// so one force-run cannot leak into later cycles (a leaked
+		// flag would permanently un-pause scanning). A force-run
+		// arriving mid-scan re-arms it for the next cycle.
+		const forced = await consumeWorkerForceRun(WORKER_ID);
+		if (!forced) {
 			logger.info(
 				"Automated recruitment scanning is paused in settings. Skipping cycle.",
 			);
 			return { ...ZERO_RECRUITMENT_RESULT };
 		}
-		// Consume-and-clear (WP4 redesign): the scheduler-event worker
-		// arms `forceRun` for both runner and BullMQ force-runs. The
-		// runner used to clear it on post-cycle persistence, but
-		// BullMQ-scheduled cycles have no runner persist step — and a
-		// leaked flag would permanently un-pause scanning. Clear it
-		// the moment this cycle acts on it; a force-run arriving
-		// mid-scan re-arms it for the next cycle.
-		await db
-			.update(workerSchedules)
-			.set({ forceRun: false })
-			.where(eq(workerSchedules.id, WORKER_ID));
 	}
 
 	// Determine if this is initial run.

@@ -10,7 +10,7 @@ import {
 	type SentinelWorker,
 } from "@sentinel/queue";
 
-import { runQueuedJobHandler } from "../../worker/src/job-processor";
+import { runQueuedJobHandler } from "../src/job-processor";
 import {
 	type BullmqWorkerDefinition,
 	forceRunBullmqScheduledWorker,
