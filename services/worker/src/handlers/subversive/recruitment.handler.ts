@@ -186,10 +186,50 @@ export async function getRecruitmentConfig(): Promise<SubversiveRecruitmentConfi
 	return DEFAULT_RECRUITMENT_CONFIG;
 }
 
+const ZERO_RECRUITMENT_RESULT = {
+	scannedWars: 0,
+	completedWars: 0,
+	termedWars: 0,
+	forfeitedWars: 0,
+	candidatesFound: 0,
+};
+
+/**
+ * In-flight guard: BullMQ-scheduled cycles can overlap in principle
+ * (next iteration is created at pickup), and the runner's cooperative
+ * timeout can also orphan a still-running scan. A second concurrent
+ * cycle would double-scan and could double-surface candidates, so
+ * overlapping invocations skip immediately.
+ */
+let recruitmentScanInFlight = false;
+
 /**
  * Runs a single cycle of the ranked war recruitment analyzer.
  */
 export async function runRecruitmentCycle(options?: {
+	force?: boolean;
+}): Promise<{
+	scannedWars: number;
+	completedWars: number;
+	termedWars: number;
+	forfeitedWars: number;
+	candidatesFound: number;
+}> {
+	if (recruitmentScanInFlight) {
+		logger.warn(
+			"Recruitment cycle already in flight; skipping overlapping cycle.",
+		);
+		return { ...ZERO_RECRUITMENT_RESULT };
+	}
+	recruitmentScanInFlight = true;
+	try {
+		return await runRecruitmentCycleInner(options);
+	} finally {
+		recruitmentScanInFlight = false;
+	}
+}
+
+async function runRecruitmentCycleInner(options?: {
 	force?: boolean;
 }): Promise<{
 	scannedWars: number;
@@ -211,14 +251,19 @@ export async function runRecruitmentCycle(options?: {
 			logger.info(
 				"Automated recruitment scanning is paused in settings. Skipping cycle.",
 			);
-			return {
-				scannedWars: 0,
-				completedWars: 0,
-				termedWars: 0,
-				forfeitedWars: 0,
-				candidatesFound: 0,
-			};
+			return { ...ZERO_RECRUITMENT_RESULT };
 		}
+		// Consume-and-clear (WP4 redesign): the scheduler-event worker
+		// arms `forceRun` for both runner and BullMQ force-runs. The
+		// runner used to clear it on post-cycle persistence, but
+		// BullMQ-scheduled cycles have no runner persist step — and a
+		// leaked flag would permanently un-pause scanning. Clear it
+		// the moment this cycle acts on it; a force-run arriving
+		// mid-scan re-arms it for the next cycle.
+		await db
+			.update(workerSchedules)
+			.set({ forceRun: false })
+			.where(eq(workerSchedules.id, WORKER_ID));
 	}
 
 	// Determine if this is initial run.

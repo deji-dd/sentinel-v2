@@ -83,6 +83,7 @@ describe("Subversive Recruitment Worker", () => {
 	let getPlayerStatsSpy: ReturnType<typeof spyOn>;
 	let dbSelectSpy: ReturnType<typeof spyOn>;
 	let dbInsertSpy: ReturnType<typeof spyOn>;
+	let dbUpdateSpy: ReturnType<typeof spyOn>;
 
 	let mockRankedWarsRows: Array<{ id: number }> = [];
 	let mockCandidatesRows: Array<{ warId: number; playerId: number }> = [];
@@ -97,12 +98,14 @@ describe("Subversive Recruitment Worker", () => {
 		excludedFactionIds: [],
 	};
 	let mockState: { init: boolean; cursor: number | null } | null = null;
+	let mockForceRunFlag = false;
 
 	beforeEach(() => {
 		resetRecruitmentCache();
 		mockRankedWarsRows = [];
 		mockCandidatesRows = [];
 		mockState = null;
+		mockForceRunFlag = false;
 		mockConfig = {
 			minStats: 50_000_000,
 			minAttacks: 10,
@@ -154,7 +157,7 @@ describe("Subversive Recruitment Worker", () => {
 								return found ? [{ id: found.id }] : [];
 							}
 							if (table === databaseModule.workerSchedules) {
-								return [{ forceRun: false }];
+								return [{ forceRun: mockForceRunFlag }];
 							}
 							return [];
 						}),
@@ -196,6 +199,23 @@ describe("Subversive Recruitment Worker", () => {
 				}),
 		})) as unknown as typeof databaseModule.db.insert);
 
+		// Mock Drizzle db.update (forceRun consume-and-clear)
+		dbUpdateSpy = spyOn(databaseModule.db, "update").mockImplementation(((
+			table: unknown,
+		) => ({
+			set: (val: Record<string, unknown>) => ({
+				where: async () => {
+					if (
+						table === databaseModule.workerSchedules &&
+						val.forceRun === false
+					) {
+						mockForceRunFlag = false;
+					}
+					return [];
+				},
+			}),
+		})) as unknown as typeof databaseModule.db.update);
+
 		getPlayerStatsSpy = spyOn(
 			tornApiModule,
 			"getPlayerStats",
@@ -215,6 +235,7 @@ describe("Subversive Recruitment Worker", () => {
 		getPlayerStatsSpy?.mockRestore();
 		dbSelectSpy?.mockRestore();
 		dbInsertSpy?.mockRestore();
+		dbUpdateSpy?.mockRestore();
 	});
 
 	it("uses keys from subversive script key pool and returns 0 when no keys are available", async () => {
@@ -227,6 +248,27 @@ describe("Subversive Recruitment Worker", () => {
 		expect(result.scannedWars).toBe(0);
 		expect(result.completedWars).toBe(0);
 		expect(result.candidatesFound).toBe(0);
+	});
+
+	it("paused scan skips without the flag and consumes-and-clears it when armed", async () => {
+		getKeySpy = spyOn(
+			keyPoolModule,
+			"getNextSubversiveUserKey",
+		).mockImplementation(async () => null);
+		mockConfig.autoScanEnabled = false;
+
+		// Paused + no flag: cycle skips at the gate.
+		const skipped = await runRecruitmentCycle();
+		expect(skipped.scannedWars).toBe(0);
+		expect(mockForceRunFlag).toBe(false);
+
+		// Paused + flag armed (as the scheduler-event worker does):
+		// cycle proceeds past the gate and clears the flag itself, so
+		// it cannot leak into later cycles (WP4 consume-and-clear).
+		mockForceRunFlag = true;
+		const forced = await runRecruitmentCycle();
+		expect(forced.scannedWars).toBe(0); // no keys available downstream
+		expect(mockForceRunFlag).toBe(false);
 	});
 
 	it("Niche Case 1: paginates past scheduled wars spanning multiple pages to find completed wars", async () => {

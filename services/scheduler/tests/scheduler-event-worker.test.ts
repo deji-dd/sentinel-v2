@@ -40,13 +40,13 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",
-			data: { payload: { workerName: "bot:monitoring" } },
+			data: { payload: { workerName: "personal:log_manager" } },
 		});
 
 		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "bot:monitoring", forceRun: true }]);
+		expect(inserted).toEqual([{ id: "personal:log_manager", forceRun: true }]);
 		expect(schedulerModule.triggerWorkerByName).toHaveBeenCalledWith(
-			"bot:monitoring",
+			"personal:log_manager",
 		);
 	});
 
@@ -55,14 +55,14 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		const result = await processSchedulerEvent({
 			name: "force_run_worker",
-			data: { payload: { workerName: "bot:monitoring" } },
+			data: { payload: { workerName: "personal:log_manager" } },
 		});
 
 		expect(result.ok).toBe(true);
-		expect(inserted).toEqual([{ id: "bot:monitoring", forceRun: true }]);
+		expect(inserted).toEqual([{ id: "personal:log_manager", forceRun: true }]);
 	});
 
-	test("force_run_worker for a BullMQ-scheduled worker promotes its next tick without arming the DB flag", async () => {
+	test("force_run_worker for a BullMQ-scheduled worker arms the DB flag and promotes its next tick", async () => {
 		const inserted = mockForceRun(true);
 		spies.push(
 			spyOn(bullmqModule, "forceRunBullmqScheduledWorker").mockResolvedValue({
@@ -79,7 +79,9 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		expect(result.ok).toBe(true);
 		expect(result.data).toBe("promoted");
-		expect(inserted).toEqual([]);
+		// The legacy flag is armed first (handler-side gates such as
+		// recruitment's paused-scan bypass consume-and-clear it).
+		expect(inserted).toEqual([{ id: "stocks:ml_health", forceRun: true }]);
 		expect(schedulerModule.triggerWorkerByName).not.toHaveBeenCalled();
 		expect(bullmqModule.forceRunBullmqScheduledWorker).toHaveBeenCalledWith(
 			expect.objectContaining({ id: "stocks:ml_health" }),
@@ -101,7 +103,8 @@ describe("processSchedulerEvent (scheduler-events queue)", () => {
 
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain("Timed out");
-		expect(inserted).toEqual([]);
+		// Flag was armed before the promotion attempt (runner-path parity).
+		expect(inserted).toEqual([{ id: "stocks:ml_health", forceRun: true }]);
 	});
 
 	test("force_run_worker without a workerName is rejected without touching the DB", async () => {
