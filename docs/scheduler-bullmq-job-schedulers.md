@@ -24,15 +24,17 @@
 > the runner is not removed, and the 9 adaptive workers (§2.3) are
 > explicitly out of scope.
 >
-> **Near-term SPOF mitigation (until WP3/WP4):** run a second scheduler
-> replica. Both replicas run timers, but the `scheduled:<worker>` dedupe
-> job ID collapses overlap onto one in-flight cycle, so the pair is safe.
-> Each replica's `/health` now degrades (HTTP 503) when its active
-> runner count drops below the registered worker count — alert on that
-> (and on both replicas being down) rather than discovering a dead
-> scheduler from stale data. Do **not** blindly `upsertJobScheduler` at
+> **Near-term SPOF mitigation (until WP3/WP4):** a second scheduler
+> replica is the candidate, but "the dedupe job ID makes the pair safe"
+> is a hypothesis, not a result — it is gated on the overlap test in
+> §7.2 (force-run exactly-once, `worker_schedules` persistence races and
+> cycle counts under two live replicas are unmeasured). Each replica's
+> `/health` degrades (HTTP 503) when its active runner count drops below
+> the registered worker count. Do **not** blindly `upsertJobScheduler` at
 > boot in any future boot path: the pattern re-upsert drops an overdue
-> pending tick (§3.2, gate G4).
+> pending tick (§3.2, gate G4). The agreed direction — a gated mixture
+> of replica + job schedulers, plus external dead-man alerting — is
+> recorded in §7 (2026-12-07).
 >
 > Prototype harness: `services/scheduler/src/scripts/bullmq-scheduler-prototype.ts`
 > (standalone script, not imported by `services/scheduler/index.ts`; see §5).
@@ -420,8 +422,10 @@ so pattern/tz compatibility is tested, not assumed.
 
 ## 6. Go / no-go criteria and recommended sequence
 
-**Decision today: NO-GO for migrating any production worker. GO for gates
-G3–G4 + G6/G9 as the remaining prerequisite work packages (WP3/WP4).**
+**Decision today: WP3 implemented (§8); wave-1 hourly workers flagged
+ahead of WP4 by operator decision. Remaining before further waves:
+G3 duration evidence (sub-hourly), G5/G6 (WP4), G8 observation +
+rollback drill.**
 "Clearly wins" is currently true only for plain fixed cron on the
 availability axis (§3.1, §5B); failure/deadline semantics are now covered
 by WP1/WP2 (G1/G2 below), but overlap serialisation (§3.4) still has no
@@ -429,17 +433,17 @@ BullMQ equivalent.
 
 ### Hard gates (all must pass before the first production canary)
 
-| Gate                       | Criterion (evidence required)                                                                                                                                                                                                                                                                                 | Status today                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| G1 Failure contract        | Scheduler-origin jobs that return `ok:false` are retried by BullMQ (`attempts`/backoff fire), land in `failed`, and flip health to degraded; runner-origin jobs keep today's `JobResultError`/Sentry behaviour. Re-run of §5 Phase D against the real worker processor shows the return-variant being retried | **Partial (WP1 landed, runner claim corrected)** — processor throws for scheduler-origin jobs and the executor maps _worker-reported_ rejections to `JobResultError` (wait-TTL and Redis/queue infra rejections stay plain errors so the scheduler reports them); unit-tested incl. TTL/infra distinction. But runner-origin jobs still run `attempts: 1`/`removeOnFail: true`, so BullMQ attempts/backoff and lane `failed` counts do **not** fire for them (runner-owned retry; scheduler `/health` `consecutiveFailures` is the signal). Attempts/backoff/bounded retention remain to be carried by WP3 templates and evidenced live. A live Phase-D rerun against Redis is still recommended before the canary |
-| G2 Deadline                | Worker derives the per-worker deadline on pickup when the envelope has none (shared timeout source of truth); cooperative-handler signal fires at budget for a canary-shaped job; long-timeout workers excluded until their budgets are in the map                                                            | **Pass (WP2 landed)** — shared `WORKER_TIMEOUT_BUDGETS_MS` map (all 37 workers, budgets guarded against the registry); worker derives `processedOn + budget` when the envelope has none; signal-timing/stale-pickup tested                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| G3 Overlap                 | For each candidate: p95 handler duration ≪ cadence (from job durations / `worker_state`), or a written idempotency argument for concurrent cycles. Daily/hourly pass trivially; 1-minute crons need the data                                                                                                  | **Unknown** — not yet measured per worker                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| G4 Overdue re-upsert guard | Boot reconcile does not drop an overdue pending tick: if `getJobScheduler().next <= now` and its job is delayed/waiting/active, skip that upsert. Test: worker down → producer restart → worker return ⇒ exactly 1 late run (extends §5B with a producer restart in the gap)                                  | **Fail (by design analysis)** — pattern re-upsert drops it (§3.2); Phase A only covered future `next`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| G5 Force-run path          | API + trigger CLI force-run a migrated canary exactly once, including at a tick boundary; no double side-effect run. `subversive:recruitment` excluded until its DB-flag coupling is redesigned                                                                                                               | **Not prototyped**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| G6 Status parity           | Scheduler `/health` and trigger CLI show migrated workers' schedule/next/last/failure state (synthesised from Redis) or an explicit signed-off exception with replacement alerting on failed jobs                                                                                                             | **Fail** — migrated workers would vanish from `/health`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| G7 Redis durability        | Production Redis persistence/replication confirmed (definitions survive a Redis restart), **or** accepted risk recorded: scheduler boot recreates definitions from the registry and `getJobSchedulersCount` vs expected is alerted                                                                            | **Unknown** — must be verified on the deployment, not assumed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| G8 Canary + rollback       | One low-risk worker migrated (suggested first: `stocks:ml_health` — hourly, plain pattern, short/idempotent scoring, no boot flags) for ≥7 days with tick-time/count/failure comparison vs expected pattern; rollback = `removeJobScheduler` + re-enable the runner registry entry (runner code retained)     | **Pending G1–G7**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| G9 Disable parity          | `DISABLED_WORKERS`/`enabled:false` at boot ⇒ no upsert **and** existing definition removed; tested                                                                                                                                                                                                            | **Not implemented** (no BullMQ boot path exists yet)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Gate                       | Criterion (evidence required)                                                                                                                                                                                                                                                                                 | Status today                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1 Failure contract        | Scheduler-origin jobs that return `ok:false` are retried by BullMQ (`attempts`/backoff fire), land in `failed`, and flip health to degraded; runner-origin jobs keep today's `JobResultError`/Sentry behaviour. Re-run of §5 Phase D against the real worker processor shows the return-variant being retried | **Pass for the BullMQ-template path (WP3)** — processor throws for scheduler-origin jobs and the executor maps _worker-reported_ rejections to `JobResultError` (wait-TTL and Redis/queue infra rejections stay plain errors so the scheduler reports them); unit-tested incl. TTL/infra distinction. But runner-origin jobs still run `attempts: 1`/`removeOnFail: true`, so BullMQ attempts/backoff and lane `failed` counts do **not** fire for them (runner-owned retry; scheduler `/health` `consecutiveFailures` is the signal). Attempts/backoff/bounded retention are carried by the WP3 templates and evidenced by the Phase-D rerun integration test (real processor throw path: attempts fire, failed job retained, next tick still scheduled) |
+| G2 Deadline                | Worker derives the per-worker deadline on pickup when the envelope has none (shared timeout source of truth); cooperative-handler signal fires at budget for a canary-shaped job; long-timeout workers excluded until their budgets are in the map                                                            | **Pass (WP2 landed)** — shared `WORKER_TIMEOUT_BUDGETS_MS` map (all 37 workers, budgets guarded against the registry); worker derives `processedOn + budget` when the envelope has none; signal-timing/stale-pickup tested                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| G3 Overlap                 | For each candidate: p95 handler duration ≪ cadence (from job durations / `worker_state`), or a written idempotency argument for concurrent cycles. Daily/hourly pass trivially; 1-minute crons need the data                                                                                                  | **Unknown** — not yet measured per worker                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| G4 Overdue re-upsert guard | Boot reconcile does not drop an overdue pending tick: if `getJobScheduler().next <= now` and its job is delayed/waiting/active, skip that upsert. Test: worker down → producer restart → worker return ⇒ exactly 1 late run (extends §5B with a producer restart in the gap)                                  | **Pass (WP3)** — guarded reconcile (§8.2) skips matching-but-overdue schedulers whose pending job still exists; integration-tested (worker down → producer restart reconcile → exactly one late run, no burst)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| G5 Force-run path          | API + trigger CLI force-run a migrated canary exactly once, including at a tick boundary; no double side-effect run. `subversive:recruitment` excluded until its DB-flag coupling is redesigned                                                                                                               | **Not prototyped**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| G6 Status parity           | Scheduler `/health` and trigger CLI show migrated workers' schedule/next/last/failure state (synthesised from Redis) or an explicit signed-off exception with replacement alerting on failed jobs                                                                                                             | **Fail** — migrated workers would vanish from `/health`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| G7 Redis durability        | Production Redis persistence/replication confirmed (definitions survive a Redis restart), **or** accepted risk recorded: scheduler boot recreates definitions from the registry and `getJobSchedulersCount` vs expected is alerted                                                                            | **Pass (config-verified 2026-12-07)** — prod Redis runs `--appendonly yes` on the persistent `redis_data` volume (`aof_enabled:1`), so definitions survive a Redis restart; no restart drill performed against prod                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| G8 Canary + rollback       | One low-risk worker migrated (suggested first: `stocks:ml_health` — hourly, plain pattern, short/idempotent scoring, no boot flags) for ≥7 days with tick-time/count/failure comparison vs expected pattern; rollback = `removeJobScheduler` + re-enable the runner registry entry (runner code retained)     | **In progress** — wave-1 hourly workers flagged ahead of WP4 by operator decision (2026-12-07); ≥7-day observation and rollback drill still to complete                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| G9 Disable parity          | `DISABLED_WORKERS`/`enabled:false` at boot ⇒ no upsert **and** existing definition removed; tested                                                                                                                                                                                                            | **Pass (WP3)** — boot reconcile removes definitions for disabled/unflagged registered workers; unit + integration tested (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ### Waves after the gates
 
@@ -495,11 +499,349 @@ BullMQ equivalent.
    service implementing guarded reconcile (absence/pattern-change/overdue
    checks), `removeJobScheduler` for disabled workers, and template options
    (`removeOnComplete: true`, bounded `removeOnFail`, attempts/backoff per
-   worker) — behind a registry flag, default off.
+   worker) — behind a registry flag, default off. **Scoped in §8.**
 4. **WP4 (G5, G6):** force-run via one-off enqueue from the scheduler-event
    consumer (worker-side consumer is a follow-up), `/health` synthesis from
    `getJobSchedulers`, trigger-CLI merge. Canary `stocks:ml_health` (G8)
    only after WP1–WP4.
+
+## 7. Decision (2026-12-07): gated mixture of replica (option 2) + BullMQ job schedulers (option 3)
+
+Direction agreed after the `main` deploy incidents (the
+`scheduled:stocks:ml:train` custom-ID failure kept `stocks:ml:train`
+from ever running and the scheduler unhealthy; a `waitUntilFinished`
+`Missing key … isFinished` race spuriously failed fast boot-time
+cycles). Beszel provides no per-container alerting (verified by the
+operator), and in any case it runs on the same host — it cannot report
+the host's own death. Alerting therefore cannot be the mitigation; it
+is a separate, external concern (§7.2 step 1).
+
+### 7.1 Failure domains — what each option actually covers
+
+| Failure                                          | Single scheduler (today)                                          | + Replica (§7.2 step 2)                                                | + Job schedulers, fixed workers (§7.2 step 3)                                                                      |
+| ------------------------------------------------ | ----------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Scheduler process hang / crash-loop / bad deploy | All cadence lost until restart                                    | Surviving replica keeps ticking (subject to §7.2 overlap-test results) | Fixed workers unaffected (worker advances the schedule, §1); adaptive 9 (§2.3) still lost                          |
+| Host loss                                        | Everything on the host stops; discovered late                     | No change — replica is on the same host                                | No change for fixed ticks (Redis/worker also on the host); all options only gain _detection_ via the dead-man ping |
+| Redis loss                                       | Enqueues fail, runners back off; definitions survive in code + DB | Same                                                                   | Schedule definitions are gone with Redis (§3.1) — G7 must be verified before any migration                         |
+| Postgres loss                                    | Runners keep cycling in-memory; boot/state reads fail             | Same, per replica                                                      | WP3 reconcile at boot needs the DB; ticking itself does not                                                        |
+
+The honest summary: the mixture removes the scheduler _process_ as a
+SPOF for fixed workers (option 3) and for adaptive workers (option 2,
+same-host), and bounds host-loss _detection_ at a few minutes
+(step 1). It does not remove the host, Redis, or Postgres as SPOFs —
+at this project's scale that trade is accepted; multi-host replicas
+are an explicit non-goal (§6).
+
+### 7.2 Sequence
+
+1. **Dead-man alerting (no-regret, do first).** An external ping the
+   scheduler sends only while its internal health is `ok` (e.g. a
+   healthchecks.io-style URL from env, or a Sentry cron monitor).
+   Absence beyond ~2 missed intervals alerts a human for host loss,
+   scheduler death, and wedged-runner cases alike — independent of
+   Beszel and of the host's own survival. Small, self-contained change;
+   no BullMQ semantics involved. **Implemented on this branch:**
+   `HEALTHCHECKS_PING_URL` (scheduler env, unset = disabled) drives a
+   60s success-only ping gated by the same degraded predicate as
+   `/health` (`services/scheduler/src/lib/healthchecks-heartbeat.ts`);
+   activation is setting the env var in prod — the shared
+   `.env.production` file already reaches the scheduler service.
+2. **Dual-replica overlap test (gates option 2).** Two scheduler
+   instances against one Redis + DB (local/staging compose), ≥24h:
+   per-worker executed-cycle counts vs expected cadence (dedupe must
+   collapse overlap, not double-run), force-run exactly-once at a tick
+   boundary (the in-memory `triggerNow` exists on only one replica;
+   the other's pending timer firing just after the forced cycle
+   completes is the double-run risk), `worker_schedules` row churn
+   from two writers, `scheduler-events` competing-consumer behaviour,
+   and kill-one-replica failover time. Cost if it passes: +~80 MiB RAM
+   (measured scheduler RSS) and a handful of Redis clients (prod total
+   measured at 46) — cheap. Until this passes, do not run a prod pair.
+3. **WP3/WP4 per §6** for the 28 fixed workers (18 cron §2.1, 10
+   interval §2.2), canary `stocks:ml_health` (G8), gates G3/G4/G6/G7/G9
+   still to pass. This is what makes the scheduler process itself
+   dispensable for fixed cadence.
+4. **Adaptive self-reschedule (WP5 spike, only if needed).** The 9
+   adaptive workers (§2.3) return their next-run epoch to the runner
+   today; moving that loop into the worker processor (successor
+   enqueued by the worker, with its own serialisation) would retire
+   the runner for them too. Bigger design than WP3/WP4 — deferred
+   unless an adaptive-loop outage actually costs something.
+
+### 7.3 Residual risks accepted under this decision
+
+- Same-host replica protects against process/deploy failure, not host
+  loss; host loss is detected (step 1), not prevented.
+- Redis remains a single point for both ticking and (post-WP3)
+  schedule definitions — G7 verification is the mitigation, plus
+  scheduler boot recreating definitions.
+- Until step 3 lands, the scheduler remains the producer for fixed
+  workers; step 2 only covers its death, not its misbehaviour (e.g.
+  the custom-ID bug class — which is why executor-level regression
+  tests against real BullMQ validation matter).
+
+### 7.4 Adaptive workers after the fixed migration: tiered switches, not one pattern
+
+The 9 adaptive workers (§2.3) each return a handler-computed next-run
+epoch today. BullMQ templates are frozen at upsert time, so they cannot
+express that return directly — but most of the nine only ever choose
+between a small set of cadences. The proposed shape (post-WP3/WP4, when
+guarded reconcile + `removeJobScheduler` + health synthesis already
+exist) is **one active tier scheduler per worker**, toggled by the
+handler itself at the end of each cycle:
+
+- Tiers are ordinary BullMQ job schedulers (`<worker>:tier:<name>`,
+  e.g. `subversive:contract:idle` every 15s / `:active` every 1s).
+  Exactly one tier exists at a time; the handler computes its desired
+  tier from the state it just evaluated (the same signal it uses for
+  today's return value) and, on a change, upserts the new tier and
+  removes the old. The worker service already talks to Redis via
+  `@sentinel/queue`, so a shared `ensureTier` helper there is the
+  natural home; boot seeding (default idle tier if none exists) and
+  `DISABLED_WORKERS` parity (remove _all_ tiers) reuse WP3 reconcile.
+- Continuous cadences quantise **upward** to the next tier, never
+  faster than the formula allows: `torn:territory_activity` (key-pool
+  formula → 5/10/15/30/60s tiers) and `subversive:chain_monitor`
+  (warning-window clamp → 5/10/15/30/60s). Pool/window thresholds
+  change rarely, so switch churn is negligible.
+- The idle tier is the detector: it keeps running at the slow cadence,
+  notices the regime change, and switches up. API pressure profile is
+  unchanged (unlike a single fastest-tier scheduler with handler-side
+  early return, which would poll the attack feeds at 5s forever).
+
+Per-worker fit:
+
+| Worker                            | Shape today                                          | Tier plan                                                                                                                                                                                        |
+| --------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `subversive:personal_attack_feed` | 60s idle / 5s active                                 | Clean 2-tier switch; first candidate                                                                                                                                                             |
+| `subversive:ffscouter_crawler`    | 60s idle / 15s active                                | Clean 2-tier switch                                                                                                                                                                              |
+| `personal:log_manager`            | 60s / 10s while backfilling                          | Clean 2-tier switch                                                                                                                                                                              |
+| `torn:territory_activity`         | Formula from key pool (≥5s floor)                    | Quantised tiers, switch on pool-size boundary                                                                                                                                                    |
+| `subversive:chain_monitor`        | 5s active / 10–60s from window                       | Quantised tiers, switch on window boundary                                                                                                                                                       |
+| `subversive:faction_attack_feed`  | 60s / 5s, plus 300ms burst while catching up         | 2-tier switch; burst becomes in-cycle paging (bounded pages per cycle) instead of a 300ms tier                                                                                                   |
+| `subversive:ranked_war`           | 30s idle / 15s scheduled / 1s active                 | 3 tiers, but the 1s tier loses runner serialisation (next iteration is created at pickup; fast lane concurrency is 4) — needs G3 duration evidence (`p95 ≪ 1s`) or stays runner/self-rescheduled |
+| `subversive:contract`             | 15s idle / 1s active                                 | Same 1s-tier caveat as ranked_war                                                                                                                                                                |
+| `elims:team_tracker`              | 60s off / throughput cadence / Code32 backoff epochs | Last; currently disabled in prod. Backoff paths are handler-internal gates, not tiers                                                                                                            |
+
+Switch-boundary races to prototype (WP3-style, against real Redis):
+removing a scheduler whose next job is already pending, a pending
+old-tier job firing concurrently with the new tier's first job
+(handlers are pollers and mostly idempotent — the attack feed dedupes
+by attack id — but alert-sending handlers need a duplicate check), and
+toggle failure leaving zero tiers (mitigated by the boot/periodic
+reconcile seeding the default tier).
+
+The alternative universal shape — worker processor enqueues its own
+delayed successor from the handler's returned epoch, plus a watchdog
+seeder — preserves today's exact timing and serialisation for the 1s
+tiers, at the cost of a self-perpetuating chain that dies silently if
+a successor enqueue fails. Keep it as the fallback for
+`ranked_war`/`contract` if their G3 evidence fails, rather than
+building it for all nine.
+
+## 8. WP3 scope — guarded reconcile + templates (G4, G9, G1-live evidence)
+
+> **Status (2026-12-07): implemented** on `feat/scheduler-spof-mitigation`.
+> Wave-1 hourly workers (`stocks:ml`, `stocks:ml_health`) are flagged
+> `scheduleSource: "bullmq"` by operator decision, ahead of WP4 — the
+> §8.5 sequencing note below is superseded for wave 1 by that decision.
+> G4/G9/G1-template are evidenced by automated tests (unit + real-Redis
+> integration, incl. the Phase D rerun); G7 is config-verified on prod
+> (AOF + persistent volume; no restart drill performed). Remaining
+> before further waves: WP4 (G5 force-run, G6 status synthesis), G3
+> duration evidence for sub-hourly workers, G8 observation/rollback
+> drill. Force-run for flagged workers returns an explicit unsupported
+> error until WP4.
+
+WP3 is the boot-time BullMQ job-scheduler path. WP3 exit = reconcile +
+templates + partition + disable parity implemented and tested, Phase D
+rerun against real Redis on a template-shaped job, G7 verified on the
+prod Redis config, and G3 measurement started for the wave-1 1-minute
+crons.
+
+### 8.1 Design decisions
+
+**Flag.** `scheduleSource: "runner" | "bullmq"` (default `"runner"`)
+on `WorkerDefinition` (`services/scheduler/src/workers/registry.ts`).
+`filterWorkersForBoot` (disabled/`enabled:false`) runs first, exactly
+as today; the surviving set partitions into runners vs BullMQ-desired.
+Rollback is flipping the flag back — reconcile then _removes_ the
+scheduler (see below) and the runner resumes, so no separate teardown
+path exists.
+
+**Module.** New `services/scheduler/src/lib/bullmq-schedulers.ts`:
+`buildTemplate(def)`, `matchesExisting(existing, template)`,
+`reconcileBullmqSchedulers(desiredDefs, { now, queueForLane })` →
+summary `{created, updated, preservedOverdue, unchanged, removed,
+errors}`. It also holds the desired-ID set (`setBullmqDesiredWorkers` /
+`isBullmqScheduledWorker`) so `scheduler-event-worker.ts` can answer
+for migrated workers without an import cycle (registry imports this
+module; the event worker reads it). No `@sentinel/queue` changes are
+required: `SentinelQueue` already exposes `upsertJobScheduler`,
+`getJobScheduler(s)`, `getJobSchedulersCount`, `removeJobScheduler`,
+and the scheduler already imports the shared lane queues
+(`getFastQueue` etc. from `services/scheduler/index.ts`).
+
+**Template** (`buildTemplate`, per worker definition):
+
+| Field        | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scheduler id | Worker id verbatim (`stocks:ml_health`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Repeat opts  | Cron def → `{pattern, tz: timezone ?? "Etc/UTC"}`; interval def → `{every: seconds * 1000}` (supported by the builder, unused until wave 3)                                                                                                                                                                                                                                                                                                                                                                                            |
+| Job name     | Worker id                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Job data     | Minimal envelope `{name, correlationId: "", payload: {}, enqueuedAt: 0}`. The empty correlation is deliberate: templates are frozen, so a real UUID would stamp one identical correlation on every tick. WP3 includes the tiny worker-side fix (`job.data.correlationId \|\| String(job.id)` in `services/worker/index.ts` + the log-context wrapper in `factories.ts`) so ticks log under their unique `repeat:<worker>:<millis>` id. No `deadlineAt` — WP2 derivation from `WORKER_TIMEOUT_BUDGETS_MS` at pickup covers it (G2 pass) |
+| `attempts`   | `(retryPolicy.maxRetries ?? (cron ? 5 : 3)) + 1` — BullMQ attempts count total tries, runner `maxRetries` counts retries after the first                                                                                                                                                                                                                                                                                                                                                                                               |
+| `backoff`    | `{type: "exponential", delay: retryPolicy.initialBackoffMs ?? (cron ? 60_000 : 10_000)}`. BullMQ exponential has no cap parameter, but at the configured attempt counts the sequence never reaches the runner's `maxBackoffMs` (cron: 60→480s < 1h; interval: 10→40s < 5m; `bounty_finder`: 5→20s < 30s) — asserted per registered policy in a unit test, so the equivalence is checked, not assumed                                                                                                                                   |
+| Retention    | `removeOnComplete: true` (required: a retained job at the next slot collides on the pattern path, §3.4) and `removeOnFail: {count: 100}` (bounded, inspectable in Bull Board; retained failures also feed the existing recent-failed health scans, which is the interim visibility until WP4/G6)                                                                                                                                                                                                                                       |
+
+**Boot wiring** (`services/scheduler/index.ts`): partition inside
+`startRegisteredWorkers` (return shape becomes
+`{startedRunners, bullmqDesired}` — update its callers/tests), then in
+`main()` await `reconcileBullmqSchedulers(...)` before the health
+server starts, bounded by an overall timeout race so a Redis outage
+cannot hang boot. Per-worker failures are captured into the summary
+(and Sentry), never thrown: non-migrated runners must still start.
+Reconcile runs at boot only in WP3 v1; periodic re-reconcile is a
+fast-follow (a Redis flush while the scheduler stays up leaves
+definitions gone until restart — now a recorded, accepted v1 risk).
+
+**Health accounting (minimal, WP3):** `workerCount` becomes
+runners-started + BullMQ-desired; the `degraded` callback also checks
+the last reconcile summary (`present < desired` degrades), and the
+payload gains `bullmqSchedulers: {desired, present, missing}`. Full
+Redis-synthesised status is WP4/G6. Also expose `avgDurationMs` +
+`cycleCount` in the existing runner payload mapping (fields already
+on `RunnerStatus`) — the G3 measurement below feeds off it.
+
+**Force-run during WP3:** for a BullMQ-flagged worker,
+`scheduler-event-worker.ts` returns a clean `ok:false`
+("force-run unsupported until WP4") instead of silently setting the
+DB flag and reporting success while no runner exists to trigger. The
+`forceRun` row write is skipped for migrated workers (it would
+otherwise sit armed and fire on a later rollback — WP4/G5 redesigns
+the whole path).
+
+**`worker_schedules`:** migrated workers stop writing rows; existing
+rows go stale deliberately and are _not_ deleted (rollback boot reads
+them). Trigger-CLI staleness is accepted until WP4/G6.
+
+### 8.2 Reconcile algorithm (gate G4)
+
+Per lane queue, with `now` injected for tests:
+
+```
+desired  = enabled defs with scheduleSource == "bullmq"   (per lane)
+existing = queue.getJobSchedulers(0, count)               (paged if needed)
+byId     = existing keyed by scheduler id (JobSchedulerJson.id)
+
+for def in desired:
+  ex = byId.get(def.id)
+  if !ex:
+      upsert(template)                                   -> created
+  else if !matchesExisting(ex, template):
+      # pattern/every/tz, template name, attempts/backoff/retention.
+      # Data compared on name+payload only (correlation/enqueuedAt are
+      # frozen-template artefacts). Match = skip everything: a blind
+      # re-upsert resets the next slot and, for pattern schedulers,
+      # drops an overdue pending tick (§3.2).
+      upsert(template)                                   -> updated (warn-log ex.next)
+  else if ex.next != null && ex.next <= now:
+      pending = queue.getJob(`repeat:${def.id}:${ex.next}`)
+      state   = pending?.getState()
+      if state in {delayed, waiting, prioritized, waiting-children, active}:
+          skip                                           -> preservedOverdue
+      else:
+          upsert(template)                               -> recreated (warn-log: tick already lost)
+  else:
+      skip                                               -> unchanged
+
+for id in byId:
+  if id in REGISTERED_WORKER_IDS and id not in desiredIds:
+      queue.removeJobScheduler(id)                       -> removed   (G9 + rollback)
+  # foreign scheduler ids (prototypes, other tools) are never touched
+```
+
+Concurrency: two schedulers reconciling simultaneously converge —
+match-skip dominates, and racing upserts of the same id land on the
+same next job id (§5 Phase A). Removal racing an upsert from a stale
+replica is the known dual-replica hazard §7.2 already gates.
+
+### 8.3 `bootRun` workers — explicitly deferred in WP3 v1
+
+No `bootRun` def (`stocks:history`, `stocks:ml:train`) gets flagged
+under WP3. The conditional bootstrap from §3.3/§5 Phase E (scheduler
+absent ⇒ pattern + one delayed one-off under the deduped job id with
+delay = `minInitialDelayMs`) is WP3.1, required before wave 2 flags
+those workers. `skipBootRun` (`stocks:daily_digest`) needs nothing:
+pattern upsert already means "next future tick".
+
+### 8.4 Tests
+
+**Unit** (fake queue implementing `getJobSchedulers`/`upsert`/
+`removeJobScheduler`/`getJob`, following the existing fake patterns in
+`packages/queue/tests`): the full §8.2 decision table — absent→create,
+match+future→skip, match+overdue-pending→preserve,
+match+overdue-missing→recreate, pattern-changed→upsert,
+opts-changed→upsert, disabled→remove, flag-flipped→remove,
+foreign-id→untouched; template mapping (cron/interval, attempts
+defaults + `bounty_finder` custom policy, backoff sequences asserted
+≤ `maxBackoffMs` per registered policy, retention opts); boot
+partition (flagged def starts no runner, others unaffected); health
+degraded when reconcile reports missing.
+
+**Integration** (real Redis, socket-gated like
+`redis-integration.test.ts`, disposable queue names; a new
+`job-schedulers` integration test or an extension of the prototype
+scenarios into assertions):
+
+1. **Phase D rerun (G1-live):** template-shaped job through the real
+   `runQueuedJobHandler` throw path → handler called `attempts`
+   times, job lands `failed` and is retained, next iteration still
+   scheduled, lane `failed` count moves.
+2. **Producer independence:** upsert, close the producer queue,
+   ticks continue (§5B automated).
+3. **G4 scenario:** worker stopped → tick matures overdue → reconcile
+   runs (producer restart) → worker returns ⇒ **exactly one** late
+   run, then future slots; no drop, no burst.
+4. **Disable parity (G9):** reconcile with the worker flipped to
+   runner/disabled ⇒ `removeJobScheduler` ⇒ no further ticks.
+5. **Correlation fallback:** ticks from a template log under distinct
+   `repeat:…` correlation ids (the §8.1 worker-side fix).
+
+**G3 evidence (pre-wave, ops task):** snapshot scheduler `/health`
+(including the new `avgDurationMs`) every 5 min for ≥48h before
+flagging any sub-hourly worker; acceptance per worker: mean duration
+< 10% of cadence and sampled `lastDurationMs` max < 50% of cadence,
+or a written idempotency argument. Hourly/daily canary candidates are
+exempt by period ≫ duration.
+
+**G7 verification (ops task, before any canary flip):** prod Redis
+`INFO persistence` (AOF/persistence enabled, volumes survive container
+restart per `docker-compose.yml`), plus a staging drill: flush →
+scheduler restart → reconcile recreates definitions → ticks resume.
+
+### 8.5 Exit criteria and sequencing
+
+WP3 merges default-off. Exit: unit + integration suites green,
+Phase D rerun evidenced, G7 verified, G3 snapshots started. The
+canary flip (`stocks:ml_health`, §6/G8) remains gated on WP4 (force-run
+G5 + status synthesis G6) unless the operator records a signed
+exception accepting those two gaps for the canary worker — decision
+for the WP4 kickoff, not WP3. Rollback at any later stage is the flag
+flip in §8.1 (one commit + scheduler restart; acceptance: scheduler
+gone from `getJobSchedulers`, exactly one runner tick, no duplicate
+BullMQ tick after removal — note a pending delayed job can still fire
+once if removal races its slot, harmless for the canary's idempotent
+scoring and logged during the canary).
+
+Task order: (1) worker correlation fallback + health payload fields
+(small, independent), (2) registry flag + partition, (3)
+`bullmq-schedulers.ts` reconcile + template builder, (4) boot wiring
+
+- health accounting + force-run guard, (5) unit tests, (6)
+  integration tests incl. Phase D rerun, (7) G7 prod verification,
+  (8) G3 snapshot collection (runs in background). Tasks 1–6 are the
+  code deliverable; 7–8 are evidence gates for the eventual flip.
 
 ## Appendix A — audit trail
 

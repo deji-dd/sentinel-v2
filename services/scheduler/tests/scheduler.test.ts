@@ -179,6 +179,51 @@ describe("ScheduledRunner Engine", () => {
 		runner.stop();
 	});
 
+	test("backs off beyond the cadence for fast interval workers instead of retrying at cadence", async () => {
+		let callCount = 0;
+		const runner = new ScheduledRunner({
+			worker: "test:fast-interval-backoff",
+			schedule: { type: "interval", seconds: 1 },
+			retryPolicy: {
+				maxRetries: 5,
+				initialBackoffMs: 600,
+				maxBackoffMs: 5_000,
+			},
+			executor: handlerExecutor(async () => {
+				callCount++;
+				throw new Error("Simulated failure");
+			}),
+		});
+
+		runner.triggerNow();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const first = runner.getStatus();
+		expect(first.consecutiveFailures).toBe(1);
+		// First retry ≈600ms backoff (under the 1s cadence).
+		if (first.nextRunAt) {
+			const diff = first.nextRunAt - Date.now();
+			expect(diff).toBeGreaterThan(400);
+			expect(diff).toBeLessThan(1_100);
+		}
+
+		// Wait for the retry to fire and fail again (≈600ms later).
+		const deadline = Date.now() + 4_000;
+		while (callCount < 2 && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		expect(callCount).toBe(2);
+		const second = runner.getStatus();
+		expect(second.consecutiveFailures).toBe(2);
+		// Second retry ≈1200ms backoff — BEYOND the 1s cadence. The old
+		// min(cadence, backoff) cap pinned this at 1000ms (no backoff).
+		if (second.nextRunAt) {
+			const diff = second.nextRunAt - Date.now();
+			expect(diff).toBeGreaterThan(1_000);
+			expect(diff).toBeLessThan(1_600);
+		}
+		runner.stop();
+	});
+
 	test("holds the retry for the execution budget when a cycle times out", async () => {
 		let callCount = 0;
 		const runner = new ScheduledRunner({

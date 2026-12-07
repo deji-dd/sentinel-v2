@@ -168,7 +168,9 @@ const ORIGINAL_STARTER_SCHEDULES: Record<string, WorkerDefinition["schedule"]> =
 
 describe("Worker Registry", () => {
 	test("starts all registered background workers with staggered boot delays", async () => {
-		const count = await startRegisteredWorkers({ staggerMs: 1 });
+		const { startedRunners: count } = await startRegisteredWorkers({
+			staggerMs: 1,
+		});
 		expect(count).toBeGreaterThanOrEqual(1);
 	});
 
@@ -176,9 +178,15 @@ describe("Worker Registry", () => {
 		const orig = process.env.DISABLED_WORKERS;
 		try {
 			process.env.DISABLED_WORKERS = "system:maintenance,torn:territory_data";
-			const count = await startRegisteredWorkers({ staggerMs: 1 });
+			const { startedRunners: count } = await startRegisteredWorkers({
+				staggerMs: 1,
+			});
 			const expectedCount =
-				REGISTERED_WORKERS.filter((w) => w.enabled !== false).length - 2;
+				REGISTERED_WORKERS.filter((w) => w.enabled !== false).length -
+				2 -
+				REGISTERED_WORKERS.filter(
+					(w) => w.enabled !== false && w.scheduleSource === "bullmq",
+				).length;
 			expect(count).toBe(expectedCount);
 		} finally {
 			if (orig === undefined) {
@@ -195,10 +203,14 @@ describe("Worker Registry", () => {
 		try {
 			process.env.NODE_ENV = "development";
 			delete process.env.DISABLED_WORKERS;
-			const count = await startRegisteredWorkers({ staggerMs: 1 });
-			const expectedCount = REGISTERED_WORKERS.filter(
-				(w) => w.enabled !== false,
-			).length;
+			const { startedRunners: count } = await startRegisteredWorkers({
+				staggerMs: 1,
+			});
+			const expectedCount =
+				REGISTERED_WORKERS.filter((w) => w.enabled !== false).length -
+				REGISTERED_WORKERS.filter(
+					(w) => w.enabled !== false && w.scheduleSource === "bullmq",
+				).length;
 			expect(count).toBe(expectedCount);
 		} finally {
 			if (origDisabled === undefined) {
@@ -393,9 +405,20 @@ describe("Worker Registry", () => {
 
 		try {
 			delete process.env.DISABLED_WORKERS;
-			const count = await startRegisteredWorkers({ staggerMs: 1 });
+			const { startedRunners: count, bullmqWorkers } =
+				await startRegisteredWorkers({
+					staggerMs: 1,
+				});
 
 			expect(seen.size).toBe(count);
+			// BullMQ-flagged workers (WP3 wave 1) get no runner; they are
+			// returned for the boot reconcile instead.
+			expect(bullmqWorkers.map((w) => w.id)).toEqual([
+				"stocks:ml",
+				"stocks:ml_health",
+			]);
+			expect(seen.get("stocks:ml")).toBeUndefined();
+			expect(seen.get("stocks:ml_health")).toBeUndefined();
 			expect(seen.get("system:retention")).toBeInstanceOf(QueuedExecutor);
 			expect(seen.get("torn:territory_data")).toBeInstanceOf(QueuedExecutor);
 			expect(seen.get("torn:references")).toBeInstanceOf(QueuedExecutor);
@@ -430,9 +453,9 @@ describe("Worker Registry", () => {
 			);
 			expect(seen.get("stocks:engine")).toBeInstanceOf(QueuedExecutor);
 			expect(seen.get("stocks:history")).toBeInstanceOf(QueuedExecutor);
-			expect(seen.get("stocks:ml")).toBeInstanceOf(QueuedExecutor);
+			// stocks:ml is BullMQ-scheduled (asserted absent above).
 			expect(seen.get("stocks:ml:train")).toBeInstanceOf(QueuedExecutor);
-			expect(seen.get("stocks:ml_health")).toBeInstanceOf(QueuedExecutor);
+			// stocks:ml_health is BullMQ-scheduled (asserted absent above).
 			expect(seen.get("stocks:accounting")).toBeInstanceOf(QueuedExecutor);
 			expect(seen.get("stocks:alerts")).toBeInstanceOf(QueuedExecutor);
 			expect(seen.get("stocks:daily_digest")).toBeInstanceOf(QueuedExecutor);
