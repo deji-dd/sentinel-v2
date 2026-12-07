@@ -672,6 +672,15 @@ building it for all nine.
 > flagged — 18 of 35 active workers tick from Redis. Remaining
 > runners: the fixed-interval ten (incl. recruitment's forceRun-flag
 > coupling) and the 9 adaptive workers (§7.4).
+> **Update (fixed-interval wave):** the nine active fixed-interval
+> workers are flagged (monitoring/state/auditors/target-finder on
+> prod duration evidence; retal/hit_counter/attack_validator are
+> subscription-ensure no-ops at ~4–6ms; snapshot_ingestion moved to
+> the fixed 05:00 UTC cron slot). Recruitment migrated with its
+> redesign: handler consume-and-clears the forceRun flag and skips
+> overlapping scans. 27 of 35 active workers tick from Redis; the
+> only remaining runners are the 8 active adaptive workers (§7.4)
+> plus the two env-disabled elims workers.
 > **Operator decisions (2026-12-07):** snapshot_ingestion migrates to
 > an explicit daily cron at 05:00 UTC (after the 04:00 maintenance
 > window); recruitment's forceRun-flag coupling gets redesigned

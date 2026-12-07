@@ -125,6 +125,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "bot:monitoring",
 		lane: "standard",
+		// Fixed-interval wave: prod avg ~10ms vs 60s slot interval.
+		scheduleSource: "bullmq",
 		description: "1-minute faction member hospital and state monitor",
 		schedule: { type: "interval", seconds: 60 },
 	},
@@ -138,6 +140,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "personal:state",
 		lane: "standard",
+		// Fixed-interval wave: prod avg ~128ms vs 300s slot interval.
+		scheduleSource: "bullmq",
 		description: "5-minute personal states, cooldowns, and travel monitor",
 		schedule: { type: "interval", seconds: 300 },
 	},
@@ -166,6 +170,10 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:recruitment",
 		lane: "standard",
+		// Fixed-interval wave: forceRun flag redesign landed
+		// (handler consume-and-clear + in-flight guard in worker).
+		// Prod paused-path cycle ~286ms vs 300s slot interval.
+		scheduleSource: "bullmq",
 		description:
 			"5-minute ranked war recruitment scanner and termed war filtering engine",
 		schedule: { type: "interval", seconds: 300 },
@@ -192,6 +200,9 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:membership_auditor",
 		lane: "standard",
+		// Fixed-interval wave: 900s slot interval vs 5m timeout budget
+		// bounds any worst-case cycle well under the cadence.
+		scheduleSource: "bullmq",
 		description:
 			"15-minute Subversive family membership auditor (2013 Subversive Alliance, 27312 SA Succession) against each user's own faction roster",
 		schedule: { type: "interval", seconds: 900 },
@@ -199,6 +210,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:target_finder",
 		lane: "standard",
+		// Fixed-interval wave: prod avg ~399ms vs 900s slot interval.
+		scheduleSource: "bullmq",
 		description:
 			"15-minute Subversive Alliance target maintenance, expired hospital status cleaner and stat enricher",
 		schedule: { type: "interval", seconds: 900 },
@@ -222,9 +235,13 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:snapshot_ingestion",
 		lane: "slow",
+		// Fixed-interval wave: operator picked a fixed daily slot
+		// (05:00 UTC, after the 04:00 maintenance window) instead of
+		// the boot-anchored 86400s interval.
+		scheduleSource: "bullmq",
 		description:
 			"Daily Torn active players snapshot CSV ingestion and filtering engine",
-		schedule: { type: "interval", seconds: 86400 },
+		schedule: { type: "cron", pattern: "0 5 * * *", timezone: "Etc/UTC" },
 	},
 	{
 		id: "stocks:engine",
@@ -377,6 +394,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:retal_tracker",
 		lane: "fast",
+		// Fixed-interval wave: subscription-ensure cycle, prod ~5ms.
+		scheduleSource: "bullmq",
 		description:
 			"Event-driven Retal badge tracker: opponents that struck a family member within the last 5 minutes, scoped to the current ranked war",
 		schedule: { type: "interval", seconds: 5 },
@@ -384,6 +403,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:hit_counter",
 		lane: "fast",
+		// Fixed-interval wave: subscription-ensure cycle, prod ~4ms.
+		scheduleSource: "bullmq",
 		description:
 			"Event-driven ranked war hit counter tracking each member's landed hits this war, consumed by the userscript scorecard",
 		schedule: { type: "interval", seconds: 60 },
@@ -391,6 +412,8 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 	{
 		id: "subversive:attack_validator",
 		lane: "fast",
+		// Fixed-interval wave: subscription-ensure cycle, prod ~6ms.
+		scheduleSource: "bullmq",
 		description:
 			"Event-driven mercenary hit validation engine consuming the shared faction attack feed",
 		schedule: { type: "interval", seconds: 30 },

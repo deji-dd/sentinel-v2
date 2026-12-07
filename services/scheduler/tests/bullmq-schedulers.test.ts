@@ -210,8 +210,14 @@ describe("BullMQ registry partition", () => {
 			"torn:territory_data",
 			"torn:references",
 			"bot:verification",
+			"bot:monitoring",
+			"personal:state",
 			"personal:reference_sync",
+			"subversive:recruitment",
 			"subversive:bounty_finder",
+			"subversive:membership_auditor",
+			"subversive:target_finder",
+			"subversive:snapshot_ingestion",
 			"stocks:engine",
 			"stocks:history",
 			"stocks:ml",
@@ -223,9 +229,12 @@ describe("BullMQ registry partition", () => {
 			"stocks:reconcile",
 			"subversive:stock_alerts",
 			"subversive:shoplifting_alerts",
+			"subversive:retal_tracker",
+			"subversive:hit_counter",
+			"subversive:attack_validator",
 		]);
 		expect(isBullmqScheduledWorker("stocks:ml_health")).toBe(true);
-		expect(isBullmqScheduledWorker("bot:monitoring")).toBe(false);
+		expect(isBullmqScheduledWorker("personal:log_manager")).toBe(false);
 		expect(isBullmqScheduledWorker("no:such_worker")).toBe(false);
 	});
 
@@ -240,8 +249,14 @@ describe("BullMQ registry partition", () => {
 				"torn:territory_data",
 				"torn:references",
 				"bot:verification",
+				"bot:monitoring",
+				"personal:state",
 				"personal:reference_sync",
+				"subversive:recruitment",
 				"subversive:bounty_finder",
+				"subversive:membership_auditor",
+				"subversive:target_finder",
+				"subversive:snapshot_ingestion",
 				"stocks:engine",
 				"stocks:history",
 				"stocks:ml",
@@ -252,6 +267,9 @@ describe("BullMQ registry partition", () => {
 				"stocks:reconcile",
 				"subversive:stock_alerts",
 				"subversive:shoplifting_alerts",
+				"subversive:retal_tracker",
+				"subversive:hit_counter",
+				"subversive:attack_validator",
 			]);
 		} finally {
 			if (orig === undefined) delete process.env.DISABLED_WORKERS;

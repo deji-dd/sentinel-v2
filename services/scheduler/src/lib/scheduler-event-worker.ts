@@ -16,6 +16,17 @@ import { triggerWorkerByName } from "./scheduler";
 
 const logger = new Logger("Scheduler", "SchedulerEvents");
 
+/** Arms the legacy `forceRun` DB flag consumed by handler-side gates (recruitment). */
+async function persistForceRunFlag(workerName: string): Promise<void> {
+	await db
+		.insert(workerSchedules)
+		.values({ id: workerName, forceRun: true })
+		.onConflictDoUpdate({
+			target: workerSchedules.id,
+			set: { forceRun: true },
+		});
+}
+
 /**
  * Applies one scheduler-event job. Exported for tests; the consumer below
  * is the production entry point.
@@ -44,8 +55,11 @@ export async function processSchedulerEvent(job: {
 			// BullMQ-scheduled workers have no in-memory runner to trigger:
 			// promote their next scheduled tick instead (WP4, gate G5 —
 			// see forceRunBullmqScheduledWorker for the exact semantics).
-			// The DB `forceRun` flag is a runner-only mechanism and is
-			// deliberately not armed here.
+			// The DB `forceRun` flag is still armed first (as on the
+			// runner path below): handler-side gates (recruitment's
+			// paused-scan bypass) read it, and the recruitment handler
+			// now consumes-and-clears it itself since BullMQ cycles
+			// have no runner persist step to clear it.
 			if (isBullmqScheduledWorker(workerName)) {
 				const definition = getBullmqScheduledWorker(workerName);
 				if (!definition) {
@@ -55,6 +69,7 @@ export async function processSchedulerEvent(job: {
 					};
 				}
 				try {
+					await persistForceRunFlag(workerName);
 					const result = await forceRunBullmqScheduledWorker(definition);
 					logger.info(
 						`Force-run for BullMQ worker '${workerName}': ${result.action}.`,
@@ -72,13 +87,7 @@ export async function processSchedulerEvent(job: {
 				}
 			}
 			try {
-				await db
-					.insert(workerSchedules)
-					.values({ id: workerName, forceRun: true })
-					.onConflictDoUpdate({
-						target: workerSchedules.id,
-						set: { forceRun: true },
-					});
+				await persistForceRunFlag(workerName);
 
 				logger.info(`Set forceRun = true for worker '${workerName}'.`);
 
