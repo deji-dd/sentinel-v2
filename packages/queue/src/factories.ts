@@ -112,7 +112,10 @@ export function getSlowQueue(): SentinelQueue {
  * trigger after the job finishes always publishes a fresh job.
  */
 export function oneOffJobId(dedupeId: string): string {
-	return `oneoff:${dedupeId}`;
+	// Dash-encoded like `scheduledJobId` (executors.ts): BullMQ rejects
+	// custom IDs containing ":" unless they split into exactly 3 parts,
+	// so `oneoff:<dedupeId>` (2 parts) threw on every enqueue.
+	return `oneoff-${dedupeId.replaceAll(":", "-")}`;
 }
 
 export type EnqueueOneOffJobOptions = {

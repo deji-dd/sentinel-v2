@@ -72,9 +72,11 @@ export function getWorkerTimeoutBudgetMs(worker: string): number | undefined {
 
 /**
  * Whether a BullMQ job is scheduler-origin — produced by the scheduler
- * runner (`scheduled:<worker>` job id) or by a BullMQ job scheduler
- * (`repeatJobKey` set, job id `repeat:<schedulerId>:<millis>`). One-off
- * jobs (`oneoff:<dedupeId>`) and event/RPC jobs are not scheduler-origin.
+ * runner (`scheduled-<worker>` job id; the legacy `scheduled:<worker>`
+ * form is also accepted for jobs enqueued before the dash encoding) or
+ * by a BullMQ job scheduler (`repeatJobKey` set, job id
+ * `repeat:<schedulerId>:<millis>`). One-off jobs (`oneoff-<dedupeId>`)
+ * and event/RPC jobs are not scheduler-origin.
  *
  * WP1 (gate G1): only scheduler-origin failures are thrown by the worker
  * processor, so BullMQ failed-state fires for scheduled cycles without
@@ -89,7 +91,10 @@ export function isSchedulerOriginJob(job: {
 	repeatJobKey?: string | null;
 }): boolean {
 	if (job.repeatJobKey) return true;
-	return typeof job.id === "string" && job.id.startsWith("scheduled:");
+	return (
+		typeof job.id === "string" &&
+		(job.id.startsWith("scheduled:") || job.id.startsWith("scheduled-"))
+	);
 }
 
 /**
