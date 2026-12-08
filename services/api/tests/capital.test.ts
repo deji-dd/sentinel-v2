@@ -9,6 +9,7 @@ import {
 	capitalFills,
 	capitalInvestments,
 	capitalInvestors,
+	capitalNavSnapshots,
 	capitalOrders,
 	capitalPayoutObligations,
 	capitalTransactions,
@@ -961,15 +962,17 @@ describe("capital API", () => {
 		}
 	});
 
-	test("days running counts from the first opened position", async () => {
+	test("days running and unit price history start at the first opened position", async () => {
 		const before = await app.handle(
 			new Request("http://localhost/v2/capital/public?book=paper"),
 		);
 		expect(before.status).toBe(200);
 		const beforeBody = (await before.json()) as {
 			summary: { daysRunning: number | null };
+			performance: Array<{ capturedAtIso: string }>;
 		};
 		expect(beforeBody.summary.daysRunning).toBeNull();
+		expect(beforeBody.performance).toEqual([]);
 
 		const openedAt = new Date(Date.now() - (10 * 86_400_000 + 7_200_000));
 		const [fill] = await db
@@ -985,6 +988,40 @@ describe("capital API", () => {
 				occurredAt: openedAt,
 			})
 			.returning();
+		// Daily snapshots bracket the first buy: the day before it opened is
+		// idle book history and must not appear in the chart, while the bucket
+		// containing the fill is the first plotted point.
+		const bucket = new Date(
+			Date.UTC(
+				openedAt.getUTCFullYear(),
+				openedAt.getUTCMonth(),
+				openedAt.getUTCDate(),
+			),
+		);
+		const beforeBucket = new Date(bucket.getTime() - 86_400_000);
+		const afterBucket = new Date(bucket.getTime() + 86_400_000);
+		const snapshot = (capturedAt: Date, navPerUnit: string) => ({
+			book: "paper" as const,
+			capturedAt,
+			granularity: "daily",
+			cash: "100",
+			positionsValue: "0",
+			totalValue: "100",
+			unitsOutstanding: "100",
+			navPerUnit,
+			investedCapital: "100",
+			cumulativePayouts: "0",
+			cumulativeFees: "0",
+			investorCount: 0,
+		});
+		const snapshotRows = await db
+			.insert(capitalNavSnapshots)
+			.values([
+				snapshot(beforeBucket, "1"),
+				snapshot(bucket, "1.01"),
+				snapshot(afterBucket, "1.02"),
+			])
+			.returning();
 		try {
 			const after = await app.handle(
 				new Request("http://localhost/v2/capital/public?book=paper"),
@@ -992,9 +1029,22 @@ describe("capital API", () => {
 			expect(after.status).toBe(200);
 			const afterBody = (await after.json()) as {
 				summary: { daysRunning: number | null };
+				performance: Array<{ capturedAtIso: string; navPerUnit: string }>;
 			};
 			expect(afterBody.summary.daysRunning).toBe(10);
+			expect(afterBody.performance[0]?.capturedAtIso).toBe(
+				bucket.toISOString(),
+			);
+			expect(
+				afterBody.performance.map((point) => point.capturedAtIso),
+			).not.toContain(beforeBucket.toISOString());
 		} finally {
+			await db.delete(capitalNavSnapshots).where(
+				inArray(
+					capitalNavSnapshots.id,
+					snapshotRows.map((row) => row.id),
+				),
+			);
 			if (fill) {
 				await db.delete(capitalFills).where(eq(capitalFills.id, fill.id));
 			}
