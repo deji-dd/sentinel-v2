@@ -2,6 +2,7 @@ import type {
 	CapitalBook,
 	CapitalLiveSnapshot,
 	CapitalLiveView,
+	CapitalPerformanceGranularity,
 } from "@sentinel/schemas";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -12,7 +13,7 @@ const MAX_RECONNECT_MS = 15_000;
 function streamUrl(
 	view: CapitalLiveView,
 	book: CapitalBook,
-	granularity?: "hourly" | "daily",
+	granularity?: CapitalPerformanceGranularity,
 ): string {
 	const url = new URL(apiBaseUrl);
 	url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -26,7 +27,7 @@ function streamUrl(
 interface UseCapitalLiveOptions<T> {
 	view: CapitalLiveView;
 	book?: CapitalBook;
-	granularity?: "hourly" | "daily";
+	granularity?: CapitalPerformanceGranularity;
 	enabled?: boolean;
 	onSnapshot: (data: T, updatedAt: number) => void;
 }

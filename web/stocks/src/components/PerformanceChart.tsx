@@ -1,4 +1,7 @@
-import type { CapitalPerformancePoint } from "@sentinel/schemas";
+import type {
+	CapitalPerformanceGranularity,
+	CapitalPerformancePoint,
+} from "@sentinel/schemas";
 import {
 	Area,
 	AreaChart,
@@ -14,9 +17,9 @@ import { EmptyState } from "./ui";
 
 function formatPointTime(
 	value: string,
-	granularity: "hourly" | "daily",
+	granularity: CapitalPerformanceGranularity,
 ): string {
-	if (granularity === "hourly") {
+	if (granularity !== "daily") {
 		const date = new Date(value);
 		if (!Number.isFinite(date.getTime())) return "—";
 		return date.toLocaleString("en-US", {
@@ -70,7 +73,7 @@ export function PerformanceChart({
 }: {
 	points: CapitalPerformancePoint[];
 	label?: string;
-	granularity?: "hourly" | "daily";
+	granularity?: CapitalPerformanceGranularity;
 }) {
 	const data = points.map((point) => ({
 		date: point.capturedAtIso,
@@ -79,9 +82,11 @@ export function PerformanceChart({
 	const yDomain = navDomain(points);
 	if (data.length < 2) {
 		const desc =
-			granularity === "hourly"
-				? "The chart appears after the first few hourly snapshots."
-				: "The chart appears after the first few daily snapshots.";
+			granularity === "minute"
+				? "The chart appears after the first few minute snapshots."
+				: granularity === "hourly"
+					? "The chart appears after the first few hourly snapshots."
+					: "The chart appears after the first few daily snapshots.";
 		return <EmptyState title="Not enough history yet" description={desc} />;
 	}
 	return (

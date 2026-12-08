@@ -9,9 +9,11 @@ import {
 	capitalFills,
 	capitalInvestments,
 	capitalInvestors,
+	capitalMarketCandles,
 	capitalNavSnapshots,
 	capitalOrders,
 	capitalPayoutObligations,
+	capitalPositions,
 	capitalTransactions,
 	db,
 	eq,
@@ -1048,6 +1050,197 @@ describe("capital API", () => {
 			if (fill) {
 				await db.delete(capitalFills).where(eq(capitalFills.id, fill.id));
 			}
+		}
+	});
+
+	test("minute unit price history covers the last 24 hours from the first position", async () => {
+		const minute = 60_000;
+		const floorMinute = (at: number) =>
+			new Date(Math.floor(at / minute) * minute);
+		const now = Date.now();
+		const firstBuyAt = new Date(
+			floorMinute(now - 30 * 60 * minute).getTime() + 15_000,
+		);
+		const [fill] = await db
+			.insert(capitalFills)
+			.values({
+				book: "paper",
+				stockId: 9_000_301,
+				side: "buy",
+				shares: 10,
+				price: "10.000000",
+				notional: "100.000000",
+				source: "manual",
+				occurredAt: firstBuyAt,
+			})
+			.returning();
+		const snapshot = (capturedAt: Date, navPerUnit: string) => ({
+			book: "paper" as const,
+			capturedAt,
+			granularity: "minute",
+			cash: "100",
+			positionsValue: "0",
+			totalValue: "100",
+			unitsOutstanding: "100",
+			navPerUnit,
+			investedCapital: "100",
+			cumulativePayouts: "0",
+			cumulativeFees: "0",
+			investorCount: 0,
+		});
+		const atBuyBucket = floorMinute(firstBuyAt.getTime());
+		const outsideWindow = floorMinute(now - 25 * 60 * minute);
+		const twoHoursAgo = floorMinute(now - 2 * 60 * minute);
+		const oneHourAgo = floorMinute(now - 60 * minute);
+		const snapshotRows = await db
+			.insert(capitalNavSnapshots)
+			.values([
+				snapshot(atBuyBucket, "1"),
+				snapshot(outsideWindow, "1.01"),
+				snapshot(twoHoursAgo, "1.02"),
+				snapshot(oneHourAgo, "1.03"),
+			])
+			.returning();
+		try {
+			const response = await app.handle(
+				new Request(
+					"http://localhost/v2/capital/public?book=paper&granularity=minute",
+				),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				performance: Array<{ capturedAtIso: string; navPerUnit: string }>;
+			};
+			const captured = body.performance.map((point) => point.capturedAtIso);
+			expect(captured).toContain(twoHoursAgo.toISOString());
+			expect(captured).toContain(oneHourAgo.toISOString());
+			expect(captured).not.toContain(atBuyBucket.toISOString());
+			expect(captured).not.toContain(outsideWindow.toISOString());
+			expect(body.performance[0]?.capturedAtIso).toBe(
+				twoHoursAgo.toISOString(),
+			);
+		} finally {
+			await db.delete(capitalNavSnapshots).where(
+				inArray(
+					capitalNavSnapshots.id,
+					snapshotRows.map((row) => row.id),
+				),
+			);
+			if (fill) {
+				await db.delete(capitalFills).where(eq(capitalFills.id, fill.id));
+			}
+		}
+	});
+
+	test("position unrealized P/L history replays fills over minute closes", async () => {
+		const stockId = 9_000_302;
+		const minute = 60_000;
+		const base = Math.floor((Date.now() - 4 * minute) / minute) * minute;
+		const at = (offsetMinutes: number, extraMs = 0) =>
+			new Date(base + offsetMinutes * minute + extraMs);
+		try {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
+
+			await db.insert(capitalPositions).values({
+				book: "paper",
+				stockId,
+				shares: 50,
+				costBasis: "500.500000",
+				realized: "99.000000",
+				entryPrice: "10.000000",
+				openedAt: at(0, 30_000),
+			});
+			await db.insert(capitalFills).values([
+				{
+					book: "paper",
+					stockId,
+					side: "buy",
+					shares: 100,
+					price: "10.000000",
+					notional: "1000.000000",
+					fees: "1.000000",
+					source: "manual",
+					occurredAt: at(0, 30_000),
+				},
+				{
+					book: "paper",
+					stockId,
+					side: "sell",
+					shares: 50,
+					price: "12.000000",
+					notional: "600.000000",
+					fees: "0.500000",
+					source: "manual",
+					occurredAt: at(2, 30_000),
+				},
+			]);
+			const candle = (offsetMinutes: number, close: string) => ({
+				stockId,
+				intervalMinutes: 1,
+				bucketStart: at(offsetMinutes),
+				open: close,
+				high: close,
+				low: close,
+				close,
+				shares: 1000,
+				investors: 10,
+			});
+			await db
+				.insert(capitalMarketCandles)
+				.values([
+					candle(0, "10.500000"),
+					candle(1, "11.000000"),
+					candle(2, "12.000000"),
+					candle(3, "9.000000"),
+				]);
+
+			const response = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/public/positions/${stockId}/pnl-history?book=paper`,
+				),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				success: boolean;
+				stockId: number;
+				sampled: boolean;
+				points: Array<{
+					capturedAtIso: string;
+					unrealizedPnl: string;
+					unrealizedPnlPct: number | null;
+					shares: number;
+				}>;
+			};
+			expect(body.success).toBe(true);
+			expect(body.stockId).toBe(stockId);
+			expect(body.sampled).toBe(false);
+			expect(body.points).toHaveLength(4);
+			// Minute 0: 100 × $10.50 − ($1,000 + $1) = $49.
+			expect(Number(body.points[0]?.unrealizedPnl)).toBeCloseTo(49, 4);
+			expect(body.points[0]?.shares).toBe(100);
+			// Minute 2: the 50-share sale lands first — 50 × $12 − $500.50.
+			expect(Number(body.points[2]?.unrealizedPnl)).toBeCloseTo(99.5, 4);
+			expect(body.points[2]?.shares).toBe(50);
+			// Minute 3: 50 × $9 − $500.50 = −$50.50 (below break-even).
+			expect(Number(body.points[3]?.unrealizedPnl)).toBeCloseTo(-50.5, 4);
+			expect(body.points[3]?.unrealizedPnlPct).toBeCloseTo(
+				(-50.5 / 500.5) * 100,
+				4,
+			);
+		} finally {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
 		}
 	});
 });

@@ -1,17 +1,30 @@
 import {
 	CAPITAL_APR_MIN_DAYS,
 	CAPITAL_TRADES_PAGE_SIZE,
+	type CapitalPerformanceGranularity,
+	type CapitalPositionPnlHistory,
+	type CapitalPositionView,
 	type CapitalPublicOverview,
 	type CapitalPublicTrade,
 	type CapitalPublicTradesPage,
 } from "@sentinel/schemas";
-import { ArrowUpRight, TrendingUp } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import {
+	ArrowUpRight,
+	ChevronDown,
+	ChevronRight,
+	TrendingUp,
+} from "lucide-react";
+import { Fragment, lazy, Suspense, useEffect, useState } from "react";
 
-// Lazy: pulls in recharts; keep it out of the initial bundle.
+// Lazy: pull in recharts; keep it out of the initial bundle.
 const PerformanceChart = lazy(() =>
 	import("../components/PerformanceChart").then((m) => ({
 		default: m.PerformanceChart,
+	})),
+);
+const PositionPnlChart = lazy(() =>
+	import("../components/PositionPnlChart").then((m) => ({
+		default: m.PositionPnlChart,
 	})),
 );
 import {
@@ -90,7 +103,9 @@ function BookOverview({ book }: { book: Book }) {
 	const [data, setData] = useState<CapitalPublicOverview | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
-	const [granularity, setGranularity] = useState<"hourly" | "daily">("daily");
+	const [granularity, setGranularity] =
+		useState<CapitalPerformanceGranularity>("hourly");
+	const [expandedStockId, setExpandedStockId] = useState<number | null>(null);
 	const [tradesPage, setTradesPage] = useState(1);
 	const [pagedTrades, setPagedTrades] = useState<CapitalPublicTrade[] | null>(
 		null,
@@ -137,6 +152,7 @@ function BookOverview({ book }: { book: Book }) {
 	useEffect(() => {
 		setTradesPage(1);
 		setPagedTrades(null);
+		setExpandedStockId(null);
 	}, [book]);
 
 	useEffect(() => {
@@ -166,6 +182,9 @@ function BookOverview({ book }: { book: Book }) {
 			cancelled = true;
 		};
 	}, [book, tradesPage]);
+
+	const togglePosition = (stockId: number) =>
+		setExpandedStockId((current) => (current === stockId ? null : stockId));
 
 	if (loading)
 		return (
@@ -254,27 +273,34 @@ function BookOverview({ book }: { book: Book }) {
 							<SectionCard
 								title="Unit price history"
 								description={
-									granularity === "hourly"
+									granularity === "minute"
 										? isPaper
-											? "Simulated unit price — hourly snapshots (last 7 days)."
-											: "Unit price (NAV per unit) — hourly snapshots (last 7 days)."
-										: isPaper
-											? "Simulated unit price — no real funds — indexed from the simulation book's daily snapshots."
-											: "Unit price (net assets per unit) — indexed from the fund's daily snapshots."
+											? "Simulated unit price — minute snapshots (last 24 hours)."
+											: "Unit price (NAV per unit) — minute snapshots (last 24 hours)."
+										: granularity === "hourly"
+											? isPaper
+												? "Simulated unit price — hourly snapshots (last 7 days)."
+												: "Unit price (NAV per unit) — hourly snapshots (last 7 days)."
+											: isPaper
+												? "Simulated unit price — no real funds — indexed from the simulation book's daily snapshots."
+												: "Unit price (net assets per unit) — indexed from the fund's daily snapshots."
 								}
 								actions={
 									<Tabs
 										value={granularity}
 										onValueChange={(value) =>
-											setGranularity(value as "hourly" | "daily")
+											setGranularity(value as CapitalPerformanceGranularity)
 										}
 									>
 										<TabsList className="h-8">
-											<TabsTrigger value="daily" className="px-3 text-xs">
-												Daily
+											<TabsTrigger value="minute" className="px-3 text-xs">
+												Minute (24h)
 											</TabsTrigger>
 											<TabsTrigger value="hourly" className="px-3 text-xs">
 												Hourly (7d)
+											</TabsTrigger>
+											<TabsTrigger value="daily" className="px-3 text-xs">
+												Daily
 											</TabsTrigger>
 										</TabsList>
 									</Tabs>
@@ -299,8 +325,8 @@ function BookOverview({ book }: { book: Book }) {
 							title="Current positions"
 							description={
 								isPaper
-									? "Simulated open positions and marked-to-market profit/loss."
-									: "Open fund positions and marked-to-market profit/loss."
+									? "Simulated open positions and marked-to-market profit/loss. Select a position to see its unrealized P/L since it opened."
+									: "Open fund positions and marked-to-market profit/loss. Select a position to see its unrealized P/L since it opened."
 							}
 						>
 							{data?.positions.length ? (
@@ -317,53 +343,84 @@ function BookOverview({ book }: { book: Book }) {
 										</TableRow>
 									</TableHeader>
 									<TableBody>
-										{data.positions.map((position) => (
-											<TableRow key={position.stockId}>
-												<TableCell>
-													<span className="tabular text-[11px] text-muted-foreground">
-														{position.acronym}
-													</span>{" "}
-													{position.stockName}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{position.shares.toLocaleString()}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{money(position.averageCost)}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{money(position.price)}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{compactMoney(position.marketValue)}
-												</TableCell>
-												<TableCell
-													className={
-														Number(position.unrealizedPnl) >= 0
-															? "tabular text-[11px] text-success"
-															: "tabular text-[11px] text-destructive"
-													}
-												>
-													<span className="block">
-														{compactMoney(position.unrealizedPnl)}
-													</span>
-													{position.unrealizedPnlPct !== null ? (
-														<span className="block text-[11px]">
-															{pct(position.unrealizedPnlPct)}
-														</span>
+										{data.positions.map((position) => {
+											const expanded = expandedStockId === position.stockId;
+											return (
+												<Fragment key={`${book}:${position.stockId}`}>
+													<TableRow
+														onClick={() => togglePosition(position.stockId)}
+														onKeyDown={(event) => {
+															if (event.key === "Enter" || event.key === " ") {
+																event.preventDefault();
+																togglePosition(position.stockId);
+															}
+														}}
+														aria-expanded={expanded}
+														tabIndex={0}
+														className="cursor-pointer"
+													>
+														<TableCell>
+															{expanded ? (
+																<ChevronDown className="mr-1 inline size-4 text-muted-foreground" />
+															) : (
+																<ChevronRight className="mr-1 inline size-4 text-muted-foreground" />
+															)}
+															<span className="tabular text-[11px] text-muted-foreground">
+																{position.acronym}
+															</span>{" "}
+															{position.stockName}
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{position.shares.toLocaleString()}
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{money(position.averageCost)}
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{money(position.price)}
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{compactMoney(position.marketValue)}
+														</TableCell>
+														<TableCell
+															className={
+																Number(position.unrealizedPnl) >= 0
+																	? "tabular text-[11px] text-success"
+																	: "tabular text-[11px] text-destructive"
+															}
+														>
+															<span className="block">
+																{compactMoney(position.unrealizedPnl)}
+															</span>
+															{position.unrealizedPnlPct !== null ? (
+																<span className="block text-[11px]">
+																	{pct(position.unrealizedPnlPct)}
+																</span>
+															) : null}
+														</TableCell>
+														<TableCell
+															className={
+																Number(position.realizedPnl) >= 0
+																	? "tabular text-[11px] text-success"
+																	: "tabular text-[11px] text-destructive"
+															}
+														>
+															{compactMoney(position.realizedPnl)}
+														</TableCell>
+													</TableRow>
+													{expanded ? (
+														<TableRow>
+															<TableCell colSpan={7}>
+																<PositionPnlDetail
+																	book={book}
+																	position={position}
+																/>
+															</TableCell>
+														</TableRow>
 													) : null}
-												</TableCell>
-												<TableCell
-													className={
-														Number(position.realizedPnl) >= 0
-															? "tabular text-[11px] text-success"
-															: "tabular text-[11px] text-destructive"
-													}
-												>
-													{compactMoney(position.realizedPnl)}
-												</TableCell>
-											</TableRow>
-										))}
+												</Fragment>
+											);
+										})}
 									</TableBody>
 								</Table>
 							) : (
@@ -549,5 +606,108 @@ function BookOverview({ book }: { book: Book }) {
 				)}
 			</div>
 		</>
+	);
+}
+
+/**
+ * Expanded position detail: unrealized P/L marked to market each minute
+ * since the position opened, against a highlighted break-even line.
+ * Fetched on expand only — the overview snapshot stays lean.
+ */
+function PositionPnlDetail({
+	book,
+	position,
+}: {
+	book: Book;
+	position: CapitalPositionView;
+}) {
+	const [history, setHistory] = useState<CapitalPositionPnlHistory | null>(
+		null,
+	);
+	const [error, setError] = useState<string | null>(null);
+
+	useEffect(() => {
+		let cancelled = false;
+		apiFetch<CapitalPositionPnlHistory>(
+			`/v2/capital/public/positions/${position.stockId}/pnl-history?book=${book}`,
+		)
+			.then((next) => {
+				if (!cancelled) setHistory(next);
+			})
+			.catch((err: unknown) => {
+				if (!cancelled) {
+					setError(
+						err instanceof Error
+							? err.message
+							: "Failed to load position history.",
+					);
+				}
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [book, position.stockId]);
+
+	if (error) {
+		return <p className="py-3 text-xs text-destructive">{error}</p>;
+	}
+	if (!history) {
+		return <Spinner label="Loading unrealized P/L history…" />;
+	}
+	const positive = Number(position.unrealizedPnl) >= 0;
+	return (
+		<div className="py-2">
+			<div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+				<p className="text-sm font-medium">
+					{position.acronym} unrealized P/L since opened
+				</p>
+				<p className="text-xs text-muted-foreground">
+					Opened {tctDate(history.openedAtIso)} {tctTime(history.openedAtIso)}
+				</p>
+				<p className="tabular text-xs text-muted-foreground">
+					Entry{" "}
+					<span className="text-foreground">{money(history.entryPrice)}</span>
+				</p>
+				<p className="tabular text-xs text-muted-foreground">
+					Price{" "}
+					<span className="text-foreground">
+						{money(history.currentPrice ?? position.price)}
+					</span>
+				</p>
+				<p className="tabular text-xs text-muted-foreground">
+					<span className="text-foreground">
+						{position.shares.toLocaleString()}
+					</span>{" "}
+					shares
+				</p>
+				<p
+					className={`tabular text-xs font-medium ${positive ? "text-success" : "text-destructive"}`}
+				>
+					{compactMoney(position.unrealizedPnl)}
+					{position.unrealizedPnlPct !== null
+						? ` (${pct(position.unrealizedPnlPct)})`
+						: ""}
+				</p>
+			</div>
+			{history.warnings.length ? (
+				<p className="mt-2 text-xs text-warning">
+					{history.warnings.join(" ")}
+				</p>
+			) : null}
+			<div className="mt-3">
+				<Suspense
+					fallback={
+						<div className="h-56 w-full animate-pulse rounded bg-muted" />
+					}
+				>
+					<PositionPnlChart points={history.points} />
+				</Suspense>
+			</div>
+			<p className="mt-2 text-[11px] text-muted-foreground">
+				{history.sampled
+					? "Marked to market from the stock's 1-minute closes and the position's fills (average cost), sampled evenly so long-lived positions stay light. The dashed line is break-even ($0)."
+					: "Marked to market each minute from the stock's 1-minute closes and the position's fills (average cost). The dashed line is break-even ($0)."}
+			</p>
+		</div>
 	);
 }

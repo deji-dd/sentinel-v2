@@ -309,6 +309,35 @@ export interface CapitalPublicTradesPage {
 	pagination: CapitalPagination;
 }
 
+/** One minute mark for an open position's unrealized profit/loss. */
+export interface CapitalPositionPnlPoint {
+	capturedAtIso: string;
+	price: CapitalDecimal;
+	unrealizedPnl: CapitalDecimal;
+	unrealizedPnlPct: number | null;
+	shares: number;
+}
+
+/**
+ * Unrealized P/L history for one open fund position, marked to market each
+ * minute from the stock's 1-minute closes (see the API service for how fills
+ * shape the held shares/cost basis over time).
+ */
+export interface CapitalPositionPnlHistory {
+	success: boolean;
+	book: CapitalBook;
+	stockId: number;
+	stockName: string;
+	acronym: string;
+	openedAtIso: string | null;
+	entryPrice: CapitalDecimal | null;
+	currentPrice: CapitalDecimal | null;
+	/** True when a long-lived position was sampled down for display. */
+	sampled: boolean;
+	points: CapitalPositionPnlPoint[];
+	warnings: string[];
+}
+
 // ─── Investor-facing ────────────────────────────────────────────────────────
 
 export interface CapitalContactView {
@@ -767,11 +796,14 @@ export interface CapitalAuditRow {
 
 export type CapitalLiveView = "public" | "portfolio" | "admin";
 
+/** Snapshot buckets the unit-price chart can be drawn at. */
+export type CapitalPerformanceGranularity = "minute" | "hourly" | "daily";
+
 export interface CapitalLiveSnapshot<T = unknown> {
 	type: "capital_snapshot";
 	view: CapitalLiveView;
 	book: CapitalBook;
-	granularity: "hourly" | "daily";
+	granularity: CapitalPerformanceGranularity;
 	data: T;
 	/** Server time when the snapshot was generated. */
 	updatedAtIso: string;

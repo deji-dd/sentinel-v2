@@ -7,6 +7,7 @@ import {
 	capitalInvestments,
 	capitalInvestorContacts,
 	capitalInvestors,
+	capitalMarketCandles,
 	capitalMarketLatest,
 	capitalNavSnapshots,
 	capitalOrders,
@@ -47,7 +48,10 @@ import type {
 	CapitalPagination,
 	CapitalPaymentIntentView,
 	CapitalPayoutView,
+	CapitalPerformanceGranularity,
 	CapitalPerformancePoint,
+	CapitalPositionPnlHistory,
+	CapitalPositionPnlPoint,
 	CapitalPositionView,
 	CapitalPublicHolding,
 	CapitalPublicInvestor,
@@ -234,10 +238,22 @@ async function sumActivePrincipal(book: CapitalBook): Promise<string> {
 	return asString(row?.total);
 }
 
+const PERFORMANCE_BUCKET_MINUTES: Record<
+	CapitalPerformanceGranularity,
+	number
+> = {
+	minute: 1,
+	hourly: 60,
+	daily: 1440,
+};
+
+/** The minute chart is a trailing-24-hours view, however long the book ran. */
+const MINUTE_PERFORMANCE_WINDOW_MS = 24 * 60 * 60_000;
+
 async function loadPerformance(
 	book: CapitalBook,
 	limit = 365,
-	granularity: "hourly" | "daily" = "daily",
+	granularity: CapitalPerformanceGranularity = "daily",
 ): Promise<CapitalPerformancePoint[]> {
 	// The plot starts at the first opened position, not at book creation:
 	// snapshots are written (flat at par) from the moment the book exists,
@@ -251,10 +267,15 @@ async function loadPerformance(
 		.orderBy(capitalFills.occurredAt)
 		.limit(1);
 	if (!firstEntry) return [];
-	const from = floorToUtcBucket(
+	const anchored = floorToUtcBucket(
 		firstEntry.at,
-		granularity === "hourly" ? 60 : 1440,
+		PERFORMANCE_BUCKET_MINUTES[granularity],
 	);
+	const windowFrom =
+		granularity === "minute"
+			? new Date(Date.now() - MINUTE_PERFORMANCE_WINDOW_MS)
+			: null;
+	const from = windowFrom && windowFrom > anchored ? windowFrom : anchored;
 	const rows = await db
 		.select()
 		.from(capitalNavSnapshots)
@@ -592,6 +613,187 @@ export async function getCapitalPublicTrades(
 	};
 }
 
+/** Upper bound on points returned for one position chart; longer-held
+ * positions are sampled evenly down to this many minute marks. */
+const POSITION_PNL_MAX_POINTS = 1440;
+
+/**
+ * Minute-by-minute unrealized P/L for one open position since it opened.
+ *
+ * There is no per-position snapshot series to read, so the marks are rebuilt
+ * from the stock's 1-minute candle closes: fills since the position opened
+ * replay the held shares and average-cost basis exactly as
+ * `applyCapitalFill` maintains them (buys add notional + fees, sells remove
+ * cost at the average), and each minute's unrealized P/L is
+ * `held shares × close − cost basis` at that point in the replay.
+ */
+export async function getCapitalPublicPositionPnlHistory(
+	book: CapitalBook,
+	stockId: number,
+): Promise<CapitalPositionPnlHistory> {
+	const stockMap = await loadStockNameMap();
+	const stock = stockMap.get(stockId);
+	const identity = {
+		book,
+		stockId,
+		stockName: stock?.name ?? `Stock #${stockId}`,
+		acronym: stock?.acronym ?? `#${stockId}`,
+	};
+	const [position] = await db
+		.select({
+			shares: capitalPositions.shares,
+			openedAt: capitalPositions.openedAt,
+			entryPrice: capitalPositions.entryPrice,
+		})
+		.from(capitalPositions)
+		.where(
+			and(
+				eq(capitalPositions.book, book),
+				eq(capitalPositions.stockId, stockId),
+			),
+		)
+		.limit(1);
+	if (!position || position.shares <= 0) {
+		return {
+			...identity,
+			success: false,
+			openedAtIso: iso(position?.openedAt),
+			entryPrice: position?.entryPrice ?? null,
+			currentPrice: null,
+			sampled: false,
+			points: [],
+			warnings: ["No open position for this stock."],
+		};
+	}
+
+	const fills = await db
+		.select()
+		.from(capitalFills)
+		.where(and(eq(capitalFills.book, book), eq(capitalFills.stockId, stockId)))
+		.orderBy(capitalFills.occurredAt, capitalFills.recordedAt);
+
+	// The current term starts at the first buy after the stock was last flat.
+	// `capital_positions.opened_at` records the same instant; the replay only
+	// fills in for older rows where it was never stamped.
+	let held = 0;
+	let termOpenedAt: Date | null = null;
+	for (const fill of fills) {
+		if (fill.side === "buy") {
+			if (held === 0) termOpenedAt = fill.occurredAt;
+			held += fill.shares;
+		} else {
+			held = Math.max(0, held - fill.shares);
+		}
+	}
+	const openedAt = position.openedAt ?? termOpenedAt;
+	if (!openedAt) {
+		return {
+			...identity,
+			success: false,
+			openedAtIso: null,
+			entryPrice: position.entryPrice ?? null,
+			currentPrice: null,
+			sampled: false,
+			points: [],
+			warnings: ["The opening fill for this position could not be found."],
+		};
+	}
+	const termFills = fills.filter(
+		(fill) => fill.occurredAt.getTime() >= openedAt.getTime(),
+	);
+
+	const candles = await db
+		.select({
+			bucketStart: capitalMarketCandles.bucketStart,
+			close: capitalMarketCandles.close,
+		})
+		.from(capitalMarketCandles)
+		.where(
+			and(
+				eq(capitalMarketCandles.stockId, stockId),
+				eq(capitalMarketCandles.intervalMinutes, 1),
+				gte(capitalMarketCandles.bucketStart, floorToUtcBucket(openedAt, 1)),
+			),
+		)
+		.orderBy(capitalMarketCandles.bucketStart);
+
+	let sharesHeld = 0;
+	let costBasis = 0n;
+	let fillIndex = 0;
+	const points: CapitalPositionPnlPoint[] = [];
+	for (const candle of candles) {
+		const bucketEnd = candle.bucketStart.getTime() + 60_000;
+		let nextFill = termFills[fillIndex];
+		while (nextFill && nextFill.occurredAt.getTime() < bucketEnd) {
+			const fill = nextFill;
+			fillIndex += 1;
+			nextFill = termFills[fillIndex];
+			if (fill.side === "buy") {
+				sharesHeld += fill.shares;
+				costBasis += parseMoney(fill.notional) + parseMoney(fill.fees);
+			} else if (sharesHeld > 0) {
+				const sold = Math.min(fill.shares, sharesHeld);
+				const removed =
+					sold >= sharesHeld
+						? costBasis
+						: (costBasis * BigInt(sold)) / BigInt(sharesHeld);
+				costBasis -= removed;
+				sharesHeld -= sold;
+				if (sharesHeld === 0) costBasis = 0n;
+			}
+		}
+		if (sharesHeld <= 0) continue;
+		const price = parseMoney(candle.close);
+		const unrealized = price * BigInt(sharesHeld) - costBasis;
+		points.push({
+			capturedAtIso: candle.bucketStart.toISOString(),
+			price: formatMoney(price),
+			unrealizedPnl: formatMoney(unrealized),
+			unrealizedPnlPct:
+				costBasis > 0n
+					? (moneyToNumber(unrealized) / moneyToNumber(costBasis)) * 100
+					: null,
+			shares: sharesHeld,
+		});
+	}
+
+	const sampled = points.length > POSITION_PNL_MAX_POINTS;
+	let displayPoints = points;
+	if (sampled) {
+		const stride = Math.ceil(points.length / POSITION_PNL_MAX_POINTS);
+		displayPoints = points.filter((_, index) => index % stride === 0);
+		const lastPoint = points[points.length - 1];
+		if (lastPoint && displayPoints[displayPoints.length - 1] !== lastPoint) {
+			displayPoints.push(lastPoint);
+		}
+	}
+
+	const warnings: string[] = [];
+	if (candles.length === 0) {
+		warnings.push(
+			"No minute prices have been recorded for this stock since the position opened.",
+		);
+	} else if (points[0]) {
+		const firstAt = new Date(points[0].capturedAtIso).getTime();
+		if (firstAt - openedAt.getTime() > 2 * 60_000) {
+			warnings.push(
+				`Minute history starts ${points[0].capturedAtIso} — earlier prices are no longer retained (1-minute candles are kept for 180 days).`,
+			);
+		}
+	}
+
+	return {
+		...identity,
+		success: true,
+		openedAtIso: openedAt.toISOString(),
+		entryPrice: position.entryPrice ?? null,
+		currentPrice: displayPoints[displayPoints.length - 1]?.price ?? null,
+		sampled,
+		points: displayPoints,
+		warnings,
+	};
+}
+
 export async function getCapitalSummary(book: CapitalBook): Promise<{
 	summary: CapitalSummary;
 	stockMap: Map<number, { name: string; acronym: string }>;
@@ -667,14 +869,18 @@ export async function getCapitalSummary(book: CapitalBook): Promise<{
 
 export async function getCapitalPublicOverview(
 	book: CapitalBook = "live",
-	granularity: "hourly" | "daily" = "daily",
+	granularity: CapitalPerformanceGranularity = "daily",
 ): Promise<CapitalPublicOverview> {
 	const config = await getCapitalConfig(book);
 	const { summary, stockMap } = await getCapitalSummary(book);
 	const { nav } = await loadNav(book);
 	const [performance, holdings, trades, tradesTotal, positions, investors] =
 		await Promise.all([
-			loadPerformance(book, granularity === "hourly" ? 168 : 365, granularity),
+			loadPerformance(
+				book,
+				granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
+				granularity,
+			),
 			config.publicShowHoldings
 				? loadHoldings(book, stockMap)
 				: Promise.resolve([] as CapitalPublicHolding[]),
