@@ -4,6 +4,7 @@ import type {
 	CapitalInvestorPortfolio,
 	CapitalLiveSnapshot,
 	CapitalLiveView,
+	CapitalPerformanceGranularity,
 	CapitalPublicOverview,
 } from "@sentinel/schemas";
 import { Elysia, t } from "elysia";
@@ -40,7 +41,7 @@ interface CapitalSocketClient {
 	};
 	view: CapitalLiveView;
 	book: CapitalBook;
-	granularity: "hourly" | "daily";
+	granularity: CapitalPerformanceGranularity;
 	investorId: string | null;
 	sessionToken: string | undefined;
 	authCheckedAt: number;
@@ -65,8 +66,14 @@ function parseBook(value: string | undefined): CapitalBook {
 	return value === "paper" ? "paper" : "live";
 }
 
-function parseGranularity(value: string | undefined): "hourly" | "daily" {
-	return value === "hourly" ? "hourly" : "daily";
+function parseGranularity(
+	value: string | undefined,
+): CapitalPerformanceGranularity {
+	return value === "minute"
+		? "minute"
+		: value === "hourly"
+			? "hourly"
+			: "daily";
 }
 
 function originAllowed(request: Request): boolean {

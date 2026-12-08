@@ -62,6 +62,7 @@ import {
 	getCapitalAdminFills,
 	getCapitalAdminOverview,
 	getCapitalPublicOverview,
+	getCapitalPublicPositionPnlHistory,
 	getCapitalPublicTrades,
 	getInvestorPortfolio,
 	payPayout,
@@ -161,14 +162,36 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		async ({ query }) =>
 			getCapitalPublicOverview(
 				query.book === "paper" ? "paper" : "live",
-				query.granularity === "hourly" ? "hourly" : "daily",
+				query.granularity === "minute"
+					? "minute"
+					: query.granularity === "hourly"
+						? "hourly"
+						: "daily",
 			),
 		{
 			query: t.Object({
 				book: t.Optional(t.String()),
 				granularity: t.Optional(
-					t.Union([t.Literal("hourly"), t.Literal("daily")]),
+					t.Union([
+						t.Literal("minute"),
+						t.Literal("hourly"),
+						t.Literal("daily"),
+					]),
 				),
+			}),
+		},
+	)
+	.get(
+		"/public/positions/:stockId/pnl-history",
+		async ({ params, query }) =>
+			getCapitalPublicPositionPnlHistory(
+				query.book === "paper" ? "paper" : "live",
+				params.stockId,
+			),
+		{
+			params: t.Object({ stockId: t.Numeric() }),
+			query: t.Object({
+				book: t.Optional(t.String()),
 			}),
 		},
 	)
