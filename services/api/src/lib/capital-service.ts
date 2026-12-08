@@ -24,6 +24,7 @@ import {
 	eq,
 	getCapitalConfig,
 	getCapitalState,
+	gte,
 	inArray,
 	recordCapitalDeposit,
 	sql,
@@ -72,6 +73,7 @@ import {
 	computeWithdrawal,
 	daysBetween,
 	divideRound,
+	floorToUtcBucket,
 	formatMoney,
 	formatUnits,
 	makeReferenceCode,
@@ -237,6 +239,22 @@ async function loadPerformance(
 	limit = 365,
 	granularity: "hourly" | "daily" = "daily",
 ): Promise<CapitalPerformancePoint[]> {
+	// The plot starts at the first opened position, not at book creation:
+	// snapshots are written (flat at par) from the moment the book exists,
+	// which would pad the chart with idle days and understate volatility.
+	// Anchor on the bucket containing the first buy, since that bucket's row
+	// is overwritten all bucket long and already holds post-fill values.
+	const [firstEntry] = await db
+		.select({ at: capitalFills.occurredAt })
+		.from(capitalFills)
+		.where(and(eq(capitalFills.book, book), eq(capitalFills.side, "buy")))
+		.orderBy(capitalFills.occurredAt)
+		.limit(1);
+	if (!firstEntry) return [];
+	const from = floorToUtcBucket(
+		firstEntry.at,
+		granularity === "hourly" ? 60 : 1440,
+	);
 	const rows = await db
 		.select()
 		.from(capitalNavSnapshots)
@@ -244,6 +262,7 @@ async function loadPerformance(
 			and(
 				eq(capitalNavSnapshots.book, book),
 				eq(capitalNavSnapshots.granularity, granularity),
+				gte(capitalNavSnapshots.capturedAt, from),
 			),
 		)
 		.orderBy(desc(capitalNavSnapshots.capturedAt))
