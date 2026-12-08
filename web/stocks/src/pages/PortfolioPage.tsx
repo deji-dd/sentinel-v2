@@ -13,6 +13,14 @@ const PerformanceChart = lazy(() =>
 		default: m.PerformanceChart,
 	})),
 );
+
+function payoutBadgeTone(status: string): "success" | "danger" | "warning" {
+	return status === "paid"
+		? "success"
+		: status === "unfunded"
+			? "danger"
+			: "warning";
+}
 import {
 	Button,
 	CheckboxField,
@@ -295,7 +303,7 @@ export function PortfolioPage() {
 			</div>
 
 			{totals ? (
-				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+				<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
 					<StatCard label="Principal" value={money(totals.principal)} />
 					<StatCard
 						label="Current value"
@@ -379,17 +387,21 @@ export function PortfolioPage() {
 												<p className="text-xs text-muted-foreground">
 													Principal
 												</p>
-												<p className="tabular">{money(lot.principal)}</p>
+												<p className="tabular">{compactMoney(lot.principal)}</p>
 											</div>
 											<div>
 												<p className="text-xs text-muted-foreground">Value</p>
-												<p className="tabular">{money(lot.currentValue)}</p>
+												<p className="tabular">
+													{compactMoney(lot.currentValue)}
+												</p>
 											</div>
 											<div>
 												<p className="text-xs text-muted-foreground">
 													Total profit
 												</p>
-												<p className="tabular">{money(lot.totalProfit)}</p>
+												<p className="tabular">
+													{compactMoney(lot.totalProfit)}
+												</p>
 											</div>
 											<div>
 												<p className="text-xs text-muted-foreground">APR</p>
@@ -404,48 +416,73 @@ export function PortfolioPage() {
 
 					<SectionCard title="Payout history">
 						{portfolio?.payouts.length ? (
-							<Table>
-								<TableHeader>
-									<TableRow>
-										<TableHead>Due</TableHead>
-										<TableHead>Gross</TableHead>
-										<TableHead>Fee</TableHead>
-										<TableHead>Net</TableHead>
-										<TableHead>Status</TableHead>
-									</TableRow>
-								</TableHeader>
-								<TableBody>
+							<>
+								{/* Mobile (kobosol-style): two-line list rows
+								    that fit the viewport instead of a
+								    horizontally scrolling table. */}
+								<ul className="divide-y divide-border/30 sm:hidden">
 									{portfolio.payouts.map((payout) => (
-										<TableRow key={payout.id}>
-											<TableCell className="text-xs text-muted-foreground">
-												{isoDate(payout.dueAtIso)}
-											</TableCell>
-											<TableCell className="tabular text-[11px]">
-												{compactMoney(payout.grossAmount)}
-											</TableCell>
-											<TableCell className="tabular text-[11px]">
-												{compactMoney(payout.feeAmount)}
-											</TableCell>
-											<TableCell className="tabular text-[11px]">
-												{compactMoney(payout.netAmount)}
-											</TableCell>
-											<TableCell>
-												<StatusBadge
-													tone={
-														payout.status === "paid"
-															? "success"
-															: payout.status === "unfunded"
-																? "danger"
-																: "warning"
-													}
-												>
+										<li
+											key={payout.id}
+											className="flex flex-col gap-2 px-2 py-3"
+										>
+											<div className="flex items-start justify-between gap-3">
+												<StatusBadge tone={payoutBadgeTone(payout.status)}>
 													{payout.status}
 												</StatusBadge>
-											</TableCell>
-										</TableRow>
+												<span className="shrink-0 text-[11px] text-muted-foreground">
+													{isoDate(payout.dueAtIso)}
+												</span>
+											</div>
+											<div className="flex items-center justify-between gap-3 text-[11px]">
+												<span className="tabular text-muted-foreground">
+													Gross {compactMoney(payout.grossAmount)} · Fee{" "}
+													{compactMoney(payout.feeAmount)}
+												</span>
+												<span className="tabular shrink-0">
+													Net {compactMoney(payout.netAmount)}
+												</span>
+											</div>
+										</li>
 									))}
-								</TableBody>
-							</Table>
+								</ul>
+								<div className="hidden sm:block">
+									<Table>
+										<TableHeader>
+											<TableRow>
+												<TableHead>Due</TableHead>
+												<TableHead>Gross</TableHead>
+												<TableHead>Fee</TableHead>
+												<TableHead>Net</TableHead>
+												<TableHead>Status</TableHead>
+											</TableRow>
+										</TableHeader>
+										<TableBody>
+											{portfolio.payouts.map((payout) => (
+												<TableRow key={payout.id}>
+													<TableCell className="text-xs text-muted-foreground">
+														{isoDate(payout.dueAtIso)}
+													</TableCell>
+													<TableCell className="tabular text-[11px]">
+														{compactMoney(payout.grossAmount)}
+													</TableCell>
+													<TableCell className="tabular text-[11px]">
+														{compactMoney(payout.feeAmount)}
+													</TableCell>
+													<TableCell className="tabular text-[11px]">
+														{compactMoney(payout.netAmount)}
+													</TableCell>
+													<TableCell>
+														<StatusBadge tone={payoutBadgeTone(payout.status)}>
+															{payout.status}
+														</StatusBadge>
+													</TableCell>
+												</TableRow>
+											))}
+										</TableBody>
+									</Table>
+								</div>
+							</>
 						) : (
 							<EmptyState title="No payouts yet" />
 						)}

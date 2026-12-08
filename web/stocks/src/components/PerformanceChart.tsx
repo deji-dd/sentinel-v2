@@ -33,6 +33,33 @@ function formatPointTime(
 	return isoDate(value);
 }
 
+/**
+ * Short axis tick (the kobosol mini-app convention): "Dec 8" daily,
+ * "Dec 8, 14:32" intraday. Paired with a numeric axis and `minTickGap`, the
+ * whole series fits the plot width at any viewport — ticks thin out instead
+ * of overlapping or forcing a horizontal scroll/zoom on mobile.
+ */
+function formatAxisTime(
+	value: number | string,
+	granularity: CapitalPerformanceGranularity,
+): string {
+	const date = new Date(Number(value));
+	if (!Number.isFinite(date.getTime())) return "—";
+	if (granularity === "daily") {
+		return date.toLocaleDateString("en-US", {
+			month: "short",
+			day: "numeric",
+		});
+	}
+	return date.toLocaleString("en-US", {
+		month: "short",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+		hour12: false,
+	});
+}
+
 /** Smallest allowed Y span, as a fraction of the value: ±1% around the middle. */
 const MIN_SPAN_RATIO = 0.02;
 
@@ -76,7 +103,7 @@ export function PerformanceChart({
 	granularity?: CapitalPerformanceGranularity;
 }) {
 	const data = points.map((point) => ({
-		date: point.capturedAtIso,
+		ts: new Date(point.capturedAtIso).getTime(),
 		nav: Number(point.navPerUnit),
 	}));
 	const yDomain = navDomain(points);
@@ -92,7 +119,10 @@ export function PerformanceChart({
 	return (
 		<div className="h-56 w-full">
 			<ResponsiveContainer width="100%" height="100%">
-				<AreaChart data={data}>
+				<AreaChart
+					data={data}
+					margin={{ top: 8, right: 14, bottom: 0, left: 0 }}
+				>
 					<defs>
 						<linearGradient id="capitalNavFill" x1="0" y1="0" x2="0" y2="1">
 							<stop offset="5%" stopColor="var(--primary)" stopOpacity={0.35} />
@@ -105,25 +135,31 @@ export function PerformanceChart({
 						vertical={false}
 					/>
 					<XAxis
-						dataKey="date"
-						stroke="var(--muted-foreground)"
-						fontSize={11}
+						dataKey="ts"
+						type="number"
+						domain={["dataMin", "dataMax"]}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+						tickFormatter={(value) => formatAxisTime(value, granularity)}
+						minTickGap={40}
+						tickMargin={8}
 						tickLine={false}
 						axisLine={false}
-						tickFormatter={(value) => formatPointTime(value, granularity)}
 					/>
 					<YAxis
-						stroke="var(--muted-foreground)"
-						fontSize={11}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
 						tickLine={false}
 						axisLine={false}
-						width={56}
+						width={52}
+						tickMargin={4}
 						domain={yDomain}
 						tickFormatter={formatNav}
 					/>
 					<Tooltip
 						labelFormatter={(value) =>
-							formatPointTime(String(value), granularity)
+							formatPointTime(
+								new Date(Number(value)).toISOString(),
+								granularity,
+							)
 						}
 						formatter={(value) => formatNav(String(value))}
 						contentStyle={{

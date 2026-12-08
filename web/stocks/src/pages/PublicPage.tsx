@@ -330,99 +330,170 @@ function BookOverview({ book }: { book: Book }) {
 							}
 						>
 							{data?.positions.length ? (
-								<Table>
-									<TableHeader>
-										<TableRow>
-											<TableHead>Stock</TableHead>
-											<TableHead>Shares</TableHead>
-											<TableHead>Avg cost</TableHead>
-											<TableHead>Price</TableHead>
-											<TableHead>Value</TableHead>
-											<TableHead>Unrealized P/L</TableHead>
-											<TableHead>Realized P/L</TableHead>
-										</TableRow>
-									</TableHeader>
-									<TableBody>
+								<>
+									{/* Mobile (kobosol-style): two-line list rows
+									    that fit the viewport — tag first, name
+									    truncates, no horizontal scrolling. */}
+									<ul className="divide-y divide-border/30 sm:hidden">
 										{data.positions.map((position) => {
 											const expanded = expandedStockId === position.stockId;
 											return (
-												<Fragment key={`${book}:${position.stockId}`}>
-													<TableRow
-														onClick={() => togglePosition(position.stockId)}
-														onKeyDown={(event) => {
-															if (event.key === "Enter" || event.key === " ") {
-																event.preventDefault();
-																togglePosition(position.stockId);
-															}
-														}}
+												<li key={`${book}:${position.stockId}`}>
+													<button
+														type="button"
 														aria-expanded={expanded}
-														tabIndex={0}
-														className="cursor-pointer"
+														onClick={() => togglePosition(position.stockId)}
+														className="flex w-full flex-col gap-2 px-2 py-3 text-left transition hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
 													>
-														<TableCell>
-															{expanded ? (
-																<ChevronDown className="mr-1 inline size-4 text-muted-foreground" />
-															) : (
-																<ChevronRight className="mr-1 inline size-4 text-muted-foreground" />
-															)}
-															<span className="tabular text-[11px] text-muted-foreground">
-																{position.acronym}
-															</span>{" "}
-															{position.stockName}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{position.shares.toLocaleString()}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{money(position.averageCost)}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{money(position.price)}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{compactMoney(position.marketValue)}
-														</TableCell>
-														<TableCell
-															className={
-																Number(position.unrealizedPnl) >= 0
-																	? "tabular text-[11px] text-success"
-																	: "tabular text-[11px] text-destructive"
-															}
-														>
-															<span className="block">
-																{compactMoney(position.unrealizedPnl)}
-															</span>
-															{position.unrealizedPnlPct !== null ? (
-																<span className="block text-[11px]">
-																	{pct(position.unrealizedPnlPct)}
+														<div className="flex items-start justify-between gap-3">
+															<div className="flex min-w-0 items-center gap-2">
+																{expanded ? (
+																	<ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+																) : (
+																	<ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+																)}
+																<span className="tabular shrink-0 text-xs font-medium">
+																	{position.acronym}
 																</span>
-															) : null}
-														</TableCell>
-														<TableCell
-															className={
-																Number(position.realizedPnl) >= 0
-																	? "tabular text-[11px] text-success"
-																	: "tabular text-[11px] text-destructive"
-															}
-														>
-															{compactMoney(position.realizedPnl)}
-														</TableCell>
-													</TableRow>
+																<span className="truncate text-xs text-muted-foreground">
+																	{position.stockName}
+																</span>
+															</div>
+															<span className="tabular shrink-0 text-xs">
+																{money(position.price)}
+															</span>
+														</div>
+														<div className="flex items-center justify-between gap-3 text-[11px]">
+															<span className="tabular text-muted-foreground">
+																{position.shares.toLocaleString()} @{" "}
+																{money(position.averageCost)} ·{" "}
+																{compactMoney(position.marketValue)}
+															</span>
+															<span
+																className={
+																	Number(position.unrealizedPnl) >= 0
+																		? "tabular shrink-0 text-success"
+																		: "tabular shrink-0 text-destructive"
+																}
+															>
+																{compactMoney(position.unrealizedPnl)}
+																{position.unrealizedPnlPct !== null
+																	? ` (${pct(position.unrealizedPnlPct)})`
+																	: ""}
+															</span>
+														</div>
+													</button>
 													{expanded ? (
-														<TableRow>
-															<TableCell colSpan={7}>
-																<PositionPnlDetail
-																	book={book}
-																	position={position}
-																/>
-															</TableCell>
-														</TableRow>
+														<div className="border-t border-border/40 px-2 pb-3">
+															<PositionPnlDetail
+																book={book}
+																position={position}
+															/>
+														</div>
 													) : null}
-												</Fragment>
+												</li>
 											);
 										})}
-									</TableBody>
-								</Table>
+									</ul>
+									<div className="hidden sm:block">
+										<Table>
+											<TableHeader>
+												<TableRow>
+													<TableHead>Stock</TableHead>
+													<TableHead>Shares</TableHead>
+													<TableHead>Avg cost</TableHead>
+													<TableHead>Price</TableHead>
+													<TableHead>Value</TableHead>
+													<TableHead>Unrealized P/L</TableHead>
+													<TableHead>Realized P/L</TableHead>
+												</TableRow>
+											</TableHeader>
+											<TableBody>
+												{data.positions.map((position) => {
+													const expanded = expandedStockId === position.stockId;
+													return (
+														<Fragment key={`${book}:${position.stockId}`}>
+															<TableRow
+																onClick={() => togglePosition(position.stockId)}
+																onKeyDown={(event) => {
+																	if (
+																		event.key === "Enter" ||
+																		event.key === " "
+																	) {
+																		event.preventDefault();
+																		togglePosition(position.stockId);
+																	}
+																}}
+																aria-expanded={expanded}
+																tabIndex={0}
+																className="cursor-pointer"
+															>
+																<TableCell>
+																	{expanded ? (
+																		<ChevronDown className="mr-1 inline size-4 text-muted-foreground" />
+																	) : (
+																		<ChevronRight className="mr-1 inline size-4 text-muted-foreground" />
+																	)}
+																	<span className="tabular text-[11px] text-muted-foreground">
+																		{position.acronym}
+																	</span>{" "}
+																	{position.stockName}
+																</TableCell>
+																<TableCell className="tabular text-[11px]">
+																	{position.shares.toLocaleString()}
+																</TableCell>
+																<TableCell className="tabular text-[11px]">
+																	{money(position.averageCost)}
+																</TableCell>
+																<TableCell className="tabular text-[11px]">
+																	{money(position.price)}
+																</TableCell>
+																<TableCell className="tabular text-[11px]">
+																	{compactMoney(position.marketValue)}
+																</TableCell>
+																<TableCell
+																	className={
+																		Number(position.unrealizedPnl) >= 0
+																			? "tabular text-[11px] text-success"
+																			: "tabular text-[11px] text-destructive"
+																	}
+																>
+																	<span className="block">
+																		{compactMoney(position.unrealizedPnl)}
+																	</span>
+																	{position.unrealizedPnlPct !== null ? (
+																		<span className="block text-[11px]">
+																			{pct(position.unrealizedPnlPct)}
+																		</span>
+																	) : null}
+																</TableCell>
+																<TableCell
+																	className={
+																		Number(position.realizedPnl) >= 0
+																			? "tabular text-[11px] text-success"
+																			: "tabular text-[11px] text-destructive"
+																	}
+																>
+																	{compactMoney(position.realizedPnl)}
+																</TableCell>
+															</TableRow>
+															{expanded ? (
+																<TableRow>
+																	<TableCell colSpan={7}>
+																		<PositionPnlDetail
+																			book={book}
+																			position={position}
+																		/>
+																	</TableCell>
+																</TableRow>
+															) : null}
+														</Fragment>
+													);
+												})}
+											</TableBody>
+										</Table>
+									</div>
+								</>
 							) : (
 								<EmptyState title="No open positions" />
 							)}
@@ -435,44 +506,73 @@ function BookOverview({ book }: { book: Book }) {
 								title="Investors"
 								description="Investor results. Cadence and payout settings are not shown."
 							>
-								<Table>
-									<TableHeader>
-										<TableRow>
-											<TableHead>Investor</TableHead>
-											<TableHead>Principal</TableHead>
-											<TableHead>Value</TableHead>
-											<TableHead>Profit</TableHead>
-											<TableHead>APR</TableHead>
-										</TableRow>
-									</TableHeader>
-									<TableBody>
-										{data.investors.map((investor, index) => (
-											<TableRow key={index}>
-												<TableCell className="truncate">
-													Investor {index + 1}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{compactMoney(investor.principal)}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
+								<ul className="divide-y divide-border/30 sm:hidden">
+									{data.investors.map((investor, index) => (
+										<li key={index} className="flex flex-col gap-2 px-2 py-3">
+											<div className="flex items-start justify-between gap-3">
+												<span className="text-xs">Investor {index + 1}</span>
+												<span className="tabular shrink-0 text-xs">
+													{pct(investor.aprPct)} APR
+												</span>
+											</div>
+											<div className="flex items-center justify-between gap-3 text-[11px]">
+												<span className="tabular text-muted-foreground">
+													{compactMoney(investor.principal)} →{" "}
 													{compactMoney(investor.currentValue)}
-												</TableCell>
-												<TableCell
+												</span>
+												<span
 													className={
 														Number(investor.totalProfit) >= 0
-															? "tabular text-[11px] text-success"
-															: "tabular text-[11px] text-destructive"
+															? "tabular shrink-0 text-success"
+															: "tabular shrink-0 text-destructive"
 													}
 												>
-													{compactMoney(investor.totalProfit)}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{pct(investor.aprPct)}
-												</TableCell>
+													{compactMoney(investor.totalProfit)} profit
+												</span>
+											</div>
+										</li>
+									))}
+								</ul>
+								<div className="hidden sm:block">
+									<Table>
+										<TableHeader>
+											<TableRow>
+												<TableHead>Investor</TableHead>
+												<TableHead>Principal</TableHead>
+												<TableHead>Value</TableHead>
+												<TableHead>Profit</TableHead>
+												<TableHead>APR</TableHead>
 											</TableRow>
-										))}
-									</TableBody>
-								</Table>
+										</TableHeader>
+										<TableBody>
+											{data.investors.map((investor, index) => (
+												<TableRow key={index}>
+													<TableCell className="truncate">
+														Investor {index + 1}
+													</TableCell>
+													<TableCell className="tabular text-[11px]">
+														{compactMoney(investor.principal)}
+													</TableCell>
+													<TableCell className="tabular text-[11px]">
+														{compactMoney(investor.currentValue)}
+													</TableCell>
+													<TableCell
+														className={
+															Number(investor.totalProfit) >= 0
+																? "tabular text-[11px] text-success"
+																: "tabular text-[11px] text-destructive"
+														}
+													>
+														{compactMoney(investor.totalProfit)}
+													</TableCell>
+													<TableCell className="tabular text-[11px]">
+														{pct(investor.aprPct)}
+													</TableCell>
+												</TableRow>
+											))}
+										</TableBody>
+									</Table>
+								</div>
 							</SectionCard>
 						</div>
 					) : null}
@@ -485,54 +585,97 @@ function BookOverview({ book }: { book: Book }) {
 							}
 						>
 							{trades.length ? (
-								<Table>
-									<TableHeader>
-										<TableRow>
-											<TableHead>Stock</TableHead>
-											<TableHead>Side</TableHead>
-											<TableHead>Shares</TableHead>
-											<TableHead>Price</TableHead>
-											<TableHead>Value</TableHead>
-											<TableHead>Date</TableHead>
-										</TableRow>
-									</TableHeader>
-									<TableBody>
+								<>
+									<ul className="divide-y divide-border/30 sm:hidden">
 										{trades.map((trade) => (
-											<TableRow key={trade.id}>
-												<TableCell>
-													<span className="tabular text-[11px] text-muted-foreground">
-														{trade.acronym}
-													</span>{" "}
-													{trade.name}
-												</TableCell>
-												<TableCell>
-													<StatusBadge
-														tone={trade.side === "buy" ? "success" : "danger"}
-													>
-														{trade.side}
-													</StatusBadge>
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{trade.shares.toLocaleString()}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{money(trade.price)}
-												</TableCell>
-												<TableCell className="tabular text-[11px]">
-													{compactMoney(trade.notional)}
-												</TableCell>
-												<TableCell className="text-xs text-muted-foreground">
-													<span className="block">
+											<li
+												key={trade.id}
+												className="flex flex-col gap-2 px-2 py-3"
+											>
+												<div className="flex items-start justify-between gap-3">
+													<div className="flex min-w-0 items-center gap-2">
+														<StatusBadge
+															tone={trade.side === "buy" ? "success" : "danger"}
+														>
+															{trade.side}
+														</StatusBadge>
+														<span className="tabular shrink-0 text-xs font-medium">
+															{trade.acronym}
+														</span>
+														<span className="truncate text-xs text-muted-foreground">
+															{trade.name}
+														</span>
+													</div>
+													<span className="shrink-0 text-[11px] text-muted-foreground">
 														{tctDate(trade.occurredAtIso)}
 													</span>
-													<span className="block tabular text-[11px]">
+												</div>
+												<div className="flex items-center justify-between gap-3 text-[11px]">
+													<span className="tabular text-muted-foreground">
+														{trade.shares.toLocaleString()} @{" "}
+														{money(trade.price)} ·{" "}
+														{compactMoney(trade.notional)}
+													</span>
+													<span className="tabular shrink-0 text-muted-foreground">
 														{tctTime(trade.occurredAtIso)}
 													</span>
-												</TableCell>
-											</TableRow>
+												</div>
+											</li>
 										))}
-									</TableBody>
-								</Table>
+									</ul>
+									<div className="hidden sm:block">
+										<Table>
+											<TableHeader>
+												<TableRow>
+													<TableHead>Stock</TableHead>
+													<TableHead>Side</TableHead>
+													<TableHead>Shares</TableHead>
+													<TableHead>Price</TableHead>
+													<TableHead>Value</TableHead>
+													<TableHead>Date</TableHead>
+												</TableRow>
+											</TableHeader>
+											<TableBody>
+												{trades.map((trade) => (
+													<TableRow key={trade.id}>
+														<TableCell>
+															<span className="tabular text-[11px] text-muted-foreground">
+																{trade.acronym}
+															</span>{" "}
+															{trade.name}
+														</TableCell>
+														<TableCell>
+															<StatusBadge
+																tone={
+																	trade.side === "buy" ? "success" : "danger"
+																}
+															>
+																{trade.side}
+															</StatusBadge>
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{trade.shares.toLocaleString()}
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{money(trade.price)}
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{compactMoney(trade.notional)}
+														</TableCell>
+														<TableCell className="text-xs text-muted-foreground">
+															<span className="block">
+																{tctDate(trade.occurredAtIso)}
+															</span>
+															<span className="block tabular text-[11px]">
+																{tctTime(trade.occurredAtIso)}
+															</span>
+														</TableCell>
+													</TableRow>
+												))}
+											</TableBody>
+										</Table>
+									</div>
+								</>
 							) : (
 								<EmptyState title="No public trades yet" />
 							)}
@@ -679,6 +822,12 @@ function PositionPnlDetail({
 						{position.shares.toLocaleString()}
 					</span>{" "}
 					shares
+				</p>
+				<p className="tabular text-xs text-muted-foreground">
+					Realized{" "}
+					<span className="text-foreground">
+						{compactMoney(position.realizedPnl)}
+					</span>
 				</p>
 				<p
 					className={`tabular text-xs font-medium ${positive ? "text-success" : "text-destructive"}`}
