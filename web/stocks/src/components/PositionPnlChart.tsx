@@ -14,6 +14,7 @@ import { compactMoney, money, pct } from "../lib/api";
 import { EmptyState } from "./ui";
 
 interface PnlDatum {
+	ts: number;
 	date: string;
 	pnl: number;
 	pnlPct: number | null;
@@ -21,7 +22,7 @@ interface PnlDatum {
 	shares: number;
 }
 
-function formatPointTime(value: string): string {
+function formatPointTime(value: string | number): string {
 	const date = new Date(value);
 	if (!Number.isFinite(date.getTime())) return "—";
 	return date.toLocaleString("en-US", {
@@ -30,6 +31,20 @@ function formatPointTime(value: string): string {
 		hour: "numeric",
 		minute: "2-digit",
 		hour12: true,
+	});
+}
+
+/** Short axis tick ("Dec 8, 14:32", the kobosol convention) so the numeric
+ * axis's `minTickGap` thinning keeps every label legible on mobile. */
+function formatAxisTime(value: number | string): string {
+	const date = new Date(Number(value));
+	if (!Number.isFinite(date.getTime())) return "—";
+	return date.toLocaleString("en-US", {
+		month: "short",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+		hour12: false,
 	});
 }
 
@@ -79,6 +94,7 @@ export function PositionPnlChart({
 	points: CapitalPositionPnlPoint[];
 }) {
 	const data: PnlDatum[] = points.map((point) => ({
+		ts: new Date(point.capturedAtIso).getTime(),
 		date: point.capturedAtIso,
 		pnl: Number(point.unrealizedPnl),
 		pnlPct: point.unrealizedPnlPct,
@@ -99,7 +115,10 @@ export function PositionPnlChart({
 	return (
 		<div className="h-56 w-full">
 			<ResponsiveContainer width="100%" height="100%">
-				<AreaChart data={data}>
+				<AreaChart
+					data={data}
+					margin={{ top: 8, right: 14, bottom: 0, left: 0 }}
+				>
 					<defs>
 						<linearGradient
 							id="capitalPositionPnlFill"
@@ -118,22 +137,22 @@ export function PositionPnlChart({
 						vertical={false}
 					/>
 					<XAxis
-						dataKey="date"
-						stroke="var(--muted-foreground)"
-						fontSize={11}
+						dataKey="ts"
+						type="number"
+						domain={["dataMin", "dataMax"]}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+						tickFormatter={(value) => formatAxisTime(value)}
+						minTickGap={36}
+						tickMargin={8}
 						tickLine={false}
 						axisLine={false}
-						tickMargin={8}
-						interval="preserveStartEnd"
-						minTickGap={48}
-						tickFormatter={(value) => formatPointTime(String(value))}
 					/>
 					<YAxis
-						stroke="var(--muted-foreground)"
-						fontSize={11}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
 						tickLine={false}
 						axisLine={false}
-						width={64}
+						width={52}
+						tickMargin={4}
 						domain={pnlDomain(data)}
 						tickFormatter={(value) => compactMoney(Number(value))}
 					/>
