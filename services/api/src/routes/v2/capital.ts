@@ -1,4 +1,3 @@
-import { Resvg } from "@resvg/resvg-js";
 import {
 	and,
 	capitalAccess,
@@ -50,7 +49,10 @@ import { Elysia, t } from "elysia";
 
 import { env } from "../../config/env";
 import { canReadCapital, resolveCapitalAccess } from "../../lib/capital-access";
-import { renderCapitalStatsCard } from "../../lib/capital-card";
+import {
+	renderPublicCardPng,
+	renderPublicCardSvg,
+} from "../../lib/capital-card";
 import {
 	addInvestorContact,
 	CapitalServiceError,
@@ -65,7 +67,6 @@ import {
 	getCapitalPublicOverview,
 	getCapitalPublicPositionPnlHistory,
 	getCapitalPublicTrades,
-	getCapitalSummary,
 	getInvestorPortfolio,
 	payPayout,
 	payWithdrawal,
@@ -137,27 +138,6 @@ async function ownsLot(
 /** Short cache so an embedded card refreshes without hammering the book. */
 const PUBLIC_CARD_CACHE = "public, max-age=60, stale-while-revalidate=300";
 
-/**
- * The stats card for the public page, with the same privacy flags applied.
- * It calls the summary directly rather than the full public overview: a card
- * needs no holdings, trades or position history.
- */
-async function renderPublicCard(theme: "dark" | "light"): Promise<string> {
-	const config = await getCapitalConfig("live");
-	const { summary } = await getCapitalSummary("live");
-	return renderCapitalStatsCard({
-		summary: {
-			...summary,
-			aum: config.publicShowAum ? summary.aum : "0",
-			positionsValue: config.publicShowAum ? summary.positionsValue : "0",
-			cash: config.publicShowAum ? summary.cash : "0",
-			cumulativeFees: config.publicShowFees ? summary.cumulativeFees : "0",
-		},
-		showAum: config.publicShowAum,
-		theme,
-	});
-}
-
 const cardQuery = t.Object({
 	theme: t.Optional(t.String()),
 });
@@ -213,7 +193,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 	.get(
 		"/public/card.svg",
 		async ({ query, set }) => {
-			const svg = await renderPublicCard(
+			const svg = await renderPublicCardSvg(
 				query.theme === "light" ? "light" : "dark",
 			);
 			set.headers["content-type"] = "image/svg+xml; charset=utf-8";
@@ -225,17 +205,10 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 	.get(
 		"/public/card.png",
 		async ({ query }) => {
-			const svg = await renderPublicCard(
+			const png = await renderPublicCardPng(
 				query.theme === "light" ? "light" : "dark",
 			);
-			const png = new Resvg(svg, {
-				fitTo: { mode: "width", value: 1000 },
-			})
-				.render()
-				.asPng();
-			// Copy into a plain ArrayBuffer-backed view: Buffer's ArrayBufferLike
-			// backing is not assignable to the DOM BodyInit type.
-			return new Response(new Uint8Array(png), {
+			return new Response(png, {
 				headers: {
 					"content-type": "image/png",
 					"cache-control": PUBLIC_CARD_CACHE,
