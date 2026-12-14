@@ -7,6 +7,7 @@ import {
 	createCapitalIssue,
 	db,
 	eq,
+	getWorkerState,
 	resolveCapitalIssue,
 	sql,
 	upsertWorkerState,
@@ -41,6 +42,26 @@ async function openShortfallIssues(): Promise<Map<number, string>> {
 	const byStock = new Map<number, string>();
 	for (const row of rows) {
 		if (row.stockId !== null) byStock.set(row.stockId, row.id);
+	}
+	return byStock;
+}
+
+/**
+ * When each still-unexplained mismatch was first seen, persisted in the
+ * worker state so a deploy or restart cannot reset the grace window.
+ */
+async function firstSeenByStock(): Promise<Map<number, Date>> {
+	const state = await getWorkerState(WORKER_STATE_IDS.capitalReconciliation);
+	const stored = (
+		state?.details as { shortfallFirstSeen?: Record<string, unknown> } | null
+	)?.shortfallFirstSeen;
+	const byStock = new Map<number, Date>();
+	if (!stored || typeof stored !== "object") return byStock;
+	for (const [stockId, value] of Object.entries(stored)) {
+		const id = Number.parseInt(stockId, 10);
+		if (!Number.isInteger(id) || typeof value !== "string") continue;
+		const parsed = new Date(value);
+		if (!Number.isNaN(parsed.getTime())) byStock.set(id, parsed);
 	}
 	return byStock;
 }
@@ -139,7 +160,9 @@ export async function runStockReconcileCycle(): Promise<void> {
 
 		const openShortfalls = await openShortfallIssues();
 		const lastFills = await lastFillByStock();
+		const previousFirstSeen = await firstSeenByStock();
 		const now = new Date();
+		const nextFirstSeen: Record<string, string> = {};
 		const fundSharesByStock = new Map(
 			fundPositions.map((position) => [position.stockId, position.shares]),
 		);
@@ -154,11 +177,13 @@ export async function runStockReconcileCycle(): Promise<void> {
 			const fundShares = fundSharesByStock.get(stockId) ?? 0;
 			const accountShares = accountByStock.get(stockId) ?? 0;
 			const openIssueId = openShortfalls.get(stockId);
+			const firstSeenAt = previousFirstSeen.get(stockId) ?? null;
 			const decision = classifyShareCheck({
 				fundShares,
 				accountShares,
 				hasOpenIssue: Boolean(openIssueId),
 				lastFillAt: lastFills.get(stockId) ?? null,
+				firstSeenAt,
 				now,
 			});
 
@@ -171,6 +196,13 @@ export async function runStockReconcileCycle(): Promise<void> {
 						? "Account shares caught up with the fund position."
 						: "Fund position no longer held; shortfall cleared.",
 				);
+				continue;
+			}
+			if (decision.action === "defer") {
+				// Torn reported the account before the matching fill log was
+				// ingested. Remember when this mismatch was first seen and only
+				// alert once it survives the grace window.
+				nextFirstSeen[String(stockId)] = (firstSeenAt ?? now).toISOString();
 				continue;
 			}
 			if (decision.action !== "raise") continue;
@@ -214,6 +246,7 @@ export async function runStockReconcileCycle(): Promise<void> {
 			details: {
 				lastSuccessAt: new Date().toISOString(),
 				fundPositions: fundPositions.length,
+				shortfallFirstSeen: nextFirstSeen,
 			},
 		});
 	} catch (error) {
