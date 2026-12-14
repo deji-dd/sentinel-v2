@@ -173,7 +173,6 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 	<rect x="${PAD}" y="${PAD}" width="8" height="44" rx="4" fill="${palette.accent}"/>
 	<text x="${PAD + 22}" y="62" fill="${palette.text}" font-size="24" font-weight="800" letter-spacing="2.5">${escapeXml(summary.displayName.toUpperCase())}</text>
 	<text x="${PAD + 22}" y="86" fill="${palette.muted}" font-size="12">Managed Torn City stock fund</text>
-	<text x="${CARD_WIDTH - PAD}" y="62" fill="${palette.muted}" font-size="12" text-anchor="end">stocks.blasted-labs.tech</text>
 	<text x="${CARD_WIDTH - PAD}" y="86" fill="${palette.muted}" font-size="12" text-anchor="end">as of ${escapeXml(asOf(summary.asOfIso))}</text>
 
 	<line x1="${PAD}" y1="116" x2="${CARD_WIDTH - PAD}" y2="116" stroke="${palette.border}"/>
@@ -187,7 +186,6 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 
 	<line x1="${PAD}" y1="366" x2="${CARD_WIDTH - PAD}" y2="366" stroke="${palette.border}"/>
 	<text x="${PAD}" y="394" fill="${palette.muted}" font-size="11">Unit price starts at $1.00. Deposits and withdrawals buy or redeem units at that price, so they do not move it.</text>
-	<text x="${CARD_WIDTH - PAD}" y="394" fill="${palette.accent}" font-size="11" text-anchor="end">blasted-labs.tech</text>
 </svg>`;
 }
 
@@ -220,7 +218,9 @@ export async function renderPublicCardPng(
 ): Promise<Uint8Array<ArrayBuffer>> {
 	const svg = await renderPublicCardSvg(theme);
 	const png = new Resvg(svg, {
-		fitTo: { mode: "width", value: 1000 },
+		// 2× the card's 1000px layout width: a 1× raster looks soft on retina
+		// displays and when Discord/forums scale it down.
+		fitTo: { mode: "width", value: 2000 },
 	})
 		.render()
 		.asPng();

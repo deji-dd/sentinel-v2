@@ -182,13 +182,15 @@ function BookOverview({ book }: { book: Book }) {
 	const tradesTotal = data?.tradesTotal ?? 0;
 	const tradesPageCount = Math.ceil(tradesTotal / CAPITAL_TRADES_PAGE_SIZE);
 	const trades = tradesPage === 1 ? (data?.trades ?? []) : (pagedTrades ?? []);
-	// In production the card lives on the stocks host (/card.png); in dev the
-	// API is the only thing serving it.
-	const cardOrigin =
+	// In production the card lives on the stocks host (/card.png); only a local
+	// dev server needs to point at the API, which also serves the alias.
+	const isLocalHost =
 		typeof window !== "undefined" &&
-		window.location.hostname.endsWith("blasted-labs.tech")
-			? window.location.origin
-			: apiBaseUrl;
+		(window.location.hostname === "localhost" ||
+			window.location.hostname === "127.0.0.1");
+	const cardOrigin = isLocalHost
+		? apiBaseUrl
+		: "https://stocks.blasted-labs.tech";
 
 	return (
 		<>
@@ -222,7 +224,7 @@ function BookOverview({ book }: { book: Book }) {
 						<StatCard
 							label="Unit price return"
 							value={pct(summary.sinceInceptionReturnPct)}
-							hint="since inception"
+							hint="Since inception"
 							tone={
 								(summary.sinceInceptionReturnPct ?? 0) >= 0
 									? "success"
@@ -246,13 +248,13 @@ function BookOverview({ book }: { book: Book }) {
 						<StatCard
 							label="Max drawdown"
 							value={pct(summary.maxDrawdownPct)}
-							hint="peak to trough · lower is better"
+							hint="Peak to trough · lower is better"
 							help="The worst fall from a running high to a later low in unit price: 'if I bought at the top, how far down did I go?' Smaller is better. It is measured on unit price, so deposits and withdrawals cannot create or hide a drawdown."
 						/>
 						<StatCard
 							label="Sharpe"
 							value={ratio(summary.sharpeSinceInception)}
-							hint="return per unit of risk"
+							hint="Return per unit of risk"
 							tone={
 								summary.sharpeSinceInception === null
 									? "default"
