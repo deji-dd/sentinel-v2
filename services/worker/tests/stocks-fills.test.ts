@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 
 import {
 	and,
+	capitalBooks,
 	capitalFills,
 	capitalOrders,
 	capitalPositions,
@@ -47,14 +48,42 @@ async function cleanup(): Promise<void> {
 }
 
 describe("stock fill acknowledgement alerts", () => {
+	// The subscriber ignores logs older than the live book's startedAt. In CI
+	// the test database is empty, so an earlier capital test seeds that row
+	// with startedAt = now, which would discard this suite's deliberately
+	// 5-minute-old fill log. Pin it to an old date for the suite and restore
+	// the original afterwards.
+	let previousBookStartedAt: Date | null = null;
+
 	beforeAll(async () => {
 		await cleanup();
+		const [book] = await db
+			.select({ startedAt: capitalBooks.startedAt })
+			.from(capitalBooks)
+			.where(eq(capitalBooks.book, "live"))
+			.limit(1);
+		previousBookStartedAt = book?.startedAt ?? null;
+		await db
+			.insert(capitalBooks)
+			.values({
+				book: "live",
+				displayName: "Blasted Stocks",
+				startedAt: new Date(0),
+			})
+			.onConflictDoUpdate({
+				target: capitalBooks.book,
+				set: { startedAt: new Date(0) },
+			});
 		ensureStockFillsSubscription();
 	});
 
 	afterAll(async () => {
 		stopStockFillsSubscription();
 		await cleanup();
+		await db
+			.update(capitalBooks)
+			.set({ startedAt: previousBookStartedAt ?? new Date() })
+			.where(eq(capitalBooks.book, "live"));
 	});
 
 	test("a log-matched live buy books the fill and replaces the original alert", async () => {
