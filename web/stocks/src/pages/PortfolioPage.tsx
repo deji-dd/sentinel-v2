@@ -67,6 +67,7 @@ export function PortfolioPage() {
 	);
 	const [botUserId, setBotUserId] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [testAlertSent, setTestAlertSent] = useState(false);
 
 	const { markUpdated } = useCapitalLive<CapitalInvestorPortfolio>({
 		view: "portfolio",
@@ -120,7 +121,7 @@ export function PortfolioPage() {
 	}, [authLoading, authenticated]);
 
 	const toggleAlertPreference = async (
-		key: "payoutsEnabled" | "aprEnabled",
+		key: "payoutsEnabled" | "aprEnabled" | "digestEnabled",
 		value: boolean,
 	) => {
 		setBusy(true);
@@ -136,6 +137,25 @@ export function PortfolioPage() {
 			setPreferences(data.preferences);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not save alerts.");
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const sendTestAlert = async () => {
+		setBusy(true);
+		setError(null);
+		setTestAlertSent(false);
+		try {
+			await apiFetch("/v2/capital/me/test-alert", {
+				method: "POST",
+				body: "{}",
+			});
+			setTestAlertSent(true);
+		} catch (err) {
+			setError(
+				err instanceof Error ? err.message : "Could not send the alert.",
+			);
 		} finally {
 			setBusy(false);
 		}
@@ -292,6 +312,13 @@ export function PortfolioPage() {
 									void toggleAlertPreference("aprEnabled", checked)
 								}
 							/>
+							<CheckboxField
+								label="Daily digest — a morning summary of your position"
+								checked={preferences.digestEnabled}
+								onCheckedChange={(checked) =>
+									void toggleAlertPreference("digestEnabled", checked)
+								}
+							/>
 						</div>
 					) : (
 						<p className="text-sm text-muted-foreground">
@@ -299,6 +326,24 @@ export function PortfolioPage() {
 							alerts.
 						</p>
 					)}
+					<div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-4">
+						<div>
+							<p className="text-sm font-medium">Test DM delivery</p>
+							<p className="text-xs text-muted-foreground">
+								Sends a test alert through the same path real alerts use, so you
+								can check the bot can DM you.
+								{testAlertSent ? " Test alert queued." : ""}
+							</p>
+						</div>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={busy}
+							onClick={() => void sendTestAlert()}
+						>
+							Send test alert
+						</Button>
+					</div>
 				</SectionCard>
 			</div>
 

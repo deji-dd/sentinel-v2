@@ -83,6 +83,9 @@ const MATCHABLE_STATUSES = new Set([
 	"recommended",
 	"accepted",
 	"partially_filled",
+	// Kept matchable inside the grace window below: a buy log can land just
+	// after an alert is invalidated or swept, and it is still that order's fill.
+	"expired",
 ]);
 
 /** Grace after expiry for a log that was written just before the order lapsed. */

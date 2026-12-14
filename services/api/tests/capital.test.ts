@@ -405,6 +405,26 @@ describe("capital API", () => {
 		expect(missingTornId.status).toBe(400);
 	});
 
+	test("money amounts must be plain decimal strings", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		// Rejected by the route schema before any ledger code runs: a malformed
+		// amount must never become a $0 deposit or a generic 500.
+		const response = await app.handle(
+			new Request(
+				"http://localhost/v2/capital/admin/paper/investors/00000000-0000-4000-8000-000000000000/deposits",
+				{
+					method: "POST",
+					headers: {
+						...cookieFor(sessionId),
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ amount: "1,000" }),
+				},
+			),
+		);
+		expect(response.status).toBe(422); // Elysia's schema-validation client error.
+	});
+
 	test("a deposit creates a lot and appears in the desk", async () => {
 		if (!sessionId) throw new Error("No session fixture.");
 
@@ -812,12 +832,17 @@ describe("capital API", () => {
 			);
 			expect(read.status).toBe(200);
 			const body = (await read.json()) as {
-				preferences: { payoutsEnabled: boolean; aprEnabled: boolean };
+				preferences: {
+					payoutsEnabled: boolean;
+					aprEnabled: boolean;
+					digestEnabled: boolean;
+				};
 				delivery: { dmClosed: boolean } | null;
 				botUserId: string;
 			};
 			expect(body.preferences.payoutsEnabled).toBe(true);
 			expect(body.preferences.aprEnabled).toBe(true);
+			expect(body.preferences.digestEnabled).toBe(false);
 			expect(body.delivery?.dmClosed).toBe(true);
 
 			const updated = await app.handle(
@@ -827,15 +852,20 @@ describe("capital API", () => {
 						...cookieFor(session!.id),
 						"content-type": "application/json",
 					},
-					body: JSON.stringify({ aprEnabled: false }),
+					body: JSON.stringify({ aprEnabled: false, digestEnabled: true }),
 				}),
 			);
 			expect(updated.status).toBe(200);
 			const changed = (await updated.json()) as {
-				preferences: { payoutsEnabled: boolean; aprEnabled: boolean };
+				preferences: {
+					payoutsEnabled: boolean;
+					aprEnabled: boolean;
+					digestEnabled: boolean;
+				};
 			};
 			expect(changed.preferences.payoutsEnabled).toBe(true);
 			expect(changed.preferences.aprEnabled).toBe(false);
+			expect(changed.preferences.digestEnabled).toBe(true);
 		} finally {
 			await db
 				.delete(capitalAccess)

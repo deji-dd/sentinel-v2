@@ -1,0 +1,1 @@
+DROP INDEX "capital_candles_bucket_idx";

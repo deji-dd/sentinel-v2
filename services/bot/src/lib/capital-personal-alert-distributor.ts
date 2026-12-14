@@ -21,15 +21,18 @@ function embedColor(kind: CapitalPersonalAlertPayload["kind"]): number {
 /**
  * Delivers one investor's portfolio alert to their Discord DM.
  *
- * A muted book silences these too: the desk's "Simulation alerts" switch is
- * the single gate for every capital message, owner or investor. The recipient
- * is explicit in the payload, so no investor identity is inferred here.
+ * A muted book silences these too, except the explicit `test` kind: that one
+ * exists to prove the DM path works. The recipient is explicit in the payload,
+ * so no investor identity is inferred here.
  */
 export async function handleCapitalPersonalAlert(
 	client: Client,
 	payload: CapitalPersonalAlertPayload,
 ): Promise<void> {
-	if (!(await isCapitalAlertsEnabled(payload.book))) {
+	if (
+		payload.kind !== "test" &&
+		!(await isCapitalAlertsEnabled(payload.book))
+	) {
 		logger.info(
 			`Suppressed muted ${payload.book} personal alert: ${payload.title}`,
 		);

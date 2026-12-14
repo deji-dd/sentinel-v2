@@ -27,7 +27,6 @@ import {
 	capitalPayoutObligations,
 	capitalPositions,
 	capitalReconciliationIssues,
-	capitalSmokeReports,
 	capitalTransactions,
 	capitalWithdrawalRequests,
 	type NewCapitalBookConfigRow,
@@ -96,7 +95,28 @@ function asString(value: unknown): string {
  * book also gets its operator investor: the owner's own capital and the
  * destination for reinvested fees.
  */
-export async function ensureCapitalBooks(): Promise<void> {
+let capitalBooksReady: Promise<void> | null = null;
+
+/**
+ * Seeds the two books and their default configs, once per process.
+ *
+ * Hot read paths (`getCapitalBook`, `getCapitalConfig`) call this on every
+ * request. Without the memo they re-run four idempotent writes plus operator
+ * lookups each time. The seed is safe to share: a book is never deleted, and
+ * `clearCapitalPaperBook` reseeds its operator inside its own transaction.
+ * A failed seed clears the cache so the next call retries.
+ */
+export function ensureCapitalBooks(): Promise<void> {
+	if (!capitalBooksReady) {
+		capitalBooksReady = seedCapitalBooks().catch((error) => {
+			capitalBooksReady = null;
+			throw error;
+		});
+	}
+	return capitalBooksReady;
+}
+
+async function seedCapitalBooks(): Promise<void> {
 	await db
 		.insert(capitalBooks)
 		.values([
@@ -114,6 +134,14 @@ export async function ensureCapitalBooks(): Promise<void> {
 		ensureCapitalOperator("live"),
 		ensureCapitalOperator("paper"),
 	]);
+}
+
+/**
+ * Drops the memoized seed after a test replaces the underlying database.
+ * Production callers never need this.
+ */
+export function resetCapitalBooksCache(): void {
+	capitalBooksReady = null;
 }
 
 /** The default display name for each book's operator investor. */
@@ -608,10 +636,16 @@ export interface CapitalAlertPreferenceView {
 	investorId: string;
 	payoutsEnabled: boolean;
 	aprEnabled: boolean;
+	digestEnabled: boolean;
 	updatedAtIso: string;
 }
 
-/** Returns an investor's notification preferences, defaulting both on. */
+/**
+ * Returns an investor's notification preferences.
+ *
+ * Payout and APR notices default on because they are one-off events; the daily
+ * digest defaults off because it is a recurring message and must be opted into.
+ */
 export async function getCapitalAlertPreferences(
 	investorId: string,
 ): Promise<CapitalAlertPreferenceView> {
@@ -624,6 +658,7 @@ export async function getCapitalAlertPreferences(
 		investorId,
 		payoutsEnabled: row?.payoutsEnabled ?? true,
 		aprEnabled: row?.aprEnabled ?? true,
+		digestEnabled: row?.digestEnabled ?? false,
 		updatedAtIso: (row?.updatedAt ?? new Date(0)).toISOString(),
 	};
 }
@@ -631,7 +666,10 @@ export async function getCapitalAlertPreferences(
 export async function updateCapitalAlertPreferences(
 	investorId: string,
 	patch: Partial<
-		Pick<CapitalAlertPreferenceView, "payoutsEnabled" | "aprEnabled">
+		Pick<
+			CapitalAlertPreferenceView,
+			"payoutsEnabled" | "aprEnabled" | "digestEnabled"
+		>
 	>,
 ): Promise<CapitalAlertPreferenceView> {
 	await db
@@ -640,6 +678,7 @@ export async function updateCapitalAlertPreferences(
 			investorId,
 			payoutsEnabled: patch.payoutsEnabled ?? true,
 			aprEnabled: patch.aprEnabled ?? true,
+			digestEnabled: patch.digestEnabled ?? false,
 		})
 		.onConflictDoUpdate({
 			target: capitalAlertPreferences.investorId,
@@ -649,6 +688,9 @@ export async function updateCapitalAlertPreferences(
 					: {}),
 				...(patch.aprEnabled !== undefined
 					? { aprEnabled: patch.aprEnabled }
+					: {}),
+				...(patch.digestEnabled !== undefined
+					? { digestEnabled: patch.digestEnabled }
 					: {}),
 				updatedAt: new Date(),
 			},
@@ -796,9 +838,9 @@ export async function expireCapitalOrders(
 /**
  * Cross-process mutex for one capital engine cycle.
  *
- * The cron runner is non-reentrant inside its process, but the smoke-test RPC handler in the
- * worker calls the cycle directly and can race a cron tick. The lock uses a
- * dedicated reserved connection because PostgreSQL advisory locks are
+ * The cron runner is non-reentrant inside its process, but tests and the
+ * manual trigger can call the cycle directly and race a cron tick. The lock
+ * uses a dedicated reserved connection because PostgreSQL advisory locks are
  * session-scoped, not transaction-scoped.
  */
 export async function tryAcquireCapitalEngineLock(): Promise<{
@@ -845,16 +887,15 @@ export async function pruneCapitalMarketCandles(input: {
 }): Promise<number> {
 	const now = input.now ?? new Date();
 	const cutoff = new Date(now.getTime() - input.olderThanDays * 86_400_000);
-	const rows = await db
-		.delete(capitalMarketCandles)
-		.where(
-			and(
-				eq(capitalMarketCandles.intervalMinutes, input.intervalMinutes),
-				lt(capitalMarketCandles.bucketStart, cutoff),
-			),
-		)
-		.returning({ stockId: capitalMarketCandles.stockId });
-	return rows.length;
+	// `RETURNING` would stream every deleted row (millions of 1m candles a year)
+	// to the client just to count them. postgres.js exposes the affected-row
+	// count on the query result, so the server can discard the rows directly.
+	const result = await db.execute(
+		sql`DELETE FROM ${capitalMarketCandles}
+			WHERE ${capitalMarketCandles.intervalMinutes} = ${input.intervalMinutes}
+				AND ${capitalMarketCandles.bucketStart} < ${cutoff.toISOString()}`,
+	);
+	return result.count ?? 0;
 }
 
 export async function getCapitalOrders(book: CapitalBook, openOnly = false) {
@@ -962,15 +1003,6 @@ export async function getCapitalEngineRuns(book: CapitalBook, limit = 100) {
 		.from(capitalEngineRuns)
 		.where(eq(capitalEngineRuns.book, book))
 		.orderBy(desc(capitalEngineRuns.startedAt))
-		.limit(limit);
-}
-
-export async function getCapitalSmokeReports(book: CapitalBook, limit = 25) {
-	return db
-		.select()
-		.from(capitalSmokeReports)
-		.where(eq(capitalSmokeReports.book, book))
-		.orderBy(desc(capitalSmokeReports.startedAt))
 		.limit(limit);
 }
 
@@ -1223,9 +1255,9 @@ export async function applyCapitalFill(
 /**
  * Deletes every paper-book row, preserving the book's configuration.
  *
- * Shared by the blank reset (dashboard button) and the seeded reset (smoke
- * test). The audit row is inserted *after* the wipe so the reset itself is
- * still recorded even though the book is empty.
+ * Shared by the blank reset (dashboard button) and the seeded reset used by
+ * test fixtures. The audit row is inserted *after* the wipe so the reset itself
+ * is still recorded even though the book is empty.
  */
 async function wipePaperBook(
 	tx: CapitalTx,
@@ -1257,9 +1289,6 @@ async function wipePaperBook(
 	await tx
 		.delete(capitalNavSnapshots)
 		.where(eq(capitalNavSnapshots.book, "paper"));
-	await tx
-		.delete(capitalSmokeReports)
-		.where(eq(capitalSmokeReports.book, "paper"));
 	await tx.delete(capitalAccess).where(eq(capitalAccess.book, "paper"));
 	await tx
 		.delete(capitalMlPredictions)
@@ -1304,7 +1333,7 @@ export async function clearCapitalPaperBook(
 /**
  * Wipes and reseeds the paper book with one funded operator lot.
  *
- * Used by the smoke test, which needs a funded book to exercise a full cycle.
+ * Used by the test suites, which need a funded book to exercise full cycles.
  * The dashboard reset uses `clearCapitalPaperBook` instead.
  */
 export async function resetCapitalPaperBook(

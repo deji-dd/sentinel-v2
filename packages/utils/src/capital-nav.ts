@@ -26,10 +26,10 @@ import {
 	formatUnits,
 	maxMoney,
 	type Money,
-	MONEY_SCALE,
 	moneyToNumber,
 	mulBps,
 	navFromValueUnits,
+	PAR_MONEY,
 	parseMoney,
 	parseUnits,
 	UNIT_SCALE,
@@ -37,6 +37,8 @@ import {
 	unitsForAmount,
 	unitsForRedemption,
 	valueOfUnits,
+	ZERO_MONEY,
+	ZERO_UNITS,
 } from "./capital-money";
 import { daysBetween } from "./capital-time";
 
@@ -73,7 +75,7 @@ export function computeNav(input: CapitalNavInput): CapitalNav {
 			parseMoney(position.price) * BigInt(Math.trunc(position.shares));
 	}
 
-	const totalValue = cash + positionsValue;
+	const totalValue = (cash + positionsValue) as Money;
 	const navPerUnit = navFromValueUnits(totalValue, units);
 
 	return { cash, positionsValue, totalValue, units, navPerUnit };
@@ -91,7 +93,7 @@ export function computeDeposit(
 	amount: Money,
 	navPerUnit: Money,
 ): DepositComputation {
-	const safeNav = navPerUnit > 0n ? navPerUnit : MONEY_SCALE;
+	const safeNav: Money = navPerUnit > 0n ? navPerUnit : PAR_MONEY;
 	const unitsIssued = unitsForAmount(amount, safeNav);
 	return {
 		navPerUnit: safeNav,
@@ -133,23 +135,23 @@ export function computePayout(
 	input: PayoutComputationInput,
 ): PayoutComputation {
 	const { navPerUnit, units, highWaterNav, feeBps } = input;
-	const profitPerUnit = navPerUnit - highWaterNav;
+	const profitPerUnit = (navPerUnit - highWaterNav) as Money;
 
 	if (units <= 0n || profitPerUnit <= 0n) {
 		return {
-			available: 0n,
-			fee: 0n,
-			net: 0n,
-			unitsRedeemed: 0n,
+			available: ZERO_MONEY,
+			fee: ZERO_MONEY,
+			net: ZERO_MONEY,
+			unitsRedeemed: ZERO_UNITS,
 			settledHighWaterNav: maxMoney(highWaterNav, navPerUnit),
-			profitPerUnit: maxMoney(profitPerUnit, 0n),
+			profitPerUnit: maxMoney(profitPerUnit, ZERO_MONEY),
 			shouldPay: false,
 		};
 	}
 
-	const available = divideRound(profitPerUnit * units, UNIT_SCALE);
+	const available = divideRound(profitPerUnit * units, UNIT_SCALE) as Money;
 	const fee = mulBps(available, feeBps);
-	const net = available - fee;
+	const net = (available - fee) as Money;
 	const unitsRedeemed = unitsForRedemption(available, navPerUnit);
 
 	return {
@@ -201,14 +203,14 @@ export function computeWithdrawal(
 
 	if (units <= 0n || navPerUnit <= 0n) {
 		return {
-			unitsToRedeem: 0n,
-			grossValue: 0n,
-			principalBasis: 0n,
-			profit: 0n,
-			loss: 0n,
-			performanceFee: 0n,
-			exitFee: 0n,
-			net: 0n,
+			unitsToRedeem: ZERO_UNITS,
+			grossValue: ZERO_MONEY,
+			principalBasis: ZERO_MONEY,
+			profit: ZERO_MONEY,
+			loss: ZERO_MONEY,
+			performanceFee: ZERO_MONEY,
+			exitFee: ZERO_MONEY,
+			net: ZERO_MONEY,
 		};
 	}
 
@@ -222,16 +224,19 @@ export function computeWithdrawal(
 			? units
 			: unitsForRedemption(grossValue, navPerUnit);
 
-	const principalBasis = divideRound(principal * unitsToRedeem, units);
-	const profit = maxMoney(grossValue - principalBasis, 0n);
-	const loss = maxMoney(principalBasis - grossValue, 0n);
+	const principalBasis = divideRound(principal * unitsToRedeem, units) as Money;
+	const profit = maxMoney((grossValue - principalBasis) as Money, ZERO_MONEY);
+	const loss = maxMoney((principalBasis - grossValue) as Money, ZERO_MONEY);
 
 	const performanceFee =
 		input.performanceFeeEnabled && profit > 0n
 			? mulBps(profit, input.feeBps)
-			: 0n;
+			: ZERO_MONEY;
 	const exitFee = mulBps(grossValue, input.exitFeeBps);
-	const net = maxMoney(grossValue - performanceFee - exitFee, 0n);
+	const net = maxMoney(
+		(grossValue - performanceFee - exitFee) as Money,
+		ZERO_MONEY,
+	);
 
 	return {
 		unitsToRedeem,

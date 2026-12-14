@@ -14,7 +14,6 @@ import type {
 	CapitalAlertPayload,
 	CapitalAlertReplacePayload,
 	CapitalBook,
-	CapitalPaperAlertPayload,
 } from "@sentinel/schemas";
 import { tornStockUrl } from "@sentinel/schemas";
 import {
@@ -41,7 +40,6 @@ import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
 
 const DESK_URL = "https://stocks.blasted-labs.tech/desk";
-const PAPER_DESK_URL = "https://stocks.blasted-labs.tech/desk/paper";
 
 function alertColor(payload: CapitalAlertPayload): number {
 	if (payload.book === "paper") return EMBED_COLORS.WARNING;
@@ -336,50 +334,6 @@ export async function handleCapitalAlertReplace(
 	}
 }
 
-/** Delivers a paper/smoke-test alert with a visually distinct presentation. */
-export async function handleCapitalPaperAlert(
-	client: Client,
-	payload: CapitalPaperAlertPayload,
-): Promise<void> {
-	if (!(await isCapitalAlertsEnabled("paper"))) {
-		logger.info(`Suppressed muted paper report: ${payload.title}`);
-		return;
-	}
-	const embed = createBaseEmbed(
-		payload.title,
-		payload.summary,
-		payload.success ? EMBED_COLORS.WARNING : EMBED_COLORS.DANGER,
-	).addFields(
-		{ name: "Mode", value: "SIMULATION — no real funds", inline: true },
-		{ name: "Report", value: payload.reportId, inline: true },
-	);
-
-	const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-		new ButtonBuilder()
-			.setLabel("Open paper desk")
-			.setStyle(ButtonStyle.Link)
-			.setURL(payload.link || PAPER_DESK_URL),
-	);
-
-	try {
-		await sendToDestination(
-			client,
-			{
-				kind: "risk",
-				book: "paper",
-				title: payload.title,
-				body: payload.summary,
-			},
-			embed,
-			[row],
-		);
-	} catch (error) {
-		logger.error(
-			`Failed to deliver paper smoke alert: ${error instanceof Error ? error.message : String(error)}`,
-		);
-	}
-}
-
 /**
  * Handles a Personal/Record decision for an unmatched stock trade.
  *
@@ -445,6 +399,14 @@ export async function handleCapitalTradeButton(
 	const price = Number(details.price);
 	const side = details.side === "sell" ? "sell" : "buy";
 	const logId = typeof details.logId === "string" ? details.logId : null;
+	// The issue carries the original Torn log timestamp: book the fill when the
+	// trade happened, not when the owner clicked "record as fund trade". Issues
+	// created before that field existed fall back to the decision time.
+	const rawTimestamp = Number(details.timestamp);
+	const occurredAt =
+		Number.isFinite(rawTimestamp) && rawTimestamp > 0
+			? new Date(rawTimestamp * 1000)
+			: new Date();
 	if (
 		!Number.isInteger(stockId) ||
 		stockId <= 0 ||
@@ -479,7 +441,7 @@ export async function handleCapitalTradeButton(
 				totalCost: formatMoney(notional + fees),
 				source: "decision",
 				unplanned: true,
-				occurredAt: new Date(),
+				occurredAt,
 			});
 			await tx.insert(capitalFills).values({
 				book: "live",
@@ -491,7 +453,7 @@ export async function handleCapitalTradeButton(
 				fees: formatMoney(fees),
 				source: "decision",
 				sourceLogId: logId,
-				occurredAt: new Date(),
+				occurredAt,
 				decisionIssueId: issue.id,
 			});
 		});

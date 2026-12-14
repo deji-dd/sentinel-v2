@@ -1,0 +1,1 @@
+DROP TABLE "capital_smoke_reports" CASCADE;

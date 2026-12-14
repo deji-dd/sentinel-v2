@@ -81,9 +81,10 @@ export function Router({ path, isOwner }: { path: string; isOwner: boolean }) {
 	if (isDesk && !isOwner) return <PrivatePage />;
 
 	if (path === "/portfolio") return <PortfolioPage />;
-	if (path === "/paper") return <PublicPage book="paper" />;
-	if (path === "/desk" || path === "/desk/") return <DeskPage book="live" />;
-	if (path === "/desk/paper") return <DeskPage book="paper" />;
+	// The paper/simulation book is retired; old links land on the live pages.
+	if (path === "/paper") return <PublicPage />;
+	if (path === "/desk" || path === "/desk/") return <DeskPage />;
+	if (path === "/desk/paper") return <DeskPage />;
 	if (path === "/login") return <LoginPage />;
-	return <PublicPage book="live" />;
+	return <PublicPage />;
 }

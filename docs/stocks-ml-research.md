@@ -348,8 +348,8 @@ t-stat around −12 on the selection edge.
 Caveat: the simulation uses the same feature formulas but on hourly bars and a
 daily evaluation cadence; the live engine also has stops, trailing exits and a
 20-day time stop. Those affect the distribution of outcomes but cannot flip the
-sign of the selection edge. It should still be re-run against the paper engine's
-actual decisions before changing production behaviour.
+sign of the selection edge. It should still be re-run against the rule engine's
+historical decisions before changing production behaviour.
 
 ### What actually predicts
 
@@ -500,7 +500,7 @@ if it identifies the rare broad drawdowns; do not spend the first model on it.
 
 1. Backfill daily + 1-year hourly from tornsy into a scratch store.
 2. Re-run the score-bucket table against **minute-level** execution with a 1–5
-   minute delay, and against the paper engine's actual historical decisions.
+   minute delay, and against the rule engine's historical decisions.
 3. If the inversion holds, change the signal: drop the `negative_trend` block,
    stop buying momentum, and make oversold + inflow the entry condition.
 4. Keep the existing risk overlay unchanged.

@@ -1,11 +1,13 @@
 import {
 	and,
+	capitalFills,
 	capitalPositions,
 	capitalReconciliationIssues,
 	capitalTransactions,
 	createCapitalIssue,
 	db,
 	eq,
+	resolveCapitalIssue,
 	sql,
 	upsertWorkerState,
 	userStocks,
@@ -16,9 +18,50 @@ import type { CapitalAlertPayload } from "@sentinel/schemas";
 import { formatMoney, Logger, parseMoney } from "@sentinel/utils";
 
 import { syncUserStocks } from "../../subscribers/personal/stocks";
+import { classifyShareCheck } from "./reconcile-decision";
 import { stockDisplayLabel } from "./stock-display";
 
 const logger = new Logger("Worker", "StockReconcile");
+
+/** Existing open shortfall issues, so a stale one can be auto-resolved. */
+async function openShortfallIssues(): Promise<Map<number, string>> {
+	const rows = await db
+		.select({
+			id: capitalReconciliationIssues.id,
+			stockId: capitalReconciliationIssues.stockId,
+		})
+		.from(capitalReconciliationIssues)
+		.where(
+			and(
+				eq(capitalReconciliationIssues.book, "live"),
+				eq(capitalReconciliationIssues.status, "open"),
+				eq(capitalReconciliationIssues.kind, "share_shortfall"),
+			),
+		);
+	const byStock = new Map<number, string>();
+	for (const row of rows) {
+		if (row.stockId !== null) byStock.set(row.stockId, row.id);
+	}
+	return byStock;
+}
+
+/** Latest live fill time per stock; a fill inside the grace window defers. */
+async function lastFillByStock(): Promise<Map<number, Date>> {
+	const rows = await db
+		.select({
+			stockId: capitalFills.stockId,
+			lastAt: sql<string>`MAX(${capitalFills.occurredAt})`,
+		})
+		.from(capitalFills)
+		.where(eq(capitalFills.book, "live"))
+		.groupBy(capitalFills.stockId);
+	const byStock = new Map<number, Date>();
+	for (const row of rows) {
+		const parsed = new Date(row.lastAt);
+		if (!Number.isNaN(parsed.getTime())) byStock.set(row.stockId, parsed);
+	}
+	return byStock;
+}
 
 function broadcastAlert(payload: CapitalAlertPayload): void {
 	void enqueueBotEvent("capital_alert", payload).catch((err) =>
@@ -94,22 +137,54 @@ export async function runStockReconcileCycle(): Promise<void> {
 			account.map((row) => [Number.parseInt(row.id, 10), row.shares]),
 		);
 
-		for (const position of fundPositions) {
-			if (position.shares <= 0) continue;
-			const accountShares = accountByStock.get(position.stockId) ?? 0;
-			if (accountShares >= position.shares) continue;
-			if (await hasOpenIssue("share_shortfall", position.stockId)) continue;
+		const openShortfalls = await openShortfallIssues();
+		const lastFills = await lastFillByStock();
+		const now = new Date();
+		const fundSharesByStock = new Map(
+			fundPositions.map((position) => [position.stockId, position.shares]),
+		);
+		// Every held stock plus every open shortfall, so a cleared issue whose
+		// position is gone is still visited.
+		const stockIds = new Set([
+			...fundSharesByStock.keys(),
+			...openShortfalls.keys(),
+		]);
+
+		for (const stockId of stockIds) {
+			const fundShares = fundSharesByStock.get(stockId) ?? 0;
+			const accountShares = accountByStock.get(stockId) ?? 0;
+			const openIssueId = openShortfalls.get(stockId);
+			const decision = classifyShareCheck({
+				fundShares,
+				accountShares,
+				hasOpenIssue: Boolean(openIssueId),
+				lastFillAt: lastFills.get(stockId) ?? null,
+				now,
+			});
+
+			if (decision.action === "resolve" && openIssueId) {
+				await resolveCapitalIssue(
+					openIssueId,
+					"resolved",
+					"reconcile-worker",
+					fundShares > 0
+						? "Account shares caught up with the fund position."
+						: "Fund position no longer held; shortfall cleared.",
+				);
+				continue;
+			}
+			if (decision.action !== "raise") continue;
 
 			// Look up the stock name for a more helpful alert
-			const stockDisplay = await stockDisplayLabel(position.stockId);
+			const stockDisplay = await stockDisplayLabel(stockId);
 
 			await createIssue({
 				kind: "share_shortfall",
 				title: `Fund position exceeds the account: ${stockDisplay}`,
-				detail: `Fund holds ${position.shares.toLocaleString()} shares but Torn reports ${accountShares.toLocaleString()}. A sale may be unrecorded.`,
-				stockId: position.stockId,
+				detail: `Fund holds ${fundShares.toLocaleString()} shares but Torn reports ${accountShares.toLocaleString()}. A sale may be unrecorded.`,
+				stockId,
 				details: {
-					fundShares: position.shares,
+					fundShares,
 					accountShares,
 				},
 			});

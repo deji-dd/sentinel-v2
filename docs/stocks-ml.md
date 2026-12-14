@@ -218,8 +218,7 @@ Proposed, tunable after the first real dataset:
    diagonal (e.g. calibration error < 0.05).
 4. **Risk**: max drawdown and turnover no worse than the rules; no concentration
    surprise.
-5. **Paper shadow**: 8–12 weeks of live predictions with no effect on orders;
-   positive relative performance and stable calibration.
+5. **Shadow predictions**: 8–12 weeks of live predictions logged with no effect on orders; positive relative performance and stable calibration.
 6. **Capped deployment**: first live weight ≤ 20–30% of the score; hard risk
    overlay unchanged; kill switch armed.
 7. **Post-deployment**: weekly monitoring of IC, hit rate, calibration, feature

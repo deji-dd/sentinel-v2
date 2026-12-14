@@ -491,6 +491,20 @@ export function evaluateUserStockAlert(params: {
 		}
 
 		const previousExtreme = current.lastExtreme;
+		// Torn's figures are rolling windows. Once the recorded peak has rolled
+		// out, the window extreme falls back past it; re-seed from the live window
+		// so a later high (or low) is still announced instead of being compared
+		// forever against a peak that no longer exists.
+		const rolledOver =
+			previousExtreme !== null &&
+			(subscription.condition === "new_high"
+				? facts.extreme < previousExtreme
+				: facts.extreme > previousExtreme);
+		if (rolledOver) {
+			nextState.lastExtreme = facts.extreme;
+			return { event: null, nextState };
+		}
+
 		const isNew =
 			previousExtreme === null ||
 			(subscription.condition === "new_high"

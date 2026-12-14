@@ -1,0 +1,1 @@
+ALTER TABLE "capital_alert_preferences" ADD COLUMN "digest_enabled" boolean DEFAULT false NOT NULL;

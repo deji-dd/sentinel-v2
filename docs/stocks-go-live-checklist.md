@@ -1,13 +1,11 @@
 # Blasted Stocks — go-live checklist
 
-Status: **not live**. The coverage gate is green in the isolated test database;
-the live book is still disabled and unfunded. The canary below is the first
-irreversible step and needs an explicit go-ahead.
+Status: **live in production**. The paper/simulation book is retired: it is disabled in production and kept only as an internal test fixture. The canary below is historical context for a first live deployment; it needs an explicit go-ahead before being repeated.
 
 ## 1. Coverage gate (isolated test DB)
 
 Run with `--parallel=1`: the suites reset the shared paper book, so file-level
-parallelism would interleave them.
+parallelism interleaves them.
 
 ```bash
 bun test --parallel=1 \
@@ -41,10 +39,9 @@ docker compose logs --since 10m sentinel-scheduler sentinel-api sentinel-bot
 
 - [ ] Deployed revision matches the reviewed commit.
 - [ ] `sentinel-api`, `sentinel-bot`, `sentinel-scheduler` healthy.
-- [ ] Engine runs every 60s, both books complete, no errors.
-- [ ] `capital_book_configs.live_enabled = false`.
-- [ ] Live AUM 0, units 0, investors 0.
-- [ ] Paper ledger reconciles: `SUM(transactions.amount) = cash`.
+- [ ] Engine runs every 60s, the live book completes, no errors.
+- [ ] `capital_book_configs.live_enabled = true` for the live book.
+- [ ] Paper is off: `engine_enabled = false` and `alerts_enabled = false` on the paper book.
 - [ ] NAV = `(cash + marked positions) / units`.
 - [ ] Zero open reconciliation issues.
 - [ ] No duplicate order/fill pairs (same Torn `source_log_id`).
@@ -54,13 +51,12 @@ docker compose logs --since 10m sentinel-scheduler sentinel-api sentinel-bot
 ## 3. Alert path
 
 - [ ] Deploy the owner-alert delivery recording change.
-- [ ] Press **Send test alert** on `/desk` (Simulation tab) or call
-      `POST /v2/capital/admin/paper/test-alert`.
+- [ ] Press **Send test alert** on `/portfolio` or call
+      `POST /v2/capital/me/test-alert`.
 - [ ] Confirm the DM arrives.
-- [ ] Confirm `capital_alert_delivery` now has a `last_success_at` for the owner.
+- [ ] Confirm `capital_alert_delivery` now has a `last_success_at` for that Discord user.
 
-The test alert bypasses the paper mute and never creates an order or changes a
-book.
+The test alert never creates an order or changes a book.
 
 ## 4. Live canary (explicit approval required)
 
@@ -76,7 +72,6 @@ book.
       `delay_seconds` on the fill rows.
 - [ ] Restart the scheduler with the position open; confirm no duplicate order
       or fill and that reminders resume.
-- [ ] Keep the paper book running at full size throughout.
 
 ## 5. Scale in January
 
@@ -86,7 +81,8 @@ Only after the canary is clean and the coverage gate stays green.
       that stop out first. The 30–50 closed-trade sample remains the useful review
       target, not a hard prerequisite.
 - [ ] Confirm no unfunded payouts or unresolved reconciliation issues.
-- [ ] Increase live capital in steps; keep the paper book as the control.
+- [ ] Increase live capital in steps; compare live results against the historical
+      backtest rather than a paper control.
 
 ## 6. Rollback
 

@@ -5,10 +5,7 @@ import {
 	enqueueWorkerEvent,
 	requestFromWorker,
 } from "@sentinel/queue";
-import type {
-	CapitalAlertPayload,
-	CapitalSmokeReport,
-} from "@sentinel/schemas";
+import type { CapitalPersonalAlertPayload } from "@sentinel/schemas";
 import { Logger } from "@sentinel/utils";
 
 const logger = new Logger("API", "ServiceClient");
@@ -20,8 +17,8 @@ const logger = new Logger("API", "ServiceClient");
  * (`sentinel_worker.sock`): force-runs go to the scheduler-events queue
  * (the scheduler is the only process that can trigger its live runners),
  * ledger rebuilds are enqueued directly as slow-lane one-offs in the
- * worker, and synchronous worker requests (merc claims, capital smoke)
- * use worker-rpc.
+ * worker, and synchronous worker requests (merc claims, verification) use
+ * worker-rpc.
  */
 
 /**
@@ -171,97 +168,26 @@ export async function requestMercReleaseTarget(
 }
 
 /**
- * Sends one labelled test alert through the same bot-events path a real
- * trade alert uses, and returns the result the route reports.
+ * Sends one labelled test DM to the requesting user through the same
+ * bot-events path a real personal alert uses, and returns the result the
+ * route reports.
  *
- * It never creates an order or touches the book: the point is to prove the
- * API → bot → owner DM wiring without waiting for a signal. Throws when
- * the alert cannot be queued, so the route can answer 503.
+ * It never creates an order or touches the book: the point is to let any
+ * Discord-linked user prove the API → bot → DM wiring works for them.
+ * Throws when the alert cannot be queued, so the route can answer 503.
  */
 export async function sendCapitalTestAlert(
-	book: "live" | "paper",
-): Promise<{ success: boolean; book: "live" | "paper" }> {
-	const link =
-		book === "paper"
-			? "https://stocks.blasted-labs.tech/desk/paper"
-			: "https://stocks.blasted-labs.tech/desk";
-	const payload: CapitalAlertPayload = {
+	recipientDiscordId: string,
+): Promise<{ success: boolean }> {
+	const payload: CapitalPersonalAlertPayload = {
+		recipientDiscordId,
 		// `test` bypasses the per-book mute: it exists to prove the alert path.
 		kind: "test",
-		book,
-		title: "TEST ALERT — routing works",
-		body: "This is a test alert from the desk. No order was created and no book was changed.",
-		fields: [
-			{
-				name: "Mode",
-				value: book === "paper" ? "SIMULATION — no real funds" : "LIVE",
-				inline: true,
-			},
-		],
-		link,
+		book: "live",
+		title: "TEST ALERT — DMs work",
+		body: "This is a test alert from your portfolio. If you received it, the bot can DM you.",
+		link: "https://stocks.blasted-labs.tech/portfolio",
 	};
-	await enqueueBotEvent("capital_alert", payload);
-	return { success: true, book };
-}
-
-/**
- * Runs one full paper smoke cycle in the worker via worker RPC and queues
- * the `[PAPER]` result alert for the bot.
- *
- * The orchestration (paper-book reset, engine cycle, report, persistence)
- * lives in the worker (`runCapitalSmokeTest`); this mirrors the old
- * scheduler relay, including synthesizing a failed report when the worker
- * is unreachable/timed out (the worker may still persist its own report
- * when it finishes; the smoke-reports list reads the persisted rows). The
- * RPC timeout is 180s with retries off: a retry would reset the paper
- * book and re-run the whole cycle behind the caller's back. A failed
- * paper-alert enqueue is logged only — the report is the caller's result.
- */
-export async function requestCapitalSmokeTest(
-	startingCash: string | null,
-): Promise<CapitalSmokeReport> {
-	const startedAt = new Date();
-
-	const report =
-		(await requestFromWorker<CapitalSmokeReport>(
-			"stocks_smoke_test",
-			{ startingCash },
-			{ timeoutMs: 180_000, retries: 0 },
-		)) ?? failedSmokeReport(startedAt);
-
-	await enqueueBotEvent("capital_paper_alert", {
-		reportId: report.id,
-		title: "[PAPER] Capital smoke test",
-		summary: `${report.status === "completed" ? "Completed" : "Failed"}: ${report.stocksScored} scored, ${report.recommendations} orders, ${report.simulatedFills} fills${report.errors[0] ? ` — ${report.errors[0]}` : ""}`,
-		success: report.status === "completed",
-		link: "https://stocks.blasted-labs.tech/desk/paper",
-	}).catch((err) => {
-		logger.warn("Could not enqueue capital paper smoke alert:", err);
-	});
-
-	return report;
-}
-
-function failedSmokeReport(startedAt: Date): CapitalSmokeReport {
-	logger.warn(
-		"Capital smoke test did not complete in the worker (unreachable or timed out); returning a failed report.",
-	);
-	return {
-		id: crypto.randomUUID(),
-		book: "paper",
-		startedAtIso: startedAt.toISOString(),
-		finishedAtIso: new Date().toISOString(),
-		status: "failed",
-		steps: [],
-		apiCalls: [],
-		dataAgeSeconds: null,
-		stocksScored: 0,
-		recommendations: 0,
-		simulatedFills: 0,
-		navPerUnit: null,
-		cash: null,
-		errors: ["Worker unreachable or smoke test timed out."],
-		warnings: [],
-		trigger: "manual",
-	};
+	await enqueueBotEvent("capital_personal_alert", payload);
+	return { success: true };
 }

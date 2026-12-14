@@ -45,7 +45,6 @@ import {
 	TableHeader,
 	TableRow,
 	Tabs,
-	TabsContent,
 	TabsList,
 	TabsTrigger,
 } from "../components/ui";
@@ -62,39 +61,21 @@ import { useCapitalLive } from "../lib/live";
 
 type Book = "live" | "paper";
 
-export function PublicPage({ book: initialBook = "live" }: { book?: Book }) {
-	const [book, setBook] = useState<Book>(initialBook);
+export function PublicPage() {
 	const { loginWithDiscord } = useAuth();
-	const isPaper = book === "paper";
 
 	return (
 		<PageShell>
 			<PageHeader
 				title="Fund"
-				description={
-					isPaper
-						? "Simulated, transparent Torn City stock trading fund."
-						: "A managed, transparent Torn City stock trading fund."
-				}
+				description="A managed, transparent Torn City stock trading fund."
 				actions={
 					<Button onClick={() => loginWithDiscord("/portfolio")}>
 						View my portfolio <ArrowUpRight className="size-4" />
 					</Button>
 				}
 			/>
-
-			<Tabs value={book} onValueChange={(value) => setBook(value as Book)}>
-				<TabsList className="mb-4">
-					<TabsTrigger value="live">Live</TabsTrigger>
-					<TabsTrigger value="paper">Simulation</TabsTrigger>
-				</TabsList>
-				<TabsContent value="live">
-					<BookOverview book="live" />
-				</TabsContent>
-				<TabsContent value="paper">
-					<BookOverview book="paper" />
-				</TabsContent>
-			</Tabs>
+			<BookOverview book="live" />
 		</PageShell>
 	);
 }
@@ -111,7 +92,6 @@ function BookOverview({ book }: { book: Book }) {
 		null,
 	);
 	const [tradesLoading, setTradesLoading] = useState(false);
-	const isPaper = book === "paper";
 
 	const { markUpdated } = useCapitalLive<CapitalPublicOverview>({
 		view: "public",
@@ -186,10 +166,7 @@ function BookOverview({ book }: { book: Book }) {
 	const togglePosition = (stockId: number) =>
 		setExpandedStockId((current) => (current === stockId ? null : stockId));
 
-	if (loading)
-		return (
-			<Spinner label={isPaper ? "Loading simulation…" : "Loading the fund…"} />
-		);
+	if (loading) return <Spinner label="Loading the fund…" />;
 
 	const summary = data?.summary;
 	const aprDaysRemaining =
@@ -258,7 +235,7 @@ function BookOverview({ book }: { book: Book }) {
 							help={`Annualized unit price return based on the fund's track record. Indicative: a short history exaggerates annualized figures. Calculated after ${CAPITAL_APR_MIN_DAYS} days of trading.`}
 						/>
 						<StatCard
-							label={isPaper ? "Simulated distributions" : "Distributions"}
+							label="Distributions"
 							value={compactMoney(summary.cumulativePayouts)}
 							hint={
 								data?.flags.showFees
@@ -274,16 +251,10 @@ function BookOverview({ book }: { book: Book }) {
 								title="Unit price history"
 								description={
 									granularity === "minute"
-										? isPaper
-											? "Simulated unit price — minute snapshots (last 24 hours)."
-											: "Unit price (NAV per unit) — minute snapshots (last 24 hours)."
+										? "Unit price (NAV per unit) — minute snapshots (last 24 hours)."
 										: granularity === "hourly"
-											? isPaper
-												? "Simulated unit price — hourly snapshots (last 7 days)."
-												: "Unit price (NAV per unit) — hourly snapshots (last 7 days)."
-											: isPaper
-												? "Simulated unit price — no real funds — indexed from the simulation book's daily snapshots."
-												: "Unit price (net assets per unit) — indexed from the fund's daily snapshots."
+											? "Unit price (NAV per unit) — hourly snapshots (last 7 days)."
+											: "Unit price (net assets per unit) — indexed from the fund's daily snapshots."
 								}
 								actions={
 									<Tabs
@@ -323,11 +294,7 @@ function BookOverview({ book }: { book: Book }) {
 					<div className="mt-4">
 						<SectionCard
 							title="Current positions"
-							description={
-								isPaper
-									? "Simulated open positions and marked-to-market profit/loss. Select a position to see its unrealized P/L since it opened."
-									: "Open fund positions and marked-to-market profit/loss. Select a position to see its unrealized P/L since it opened."
-							}
+							description="Open fund positions and marked-to-market profit/loss. Select a position to see its unrealized P/L since it opened."
 						>
 							{data?.positions.length ? (
 								<>
@@ -580,9 +547,7 @@ function BookOverview({ book }: { book: Book }) {
 					<div className="mt-4">
 						<SectionCard
 							title="Recent trades"
-							description={
-								isPaper ? "Simulated fills." : "Confirmed live fills."
-							}
+							description="Confirmed live fills."
 						>
 							{trades.length ? (
 								<>
@@ -688,65 +653,47 @@ function BookOverview({ book }: { book: Book }) {
 							/>
 						</SectionCard>
 
-						{isPaper ? null : (
-							<div className="mt-4">
-								<SectionCard
-									title="How the fund works"
-									description="Only profit that is paid out attracts a fee."
-								>
-									<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-										{data?.feeSchedule.map((fee) => (
-											<div
-												key={fee.frequency}
-												className="rounded-lg border border-border/60 px-3 py-2"
-											>
-												<p className="text-xs text-muted-foreground">
-													{fee.label} payout
-												</p>
-												<p className="tabular text-sm font-semibold">
-													{(fee.feeBps / 100).toFixed(0)}% of profit
-												</p>
-											</div>
-										))}
-									</div>
-									<p className="mt-3 text-xs text-muted-foreground">
-										Principal stays invested and withdrawals are quoted before
-										approval. Torn City is a game; this page is informational,
-										not financial advice.
-									</p>
-								</SectionCard>
-							</div>
-						)}
+						<div className="mt-4">
+							<SectionCard
+								title="How the fund works"
+								description="Only profit that is paid out attracts a fee."
+							>
+								<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+									{data?.feeSchedule.map((fee) => (
+										<div
+											key={fee.frequency}
+											className="rounded-lg border border-border/60 px-3 py-2"
+										>
+											<p className="text-xs text-muted-foreground">
+												{fee.label} payout
+											</p>
+											<p className="tabular text-sm font-semibold">
+												{(fee.feeBps / 100).toFixed(0)}% of profit
+											</p>
+										</div>
+									))}
+								</div>
+								<p className="mt-3 text-xs text-muted-foreground">
+									Principal stays invested and withdrawals are quoted before
+									approval. Torn City is a game; this page is informational, not
+									financial advice.
+								</p>
+							</SectionCard>
+						</div>
 					</div>
 				</>
 			) : null}
 
 			<div className="mt-6 rounded-xl border border-border/60 bg-card p-4 text-xs text-muted-foreground">
 				<TrendingUp className="mr-1 inline size-3.5" />
-				{isPaper ? (
-					<>
-						These are simulated results. Want to invest in the live fund?
-						Contact{" "}
-						<a
-							href="https://www.torn.com/profiles.php?XID=1934909"
-							className="text-primary underline"
-						>
-							Blasted
-						</a>{" "}
-						for details.
-					</>
-				) : (
-					<>
-						Want to invest? Contact{" "}
-						<a
-							href="https://www.torn.com/profiles.php?XID=1934909"
-							className="text-primary underline"
-						>
-							Blasted
-						</a>{" "}
-						for details.
-					</>
-				)}
+				Want to invest? Contact{" "}
+				<a
+					href="https://www.torn.com/profiles.php?XID=1934909"
+					className="text-primary underline"
+				>
+					Blasted
+				</a>{" "}
+				for details.
 			</div>
 		</>
 	);

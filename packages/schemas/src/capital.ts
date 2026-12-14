@@ -176,16 +176,6 @@ export const CAPITAL_ENGINE_RUN_STATUSES = [
 export type CapitalEngineRunStatus =
 	(typeof CAPITAL_ENGINE_RUN_STATUSES)[number];
 
-export const CAPITAL_SMOKE_STEP_STATUSES = [
-	"pending",
-	"running",
-	"completed",
-	"failed",
-	"skipped",
-] as const;
-export type CapitalSmokeStepStatus =
-	(typeof CAPITAL_SMOKE_STEP_STATUSES)[number];
-
 /** Where a fill came from. `decision` is an owner-confirmed unmatched trade. */
 export const CAPITAL_FILL_SOURCES = [
 	"torn_log",
@@ -197,6 +187,16 @@ export type CapitalFillSource = (typeof CAPITAL_FILL_SOURCES)[number];
 
 /** A decimal money or unit string, exactly as stored by PostgreSQL. */
 export type CapitalDecimal = string;
+
+/**
+ * Wire-level guard for a `CapitalDecimal`. Money crosses the API as a decimal
+ * string so it never passes through a JS `number`; validate the format at the
+ * boundary too, otherwise a typo like `"1,000"` would either throw deep in the
+ * ledger or silently quote a $0 amount. Keep in sync with `parseDecimal` in
+ * `@sentinel/utils`, which accepts an optional sign and any number of digits
+ * on either side of the dot (but never exponent notation or separators).
+ */
+export const CAPITAL_DECIMAL_PATTERN = "^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$";
 
 /** Directions a Torn money log can take. */
 export const CAPITAL_MONEY_LOG_IDS = {
@@ -729,44 +729,6 @@ export interface CapitalAdminFillsPage {
 	pagination: CapitalPagination;
 }
 
-export interface CapitalApiCallReport {
-	endpoint: string;
-	keySuffix: string;
-	keyOwner: number | null;
-	status: number | null;
-	latencyMs: number;
-	errorCode: number | null;
-	error: string | null;
-}
-
-export interface CapitalSmokeStep {
-	id: string;
-	label: string;
-	status: CapitalSmokeStepStatus;
-	durationMs: number;
-	detail: string | null;
-	error: string | null;
-}
-
-export interface CapitalSmokeReport {
-	id: string;
-	book: "paper";
-	startedAtIso: string;
-	finishedAtIso: string;
-	status: "completed" | "failed";
-	steps: CapitalSmokeStep[];
-	apiCalls: CapitalApiCallReport[];
-	dataAgeSeconds: number | null;
-	stocksScored: number;
-	recommendations: number;
-	simulatedFills: number;
-	navPerUnit: CapitalDecimal | null;
-	cash: CapitalDecimal | null;
-	errors: string[];
-	warnings: string[];
-	trigger: "manual" | "schedule";
-}
-
 export interface CapitalAccessRow {
 	id: string;
 	book: CapitalBook;
@@ -935,20 +897,13 @@ export function tornStockUrl(stockId: number): string {
 	return `https://www.torn.com/page.php?sid=stocks&stockID=${encodeURIComponent(String(stockId))}&tab=owned`;
 }
 
-export interface CapitalPaperAlertPayload {
-	reportId: string;
-	title: string;
-	summary: string;
-	success: boolean;
-	link: string;
-}
-
 // ─── Personal (investor) alerts ──────────────────────────────────────────────
 
 export const CAPITAL_PERSONAL_ALERT_KINDS = [
 	"payout_due",
 	"payout_paid",
 	"apr",
+	"digest",
 	"test",
 ] as const;
 
@@ -958,7 +913,8 @@ export type CapitalPersonalAlertKind =
 /** A DM to one investor, routed through a dedicated bot-events action. */
 export interface CapitalPersonalAlertPayload {
 	recipientDiscordId: string;
-	investorId: string;
+	/** The investor the alert is about; absent on the generic test alert. */
+	investorId?: string;
 	book: CapitalBook;
 	kind: CapitalPersonalAlertKind;
 	title: string;
@@ -973,6 +929,8 @@ export interface CapitalAlertPreferences {
 	investorId: string;
 	payoutsEnabled: boolean;
 	aprEnabled: boolean;
+	/** Opt-in daily digest of the investor's own position. */
+	digestEnabled: boolean;
 	updatedAtIso: string;
 }
 

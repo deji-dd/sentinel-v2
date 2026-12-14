@@ -27,6 +27,7 @@
 		"subversive-dashboard:dev": "bun run dashboard:dev",
 		"web:build": "bun --filter \"@sentinel/dashboard\" --filter \"@sentinel/tt-selector\" --filter \"@sentinel/stocks\" --parallel build",
 		"trigger": "bun run services/worker/src/scripts/trigger.ts",
+		"capital:backtest": "bun run scripts/capital-ladder-backtest.ts",
 		"torn-types:generate": "bun --bun openapi-typescript https://www.torn.com/swagger/openapi.json -o packages/schemas/src/torn/swagger.ts",
 		"scripts:build": "bun run blasted:build && bun run subversive:build",
 		"blasted:build": "bun run scripts/personal/build.ts",
@@ -43,6 +44,7 @@
 	"private": true,
 	"devDependencies": {
 		"@types/bun": "latest",
+		"fast-check": "^4.11.0",
 		"openapi-typescript": "latest",
 		"postgres": "latest",
 		"typescript": "latest"

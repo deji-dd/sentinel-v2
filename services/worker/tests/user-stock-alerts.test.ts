@@ -295,6 +295,34 @@ describe("Personal stock alert rules", () => {
 			expect(event?.event.extreme).toBe(850);
 		});
 
+		test("re-seeds when the recorded peak rolls out of Torn's window", () => {
+			const rolled = evaluateUserStockAlert({
+				snapshot: snapshot(),
+				subscription: subscription({ condition: "new_high", range: "7d" }),
+				// The 7d high is 1060 now, so the 1100 record has rolled out.
+				state: seeded({ lastExtreme: 1100 }),
+				nowMs: NOW_MS,
+			});
+
+			expect(rolled.event).toBeNull();
+			expect(rolled.nextState.lastExtreme).toBe(1060);
+
+			const next = evaluateUserStockAlert({
+				snapshot: snapshot({
+					performance: {
+						"7d": { changePct: 0, start: 1000, high: 1075, low: 990 },
+					},
+				}),
+				subscription: subscription({ condition: "new_high", range: "7d" }),
+				state: rolled.nextState,
+				nowMs: NOW_MS + 60_000,
+			});
+
+			// Without the re-seed this would stay silent forever: 1075 < 1100.
+			expect(next.event).not.toBeNull();
+			expect(next.event?.event.extreme).toBe(1075);
+		});
+
 		test("advances the record even when the cooldown swallows the message", () => {
 			const { event, nextState } = evaluateUserStockAlert({
 				snapshot: snapshot(),

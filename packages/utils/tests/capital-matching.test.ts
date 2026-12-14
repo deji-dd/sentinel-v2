@@ -87,6 +87,34 @@ describe("capital stock log matching", () => {
 		).toBeNull();
 	});
 
+	test("matches a just-expired order inside the grace window", () => {
+		const event = readCapitalStockFill({
+			id: "5510-2",
+			log: 5510,
+			timestamp: 1_700_003_700,
+			data: {
+				data: { stock: 7, amount: 1_000, worth: 100_000, price: 100 },
+			},
+		});
+		if (!event) throw new Error("fixture failed");
+		const order: CapitalMatchableOrder = {
+			id: "expired",
+			stockId: 7,
+			side: "buy",
+			status: "expired",
+			recommendedShares: 10_000,
+			filledShares: 0,
+			priceGuide: "99",
+			generatedAt: new Date(1_700_000_000 * 1000),
+			expiresAt: new Date(1_700_003_600 * 1000),
+		};
+		expect(selectOrderForFill(event, [order])?.id).toBe("expired");
+
+		// Outside the 10-minute grace it is a reconciliation issue, not a fill.
+		const late = { ...event, timestamp: 1_700_003_600 + 11 * 60 };
+		expect(selectOrderForFill(late, [order])).toBeNull();
+	});
+
 	test("computes execution variance", () => {
 		const variance = computeFillVariance({
 			order: {

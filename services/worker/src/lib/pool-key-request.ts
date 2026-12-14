@@ -29,53 +29,6 @@ const poolCache = new TtlMemo<ManagedApiKey[]>({ ttlMs: 15_000 });
 // (This pool previously hand-checked both managers because they were
 // separate instances with separate maps.)
 
-export interface PoolCallRecord {
-	endpoint: string;
-	keySuffix: string;
-	keyOwner: number | null;
-	status: number | null;
-	latencyMs: number;
-	errorCode: number | null;
-	error: string | null;
-}
-
-let callRecorder: PoolCallRecord[] | null = null;
-
-/** Starts collecting one smoke-test/support run's Torn calls. */
-export function beginPoolCallRecording(): void {
-	callRecorder = [];
-}
-
-/** Stops recording and returns the captured calls. */
-export function endPoolCallRecording(): PoolCallRecord[] {
-	const records = callRecorder ?? [];
-	callRecorder = null;
-	return records;
-}
-
-function recordCall(
-	label: string,
-	key: ManagedApiKey,
-	startedAt: number,
-	error: unknown,
-): void {
-	if (!callRecorder) return;
-	const tornError = error instanceof TornError ? error : null;
-	callRecorder.push({
-		endpoint: label,
-		keySuffix: key.apiKey.slice(-4),
-		keyOwner: key.userId || null,
-		status: error ? null : 200,
-		latencyMs: Date.now() - startedAt,
-		errorCode: tornError?.code ?? null,
-		error: error
-			? error instanceof Error
-				? error.message
-				: String(error)
-			: null,
-	});
-}
-
 /**
  * Returns every active Subversive key, falling back to system keys only when
  * there are not enough user keys to spread work.
@@ -230,11 +183,9 @@ export async function requestWithPool<T>(
 			);
 			try {
 				const result = await run(key);
-				recordCall(label, key, startedAt, null);
 				recordSubversiveKeySuccess(key.apiKey);
 				return result;
 			} catch (error) {
-				recordCall(label, key, startedAt, error);
 				if (isPoolKeyError(error)) {
 					const cooldownMs = await markPoolKeyFailure(
 						key,
@@ -336,11 +287,9 @@ export async function mapWithPool<T, R>(
 							subversiveKeyHealthManager.getLastInvalidAt(key.apiKey);
 						try {
 							const result = await run(item, key);
-							recordCall(label, key, startedAt, null);
 							recordSubversiveKeySuccess(key.apiKey);
 							return result;
 						} catch (error) {
-							recordCall(label, key, startedAt, error);
 							if (isPoolKeyError(error)) {
 								await markPoolKeyFailure(
 									key,

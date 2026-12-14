@@ -266,6 +266,8 @@ export const capitalAlertPreferences = pgTable("capital_alert_preferences", {
 		.references(() => capitalInvestors.id, { onDelete: "cascade" }),
 	payoutsEnabled: boolean("payouts_enabled").default(true).notNull(),
 	aprEnabled: boolean("apr_enabled").default(true).notNull(),
+	/** Opt-in daily DM summarizing the investor's own position. */
+	digestEnabled: boolean("digest_enabled").default(false).notNull(),
 	createdAt,
 	updatedAt,
 });
@@ -1057,7 +1059,15 @@ export const capitalMarketCandles = pgTable(
 			table.intervalMinutes,
 			table.bucketStart,
 		),
-		index("capital_candles_bucket_idx").on(table.bucketStart),
+		// Every query on this table filters interval_minutes (often with a
+		// bucket_start window and no stock id), so a bucket_start-only index is
+		// redundant once this one exists: with it, loadCandleMap() read every
+		// interval in the window (measured ~420k rows/scan, 70B tuple reads)
+		// instead of a tight range scan.
+		index("capital_candles_interval_bucket_idx").on(
+			table.intervalMinutes,
+			table.bucketStart,
+		),
 	],
 );
 
@@ -1212,41 +1222,3 @@ export const capitalAuditLog = pgTable(
 
 export type CapitalAuditLogRow = typeof capitalAuditLog.$inferSelect;
 export type NewCapitalAuditLogRow = typeof capitalAuditLog.$inferInsert;
-
-export const capitalSmokeReports = pgTable(
-	"capital_smoke_reports",
-	{
-		id: text("id")
-			.primaryKey()
-			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").default("paper").notNull(),
-		startedAt: timestamp("started_at", {
-			withTimezone: true,
-			mode: "date",
-		}).notNull(),
-		finishedAt: timestamp("finished_at", {
-			withTimezone: true,
-			mode: "date",
-		}).notNull(),
-		status: text("status").notNull(),
-		trigger: text("trigger").default("manual").notNull(),
-		report: jsonb("report")
-			.$type<Record<string, unknown>>()
-			.default({})
-			.notNull(),
-		createdAt,
-	},
-	(table) => [
-		index("capital_smoke_reports_book_time_idx").on(
-			table.book,
-			table.startedAt,
-		),
-		check(
-			"capital_smoke_reports_report_is_object",
-			sql`jsonb_typeof(${table.report}) = 'object'`,
-		),
-	],
-);
-
-export type CapitalSmokeReportRow = typeof capitalSmokeReports.$inferSelect;
-export type NewCapitalSmokeReportRow = typeof capitalSmokeReports.$inferInsert;

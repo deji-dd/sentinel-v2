@@ -7,7 +7,7 @@ import {
 	type CapitalSettings,
 	type CapitalWithdrawalView,
 } from "@sentinel/schemas";
-import { Save, Trash2 } from "lucide-react";
+import { Save } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -37,19 +37,7 @@ import {
 	TableHead,
 	TableHeader,
 	TableRow,
-	Tabs,
-	TabsContent,
-	TabsList,
-	TabsTrigger,
 } from "../components/ui";
-import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from "../components/ui/dialog";
 import { useAuth } from "../contexts/AuthContext";
 import {
 	apiFetch,
@@ -75,38 +63,19 @@ const PAYOUT_MODES: Array<{ value: PayoutMode; label: string }> = [
 	{ value: "reinvest", label: "Reinvest profit" },
 ];
 
-export function DeskPage({ book: initialBook = "live" }: { book?: Book }) {
-	const [book, setBook] = useState<Book>(initialBook);
-	const isPaper = book === "paper";
-
+export function DeskPage() {
 	return (
 		<PageShell>
 			<PageHeader
 				title="Desk"
-				description={
-					isPaper
-						? "Simulation only. Every write is isolated from the live book."
-						: "Live recommendations, investors, payouts and reconciliation."
-				}
+				description="Live recommendations, investors, payouts and reconciliation."
 			/>
-			<Tabs value={book} onValueChange={(value) => setBook(value as Book)}>
-				<TabsList className="mb-4">
-					<TabsTrigger value="live">Live</TabsTrigger>
-					<TabsTrigger value="paper">Simulation</TabsTrigger>
-				</TabsList>
-				<TabsContent value="live">
-					<DeskBook book="live" />
-				</TabsContent>
-				<TabsContent value="paper">
-					<DeskBook book="paper" />
-				</TabsContent>
-			</Tabs>
+			<DeskBook book="live" />
 		</PageShell>
 	);
 }
 
 function DeskBook({ book }: { book: Book }) {
-	const isPaper = book === "paper";
 	const { authenticated, loading: authLoading, loginWithDiscord } = useAuth();
 	const [data, setData] = useState<CapitalAdminOverview | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -115,17 +84,13 @@ function DeskBook({ book }: { book: Book }) {
 	const [settingsDraft, setSettingsDraft] = useState<CapitalSettings | null>(
 		null,
 	);
-	const [resetOpen, setResetOpen] = useState(false);
-	const [resetConfirm, setResetConfirm] = useState("");
 	const [tradesPage, setTradesPage] = useState(1);
 	const [pagedFills, setPagedFills] = useState<CapitalFillView[] | null>(null);
 	const [tradesLoading, setTradesLoading] = useState(false);
 
 	const [investorName, setInvestorName] = useState("");
 	const [investorTornId, setInvestorTornId] = useState("");
-	const [investorKind, setInvestorKind] = useState(
-		book === "paper" ? "test" : "user",
-	);
+	const [investorKind, setInvestorKind] = useState("user");
 	const [investorFrequency, setInvestorFrequency] =
 		useState<CapitalPayoutFrequency>("weekly");
 	const [investorPayoutMode, setInvestorPayoutMode] =
@@ -169,10 +134,6 @@ function DeskBook({ book }: { book: Book }) {
 		if (!authLoading && authenticated) void load();
 		if (!authLoading && !authenticated) setLoading(false);
 	}, [authLoading, authenticated, load]);
-
-	useEffect(() => {
-		setInvestorKind(book === "paper" ? "test" : "user");
-	}, [book]);
 
 	useEffect(() => {
 		setTradesPage(1);
@@ -238,11 +199,7 @@ function DeskBook({ book }: { book: Book }) {
 					description="Owner-only control surface."
 				/>
 				<div className="flex justify-center">
-					<Button
-						onClick={() =>
-							loginWithDiscord(`/desk${book === "paper" ? "/paper" : ""}`)
-						}
-					>
+					<Button onClick={() => loginWithDiscord("/desk")}>
 						Sign in with Discord
 					</Button>
 				</div>
@@ -252,23 +209,15 @@ function DeskBook({ book }: { book: Book }) {
 
 	const createInvestor = async () => {
 		const tornId = Number(investorTornId);
-		const tornIdRequired = book === "live";
-		if (
-			!investorName.trim() ||
-			(tornIdRequired && (!Number.isInteger(tornId) || tornId <= 0))
-		) {
-			setError(
-				tornIdRequired
-					? "Display name and a valid Torn ID are required."
-					: "Display name is required.",
-			);
+		if (!investorName.trim() || !Number.isInteger(tornId) || tornId <= 0) {
+			setError("Display name and a valid Torn ID are required.");
 			return;
 		}
 		await runAction(() =>
 			apiFetch(`/v2/capital/admin/${book}/investors`, {
 				method: "POST",
 				body: JSON.stringify({
-					kind: book === "paper" ? "test" : investorKind,
+					kind: investorKind,
 					displayName: investorName.trim(),
 					...(tornId > 0 ? { tornId } : {}),
 					frequency: investorFrequency,
@@ -346,29 +295,6 @@ function DeskBook({ book }: { book: Book }) {
 		);
 	};
 
-	const resetPaper = async () => {
-		const ok = await runAction(() =>
-			apiFetch("/v2/capital/admin/paper/reset", {
-				method: "POST",
-				body: "{}",
-			}),
-		);
-		if (!ok) return;
-		setResetOpen(false);
-		setResetConfirm("");
-		setDepositInvestor("");
-		setDepositAmount("");
-	};
-
-	const togglePaperAlerts = async (enabled: boolean) => {
-		await runAction(() =>
-			apiFetch("/v2/capital/admin/paper/settings", {
-				method: "PUT",
-				body: JSON.stringify({ alertsEnabled: enabled }),
-			}),
-		);
-	};
-
 	const saveSettings = async () => {
 		if (!settingsDraft) return;
 		await runAction(() =>
@@ -404,38 +330,6 @@ function DeskBook({ book }: { book: Book }) {
 
 	return (
 		<>
-			{book === "paper" ? (
-				<div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
-					<span>
-						SIMULATION — no real funds. Results are public on the Simulation
-						tab; alerts are labelled TEST. Turn them off once live alerts start
-						so the two are never mixed — the simulation keeps trading.
-					</span>
-					<div className="flex flex-wrap items-center gap-4">
-						<CheckboxField
-							label="Simulation alerts"
-							checked={settingsDraft?.alertsEnabled ?? true}
-							onCheckedChange={(checked) => void togglePaperAlerts(checked)}
-						/>
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={busy}
-							onClick={() =>
-								void runAction(() =>
-									apiFetch("/v2/capital/admin/paper/test-alert", {
-										method: "POST",
-										body: "{}",
-									}),
-								)
-							}
-						>
-							Send test alert
-						</Button>
-					</div>
-				</div>
-			) : null}
-
 			{error ? <ErrorBanner message={error} /> : null}
 
 			{data?.summary ? (
@@ -474,14 +368,8 @@ function DeskBook({ book }: { book: Book }) {
 
 			<div className="mt-4">
 				<SectionCard
-					title={
-						book === "paper" ? "Create simulation investor" : "Create investor"
-					}
-					description={
-						book === "paper"
-							? "Simulation investors are test-only and do not require a Torn ID. Cadence and profit handling are investor settings; every later deposit inherits them."
-							: "Live investors require a Torn ID. Test investors can only be created on the Simulation tab. Cadence and profit handling are investor settings; every later deposit inherits them."
-					}
+					title="Create investor"
+					description="Live investors require a Torn ID. Cadence and profit handling are investor settings; every later deposit inherits them."
 				>
 					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 						<div className="space-y-1">
@@ -496,7 +384,7 @@ function DeskBook({ book }: { book: Book }) {
 						</div>
 						<div className="space-y-1">
 							<Label className="text-xs text-muted-foreground">
-								{book === "paper" ? "Torn ID (optional)" : "Torn ID (required)"}
+								Torn ID (required)
 							</Label>
 							<NumberInput
 								group={false}
@@ -507,21 +395,15 @@ function DeskBook({ book }: { book: Book }) {
 						</div>
 						<div className="space-y-1">
 							<Label className="text-xs text-muted-foreground">Kind</Label>
-							{book === "paper" ? (
-								<div className="flex h-9 items-center">
-									<StatusBadge tone="warning">Test investor</StatusBadge>
-								</div>
-							) : (
-								<Select value={investorKind} onValueChange={setInvestorKind}>
-									<SelectTrigger className="w-full">
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectItem value="user">User</SelectItem>
-										<SelectItem value="faction">Faction</SelectItem>
-									</SelectContent>
-								</Select>
-							)}
+							<Select value={investorKind} onValueChange={setInvestorKind}>
+								<SelectTrigger className="w-full">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="user">User</SelectItem>
+									<SelectItem value="faction">Faction</SelectItem>
+								</SelectContent>
+							</Select>
 						</div>
 						<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 							<div className="space-y-1">
@@ -570,9 +452,7 @@ function DeskBook({ book }: { book: Book }) {
 						className="mt-2"
 						onClick={createInvestor}
 						disabled={
-							busy ||
-							!investorName.trim() ||
-							(book === "live" && Number(investorTornId) <= 0)
+							busy || !investorName.trim() || Number(investorTornId) <= 0
 						}
 					>
 						<Save className="size-4" /> Create
@@ -919,7 +799,7 @@ function DeskBook({ book }: { book: Book }) {
 			<div className="mt-4">
 				<SectionCard
 					title="Open orders"
-					description="Pending recommendations. Accepting is advisory for live; simulation auto-fills. Orders expire after the configured validity window."
+					description="Pending recommendations. Accepting is advisory; fills are booked from your Torn logs or recorded manually. Buy orders stay open while the entry setup holds (no time limit); sell orders expire after the configured validity window."
 				>
 					{openOrders.length ? (
 						<Table>
@@ -967,7 +847,9 @@ function DeskBook({ book }: { book: Book }) {
 										</TableCell>
 										<TableCell className="text-xs">{order.status}</TableCell>
 										<TableCell className="text-xs text-muted-foreground">
-											{isoDate(order.expiresAtIso)}
+											{order.side === "buy"
+												? "auto (while valid)"
+												: isoDate(order.expiresAtIso)}
 										</TableCell>
 										<TableCell>
 											<div className="flex gap-1">
@@ -1014,10 +896,7 @@ function DeskBook({ book }: { book: Book }) {
 			</div>
 
 			<div className="mt-4">
-				<SectionCard
-					title="Recent trades"
-					description={isPaper ? "Simulated fills." : "Confirmed live fills."}
-				>
+				<SectionCard title="Recent trades" description="Confirmed live fills.">
 					{recentTrades.length ? (
 						<Table>
 							<TableHeader>
@@ -1072,66 +951,7 @@ function DeskBook({ book }: { book: Book }) {
 				</SectionCard>
 			</div>
 
-			{book === "paper" ? (
-				<div className="mt-4">
-					<SectionCard
-						title="Reset simulation"
-						description="Deletes all simulation data — investors, lots, positions, orders, fills, payouts, snapshots. The live book is never touched. The operator investor is recreated with no lot or cash; add deposits or let fees reinvest into it."
-						actions={
-							<Button
-								variant="destructive"
-								disabled={busy}
-								onClick={() => setResetOpen(true)}
-							>
-								<Trash2 className="size-4" /> Reset simulation
-							</Button>
-						}
-					>
-						<p className="text-xs text-muted-foreground">
-							Current: {money(data?.summary.cash ?? "0")} cash,{" "}
-							{data?.positions.length ?? 0} positions,{" "}
-							{data?.investors.length ?? 0} investors. Cannot be undone.
-						</p>
-					</SectionCard>
-				</div>
-			) : null}
-
-			<Dialog open={resetOpen} onOpenChange={setResetOpen}>
-				<DialogContent>
-					<DialogHeader>
-						<DialogTitle>Reset the simulation?</DialogTitle>
-						<DialogDescription>
-							This permanently deletes all simulation investors, lots,
-							positions, orders, fills and NAV history. The simulation operator
-							is recreated with no cash; the book otherwise starts empty. Type{" "}
-							<strong>RESET</strong> to continue.
-						</DialogDescription>
-					</DialogHeader>
-					<Input
-						placeholder="RESET"
-						value={resetConfirm}
-						onChange={(event) => setResetConfirm(event.target.value)}
-					/>
-					<DialogFooter>
-						<Button
-							variant="outline"
-							disabled={busy}
-							onClick={() => setResetOpen(false)}
-						>
-							Cancel
-						</Button>
-						<Button
-							variant="destructive"
-							disabled={busy || resetConfirm !== "RESET"}
-							onClick={() => void resetPaper()}
-						>
-							{busy ? "Resetting…" : "Reset simulation"}
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
-
-			{settingsDraft && book === "live" ? (
+			{settingsDraft ? (
 				<div className="mt-4">
 					<SectionCard
 						title="Settings"
@@ -1216,8 +1036,7 @@ function DeskBook({ book }: { book: Book }) {
 								</div>
 								<p className="text-xs text-muted-foreground">
 									All alerts go to your Discord DMs. There are no channel
-									settings; simulation actions stay on the Simulation tab so
-									simulation never double-notify.
+									settings.
 								</p>
 							</div>
 						</div>

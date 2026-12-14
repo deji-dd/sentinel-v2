@@ -10,7 +10,6 @@ import {
 	capitalOrders,
 	capitalPaymentIntents,
 	capitalPayoutObligations,
-	capitalSmokeReports,
 	capitalWithdrawalRequests,
 	db,
 	eq,
@@ -23,7 +22,6 @@ import {
 	getCapitalOrders,
 	getCapitalPaymentIntents,
 	getCapitalPayouts,
-	getCapitalSmokeReports,
 	getCapitalState,
 	getCapitalWithdrawals,
 	inArray,
@@ -34,6 +32,7 @@ import {
 	updateCapitalConfig,
 } from "@sentinel/database";
 import {
+	CAPITAL_DECIMAL_PATTERN,
 	type CapitalBook as CapitalBookSchema,
 	type CapitalPayoutView,
 	type CapitalWithdrawalView,
@@ -74,7 +73,6 @@ import {
 } from "../../lib/capital-service";
 import {
 	notifySchedulerForceRun,
-	requestCapitalSmokeTest,
 	sendCapitalTestAlert,
 } from "../../lib/service-client";
 import { authPlugin, type AuthUser } from "../../middleware/auth";
@@ -277,12 +275,19 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				set.status = 403;
 				return { success: false, error: "No linked investment is available." };
 			}
-			const patch: { payoutsEnabled?: boolean; aprEnabled?: boolean } = {};
+			const patch: {
+				payoutsEnabled?: boolean;
+				aprEnabled?: boolean;
+				digestEnabled?: boolean;
+			} = {};
 			if (typeof body.payoutsEnabled === "boolean") {
 				patch.payoutsEnabled = body.payoutsEnabled;
 			}
 			if (typeof body.aprEnabled === "boolean") {
 				patch.aprEnabled = body.aprEnabled;
+			}
+			if (typeof body.digestEnabled === "boolean") {
+				patch.digestEnabled = body.digestEnabled;
 			}
 			return {
 				success: true,
@@ -330,7 +335,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		{
 			body: t.Object({
 				investmentId: t.String(),
-				amount: t.Optional(t.String()),
+				amount: t.Optional(t.String({ pattern: CAPITAL_DECIMAL_PATTERN })),
 			}),
 		},
 	)
@@ -370,7 +375,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		{
 			body: t.Object({
 				investmentId: t.String(),
-				amount: t.String(),
+				amount: t.String({ pattern: CAPITAL_DECIMAL_PATTERN }),
 				note: t.Optional(t.String()),
 			}),
 		},
@@ -785,7 +790,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		},
 		{
 			body: t.Object({
-				amount: t.String(),
+				amount: t.String({ pattern: CAPITAL_DECIMAL_PATTERN }),
 				occurredAt: t.Optional(t.String()),
 				note: t.Optional(t.String()),
 			}),
@@ -831,7 +836,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		{
 			body: t.Object({
 				obligationId: t.String(),
-				amount: t.Optional(t.String()),
+				amount: t.Optional(t.String({ pattern: CAPITAL_DECIMAL_PATTERN })),
 				idempotencyKey: t.Optional(t.String()),
 				note: t.Optional(t.String()),
 			}),
@@ -885,7 +890,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			body: t.Object({
 				investorId: t.String(),
 				investmentId: t.Optional(t.String()),
-				amount: t.String(),
+				amount: t.String({ pattern: CAPITAL_DECIMAL_PATTERN }),
 			}),
 		},
 	)
@@ -1364,13 +1369,16 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		);
 		return { success: delivered, book };
 	})
-	.post("/admin/paper/test-alert", async ({ user, set }) => {
-		if (!isOwner(user)) {
-			set.status = 403;
-			return { success: false, error: "Admin access required." };
+	.post("/me/test-alert", async ({ user, set }) => {
+		if (!user?.discordId) {
+			set.status = 401;
+			return {
+				success: false,
+				error: "Sign in with Discord to test your DM alerts.",
+			};
 		}
 		try {
-			const result = await sendCapitalTestAlert("paper");
+			const result = await sendCapitalTestAlert(user.discordId);
 			return { success: true, result };
 		} catch (error) {
 			set.status = 503;
@@ -1389,39 +1397,4 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		// records their deposits on the desk. The live book is never touched.
 		await resetPaperBook(user?.discordId ?? null);
 		return { success: true };
-	})
-	.post(
-		"/admin/paper/smoke-test",
-		async ({ body, user, set }) => {
-			if (!isOwner(user)) {
-				set.status = 403;
-				return { success: false, error: "Admin access required." };
-			}
-			try {
-				const report = await requestCapitalSmokeTest(body.startingCash ?? null);
-				return { success: true, report };
-			} catch (error) {
-				set.status = 503;
-				return {
-					success: false,
-					error:
-						error instanceof Error ? error.message : "Worker is unreachable.",
-				};
-			}
-		},
-		{ body: t.Object({ startingCash: t.Optional(t.String()) }) },
-	)
-	.get("/admin/:book/smoke-reports", async ({ params, user, set }) => {
-		if (!isOwner(user)) {
-			set.status = 403;
-			return { success: false, error: "Admin access required." };
-		}
-		const book = parseBook(params.book, set);
-		if (!book) return { success: false, error: "Invalid book." };
-		const rows = await db
-			.select()
-			.from(capitalSmokeReports)
-			.where(eq(capitalSmokeReports.book, book))
-			.orderBy(capitalSmokeReports.startedAt);
-		return { success: true, reports: rows };
 	});

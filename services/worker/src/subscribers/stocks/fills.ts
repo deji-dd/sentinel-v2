@@ -105,6 +105,8 @@ async function recordFill(input: {
 	logId: string;
 	orderId: string | null;
 	source: "torn_log" | "decision";
+	/** Actual Torn trade time from the log, not the time we processed it. */
+	occurredAt: Date;
 	variance: ReturnType<typeof computeFillVariance> | null;
 	/** Entry plan from the matched buy order, frozen on the new position. */
 	entry?: {
@@ -119,7 +121,6 @@ async function recordFill(input: {
 	const fees =
 		input.side === "sell" ? parseMoney(input.fees) : parseMoney(input.fees);
 	const cashDelta = input.side === "buy" ? -(notional + fees) : notional - fees;
-	const now = new Date();
 
 	await withCapitalTransaction("live", async (tx) => {
 		await applyCapitalFill(tx, {
@@ -135,7 +136,7 @@ async function recordFill(input: {
 			source: input.source,
 			entry: input.entry ?? undefined,
 			exitReason: input.exitReason ?? null,
-			occurredAt: now,
+			occurredAt: input.occurredAt,
 		});
 		await tx.insert(capitalFills).values({
 			book: "live",
@@ -148,7 +149,7 @@ async function recordFill(input: {
 			fees: formatMoney(fees),
 			source: input.source,
 			sourceLogId: input.logId,
-			occurredAt: now,
+			occurredAt: input.occurredAt,
 			varianceShares: input.variance?.sharesDelta,
 			variancePrice: input.variance?.priceDelta,
 			slippageBps: input.variance?.slippageBps,
@@ -173,6 +174,10 @@ async function processStockLog(log: {
 	});
 	if (!event) return;
 	if (await orderAlreadyFilled(event.logId)) return;
+	// The log timestamp is when the trade actually happened in Torn. Use it for
+	// the book, not the time this forward poll happened to process the log: a
+	// delayed forward would otherwise stamp the fill minutes or hours late.
+	const tradeAt = new Date(event.timestamp * 1000);
 
 	const [book] = await db
 		.select({ startedAt: capitalBooks.startedAt })
@@ -252,6 +257,7 @@ async function processStockLog(log: {
 			logId: event.logId,
 			orderId: order.id,
 			source: "torn_log",
+			occurredAt: tradeAt,
 			variance,
 			entry:
 				event.side === "buy"
@@ -271,7 +277,7 @@ async function processStockLog(log: {
 				status:
 					nextFilled >= order.recommendedShares ? "filled" : "partially_filled",
 				averageFillPrice: String(event.price),
-				acceptedAt: order.acceptedAt ?? new Date(),
+				acceptedAt: order.acceptedAt ?? tradeAt,
 				updatedAt: new Date(),
 			})
 			.where(eq(capitalOrders.id, order.id));
@@ -325,7 +331,7 @@ async function processStockLog(log: {
 							stopPrice: order.stopPrice ? Number(order.stopPrice) : null,
 							targetPrice: order.targetPrice ? Number(order.targetPrice) : null,
 							entryAt: order.generatedAt.toISOString(),
-							exitAt: new Date().toISOString(),
+							exitAt: tradeAt.toISOString(),
 							score: order.score,
 						},
 					}
@@ -354,11 +360,18 @@ async function processStockLog(log: {
 								value: "Partially filled",
 								inline: true,
 							},
-							{
-								name: "Order",
-								value: `Open — valid until <t:${Math.floor(order.expiresAt.getTime() / 1000)}:t> (<t:${Math.floor(order.expiresAt.getTime() / 1000)}:R>)`,
-								inline: false,
-							},
+							order.side === "buy"
+								? {
+										name: "Order",
+										value:
+											"Open — auto-validated while the setup holds (no time limit).",
+										inline: false,
+									}
+								: {
+										name: "Order",
+										value: `Open — valid until <t:${Math.floor(order.expiresAt.getTime() / 1000)}:t> (<t:${Math.floor(order.expiresAt.getTime() / 1000)}:R>)`,
+										inline: false,
+									},
 						],
 						link: "https://stocks.blasted-labs.tech/desk",
 					};
@@ -402,6 +415,9 @@ async function processStockLog(log: {
 				shares: event.shares,
 				price: event.price,
 				fees: event.fees,
+				// Carried through so a later "record as fund trade" decision can
+				// book the fill at the real trade time, not the click time.
+				timestamp: event.timestamp,
 			},
 		});
 		alertTradeIssue({ ...issue, stockId: issue.stockId });
@@ -431,6 +447,7 @@ async function processStockLog(log: {
 			logId: event.logId,
 			orderId: null,
 			source: "torn_log",
+			occurredAt: tradeAt,
 			variance: null,
 		});
 

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 
 import {
 	formatMoney,
@@ -438,9 +438,23 @@ describe("engine operations", () => {
 describe("order outcomes", () => {
 	const OUTCOME_STOCK_ID = 9_000_016;
 
+	// Candles are not book-scoped, so the paper-book reset never removes them.
+	// Without this cleanup a failed assertion leaves fixtures behind and the
+	// next run's candles interleave with them: the 5d window stops being
+	// consecutive and the horizon is silently skipped.
+	afterEach(async () => {
+		await db
+			.delete(capitalMarketCandles)
+			.where(eq(capitalMarketCandles.stockId, OUTCOME_STOCK_ID));
+	});
+
 	test("writes 1d/5d outcomes once enough daily candles exist", async () => {
 		const { evaluateCapitalOrderOutcomes } =
 			await import("../../../services/worker/src/handlers/stocks/outcomes");
+		// Leftovers from runs that predate the afterEach above.
+		await db
+			.delete(capitalMarketCandles)
+			.where(eq(capitalMarketCandles.stockId, OUTCOME_STOCK_ID));
 		await clearCapitalPaperBook(null);
 		const entryAt = new Date(Date.now() - 5 * 86_400_000);
 		const [order] = await db
@@ -516,13 +530,5 @@ describe("order outcomes", () => {
 		expect(byHorizonAfter.get("1d")?.returnPct).toBeCloseTo(1, 5);
 		expect(byHorizonAfter.get("5d")?.returnPct).toBeCloseTo(5, 5);
 		expect(byHorizonAfter.get("20d")?.returnPct).toBeCloseTo(20, 5);
-
-		// Keep the table clean for the next suite.
-		await db
-			.delete(capitalMarketCandles)
-			.where(eq(capitalMarketCandles.stockId, OUTCOME_STOCK_ID));
-		if (order) {
-			await db.delete(capitalOrders).where(eq(capitalOrders.id, order.id));
-		}
 	});
 });

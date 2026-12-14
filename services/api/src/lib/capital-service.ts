@@ -15,7 +15,6 @@ import {
 	capitalPayoutObligations,
 	capitalPositions,
 	capitalReconciliationIssues,
-	capitalSmokeReports,
 	capitalTransactions,
 	capitalWithdrawalRequests,
 	clearCapitalPaperBook,
@@ -2516,8 +2515,8 @@ export async function getCapitalAdminFills(
  * Clears the paper book for the dashboard reset.
  *
  * The paper operator investor is recreated automatically with no lot or cash;
- * the owner adds simulation investors and records deposits. The smoke test
- * keeps using the funded seeded reset directly.
+ * the owner adds simulation investors and records deposits. The seeded reset
+ * remains available to the test fixtures.
  */
 export async function resetPaperBook(actor: string | null): Promise<void> {
 	await clearCapitalPaperBook(actor);
