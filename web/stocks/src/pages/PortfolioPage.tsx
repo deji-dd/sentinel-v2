@@ -121,7 +121,7 @@ export function PortfolioPage() {
 	}, [authLoading, authenticated]);
 
 	const toggleAlertPreference = async (
-		key: "payoutsEnabled" | "aprEnabled" | "digestEnabled",
+		key: "payoutsEnabled" | "returnEnabled" | "digestEnabled",
 		value: boolean,
 	) => {
 		setBusy(true);
@@ -284,8 +284,8 @@ export function PortfolioPage() {
 							</Button>
 						</li>
 						<li>
-							Send any message to the bot, then return here. Your payout and APR
-							alerts resume on the next successful delivery.
+							Send any message to the bot, then return here. Your payout and
+							return alerts resume on the next successful delivery.
 						</li>
 					</ol>
 				</div>
@@ -306,10 +306,10 @@ export function PortfolioPage() {
 								}
 							/>
 							<CheckboxField
-								label="APR alerts — milestone crossings after 30 days"
-								checked={preferences.aprEnabled}
+								label="Return alerts — total-return milestone crossings"
+								checked={preferences.returnEnabled}
 								onCheckedChange={(checked) =>
-									void toggleAlertPreference("aprEnabled", checked)
+									void toggleAlertPreference("returnEnabled", checked)
 								}
 							/>
 							<CheckboxField
@@ -349,22 +349,29 @@ export function PortfolioPage() {
 
 			{totals ? (
 				<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-					<StatCard label="Principal" value={money(totals.principal)} />
+					<StatCard
+						label="Principal"
+						value={money(totals.principal)}
+						help="Your net deposits, including any payouts compounded back in. It is the capital your return is measured against."
+					/>
 					<StatCard
 						label="Current value"
 						value={money(totals.currentValue)}
 						tone="info"
+						help="What your units are worth at today's unit price: units × unit price."
 					/>
 					<StatCard
 						label="Total profit"
 						value={money(totals.totalProfit)}
 						tone={Number(totals.totalProfit) >= 0 ? "success" : "danger"}
 						hint={`${pct(totals.totalReturnPct)} total return`}
+						help="Current value minus principal, plus cash already paid out to you. The percentage is that profit over your principal."
 					/>
 					<StatCard
-						label="APR (indicative)"
-						value={pct(totals.aprPct)}
-						hint={`${totals.daysInvested ?? "—"} days invested`}
+						label="XIRR (money-weighted)"
+						value={pct(totals.xirrPct)}
+						hint={`${totals.daysInvested ?? "—"} days invested${totals.simpleAnnualizedPct === null ? "" : ` · ${pct(totals.simpleAnnualizedPct)} simple`}`}
+						help="The yearly return that accounts for when each deposit and payout happened — the fair way to compare investments with different timing. It is not compounded from a single starting sum like CAGR. The simple figure beside it is just total return × 365 ÷ days."
 					/>
 				</div>
 			) : null}
@@ -449,8 +456,12 @@ export function PortfolioPage() {
 												</p>
 											</div>
 											<div>
-												<p className="text-xs text-muted-foreground">APR</p>
-												<p className="tabular">{pct(lot.aprPct)}</p>
+												<p className="text-xs text-muted-foreground">
+													{lot.xirrPct === null ? "Simple ann." : "XIRR"}
+												</p>
+												<p className="tabular">
+													{pct(lot.xirrPct ?? lot.simpleAnnualizedPct)}
+												</p>
 											</div>
 										</div>
 									</div>

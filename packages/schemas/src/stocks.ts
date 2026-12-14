@@ -246,8 +246,8 @@ export interface StockHolding {
 	/** Why `annualizedRoiPct` is null, when it is. */
 	annualizedNote?: string;
 	/** Annualised return of buying one more block at today's price, as a percentage. */
-	nextBlockAprPct: number | null;
-	/** Why `nextBlockAprPct` is null, when it is. */
+	nextBlockYieldPct: number | null;
+	/** Why `nextBlockYieldPct` is null, when it is. */
 	nextBlockNote?: string;
 	benefit: StockBenefit;
 	progress: StockBenefitProgress | null;
@@ -285,8 +285,8 @@ export interface StockBlock {
 	payoutNote?: string;
 	/** Annual income once complete: payoutValue × 365 ÷ frequencyDays. */
 	annualIncome: number | null;
-	/** annualIncome ÷ cost, as a percentage. The APR on the whole block. */
-	annualizedAprPct: number | null;
+	/** annualIncome ÷ cost, as a percentage. The dividend yield on the whole block. */
+	dividendYieldPct: number | null;
 	/** Shares already held toward this block. */
 	sharesHeld: number;
 	/** Share of this block already owned, 0–100. */
@@ -302,12 +302,12 @@ export interface StockBlock {
 	 * held cannot be bought, and a later block cannot be reached yet — which is what
 	 * makes it the "next to buy" ranking.
 	 */
-	nextToBuyAprPct: number | null;
+	nextToBuyYieldPct: number | null;
 	/** Every share of this block is held, so it is paying. */
 	held: boolean;
 	/** A cap blocks any further increment of this stock. */
 	capped: boolean;
-	/** A passive block pays no dividend, so no increment of it has an APR. */
+	/** A passive block pays no dividend, so no increment of it has a yield. */
 	passive: boolean;
 	benefit: StockBenefit;
 }

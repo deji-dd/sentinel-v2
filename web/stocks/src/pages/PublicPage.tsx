@@ -1,5 +1,5 @@
 import {
-	CAPITAL_APR_MIN_DAYS,
+	CAPITAL_SHORT_TRACK_DAYS,
 	CAPITAL_TRADES_PAGE_SIZE,
 	type CapitalPerformanceGranularity,
 	type CapitalPositionPnlHistory,
@@ -50,10 +50,12 @@ import {
 } from "../components/ui";
 import { useAuth } from "../contexts/AuthContext";
 import {
+	apiBaseUrl,
 	apiFetch,
 	compactMoney,
 	money,
 	pct,
+	ratio,
 	tctDate,
 	tctTime,
 } from "../lib/api";
@@ -169,17 +171,13 @@ function BookOverview({ book }: { book: Book }) {
 	if (loading) return <Spinner label="Loading the fund…" />;
 
 	const summary = data?.summary;
-	const aprDaysRemaining =
-		summary?.daysRunning === null || summary?.daysRunning === undefined
-			? null
-			: Math.max(1, CAPITAL_APR_MIN_DAYS - summary.daysRunning);
-	const aprHint =
-		summary?.aprSinceInceptionPct !== null &&
-		summary?.aprSinceInceptionPct !== undefined
-			? `Indicative · ${summary.daysRunning ?? "—"} days`
-			: aprDaysRemaining !== null
-				? `Calculated in ${aprDaysRemaining} day${aprDaysRemaining === 1 ? "" : "s"}`
-				: `Calculated after ${CAPITAL_APR_MIN_DAYS} days`;
+	const shortTrackRecord =
+		summary?.daysRunning !== null &&
+		summary?.daysRunning !== undefined &&
+		summary.daysRunning < CAPITAL_SHORT_TRACK_DAYS;
+	const cagrHint = shortTrackRecord
+		? `Short track record · ${summary?.daysRunning ?? "—"} days`
+		: `Indicative · ${summary?.daysRunning ?? "—"} days`;
 	const performancePoints = data?.performance ?? [];
 	const tradesTotal = data?.tradesTotal ?? 0;
 	const tradesPageCount = Math.ceil(tradesTotal / CAPITAL_TRADES_PAGE_SIZE);
@@ -197,7 +195,7 @@ function BookOverview({ book }: { book: Book }) {
 
 			{summary ? (
 				<>
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 						<StatCard
 							label={data?.flags.showAum ? "Amount Invested" : "AUM (private)"}
 							value={
@@ -206,13 +204,13 @@ function BookOverview({ book }: { book: Book }) {
 									: "—"
 							}
 							hint="Capital deployed"
-							help="Total capital deployed — the sum of all deposits minus withdrawals."
+							help="Total capital put in by investors: all deposits minus withdrawals. It is not what the fund is worth today — for that, multiply units by unit price."
 						/>
 						<StatCard
 							label="Unit price"
 							value={money(summary.navPerUnit, 4)}
 							hint={`${summary.daysRunning ?? "—"} days running`}
-							help="The fund's net assets divided by its units outstanding — what one unit is worth today. Each deposit buys units at this price. Also called NAV per unit."
+							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does. Also called NAV per unit."
 						/>
 						<StatCard
 							label="Unit price return"
@@ -223,16 +221,56 @@ function BookOverview({ book }: { book: Book }) {
 									? "success"
 									: "danger"
 							}
-							help="Growth in NAV per unit since the fund started at $1.00. Deposits and withdrawals buy or redeem units at the current price, so they do not affect this figure. Cash distributions paid to investors are not included."
+							help="How much one unit has gained or lost since the fund started at $1.00. Cash paid out to investors is not included, so this is the fund's compounding result, not an investor's total return."
 						/>
 						<StatCard
-							label="APR"
-							value={pct(summary.aprSinceInceptionPct)}
-							hint={aprHint}
+							label="CAGR"
+							value={pct(summary.cagrSinceInceptionPct)}
+							hint={cagrHint}
 							tone={
-								(summary.aprSinceInceptionPct ?? 0) >= 0 ? "success" : "danger"
+								shortTrackRecord
+									? "warning"
+									: (summary.cagrSinceInceptionPct ?? 0) >= 0
+										? "success"
+										: "danger"
 							}
-							help={`Annualized unit price return based on the fund's track record. Indicative: a short history exaggerates annualized figures. Calculated after ${CAPITAL_APR_MIN_DAYS} days of trading.`}
+							help={`Compound annual growth rate: the steady yearly rate that would turn $1.00 into today's unit price. It compounds, so it is comparable across different time spans and matches how the strategy's backtests are quoted. Under ${CAPITAL_SHORT_TRACK_DAYS} days the record is too short to trust, so it is labelled short rather than hidden.`}
+						/>
+						<StatCard
+							label="Max drawdown"
+							value={pct(summary.maxDrawdownPct)}
+							hint="peak to trough · lower is better"
+							help="The worst fall from a running high to a later low in unit price: 'if I bought at the top, how far down did I go?' Smaller is better. It is measured on unit price, so deposits and withdrawals cannot create or hide a drawdown."
+						/>
+						<StatCard
+							label="Sharpe"
+							value={ratio(summary.sharpeSinceInception)}
+							hint="return per unit of risk"
+							tone={
+								summary.sharpeSinceInception === null
+									? "default"
+									: summary.sharpeSinceInception >= 1
+										? "success"
+										: summary.sharpeSinceInception < 0
+											? "danger"
+											: "warning"
+							}
+							help="How much return the fund earned per unit of ups-and-downs (volatility), annualized with no risk-free rate. Higher is better. Rough bands: below 1 is weak, 1–2 is decent, 2–3 is good, above 3 is excellent. A short track record flatters it, so read it together with days running."
+						/>
+						<StatCard
+							label="Calmar"
+							value={ratio(summary.calmarSinceInception)}
+							hint="CAGR ÷ max drawdown"
+							tone={
+								summary.calmarSinceInception === null
+									? "default"
+									: summary.calmarSinceInception >= 1
+										? "success"
+										: summary.calmarSinceInception < 0
+											? "danger"
+											: "warning"
+							}
+							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Above 1 means the yearly return beats the worst fall; above 3 is strong. It jumps around when the drawdown is tiny, which a young fund's often is."
 						/>
 						<StatCard
 							label="Distributions"
@@ -242,7 +280,32 @@ function BookOverview({ book }: { book: Book }) {
 									? `${compactMoney(summary.cumulativeFees)} performance fees`
 									: undefined
 							}
+							help="Cash actually paid out to investors so far, plus any performance fees taken (when shown). Distributions are not part of unit price return: they are profit handed out rather than left to compound."
 						/>
+					</div>
+
+					<div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+						<span>Shareable stats card:</span>
+						<a
+							className="font-medium text-primary underline-offset-2 hover:underline"
+							href={`${apiBaseUrl}/v2/capital/public/card.png`}
+							target="_blank"
+							rel="noreferrer"
+						>
+							PNG
+						</a>
+						<span>·</span>
+						<a
+							className="font-medium text-primary underline-offset-2 hover:underline"
+							href={`${apiBaseUrl}/v2/capital/public/card.svg`}
+							target="_blank"
+							rel="noreferrer"
+						>
+							SVG
+						</a>
+						<span className="text-muted-foreground/70">
+							refreshes at most once a minute
+						</span>
 					</div>
 
 					<div className="mt-4">
@@ -479,7 +542,10 @@ function BookOverview({ book }: { book: Book }) {
 											<div className="flex items-start justify-between gap-3">
 												<span className="text-xs">Investor {index + 1}</span>
 												<span className="tabular shrink-0 text-xs">
-													{pct(investor.aprPct)} APR
+													{pct(
+														investor.xirrPct ?? investor.simpleAnnualizedPct,
+													)}{" "}
+													{investor.xirrPct === null ? "simple ann." : "XIRR"}
 												</span>
 											</div>
 											<div className="flex items-center justify-between gap-3 text-[11px]">
@@ -508,7 +574,7 @@ function BookOverview({ book }: { book: Book }) {
 												<TableHead>Principal</TableHead>
 												<TableHead>Value</TableHead>
 												<TableHead>Profit</TableHead>
-												<TableHead>APR</TableHead>
+												<TableHead>XIRR</TableHead>
 											</TableRow>
 										</TableHeader>
 										<TableBody>
@@ -533,7 +599,9 @@ function BookOverview({ book }: { book: Book }) {
 														{compactMoney(investor.totalProfit)}
 													</TableCell>
 													<TableCell className="tabular text-[11px]">
-														{pct(investor.aprPct)}
+														{pct(
+															investor.xirrPct ?? investor.simpleAnnualizedPct,
+														)}
 													</TableCell>
 												</TableRow>
 											))}

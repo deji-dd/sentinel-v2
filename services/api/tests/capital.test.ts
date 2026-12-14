@@ -88,6 +88,26 @@ describe("capital API", () => {
 		expect(body.summary.book).toBe("live");
 	});
 
+	test("serves the shareable stats card as SVG and PNG", async () => {
+		const svgResponse = await app.handle(
+			new Request("http://localhost/v2/capital/public/card.svg"),
+		);
+		expect(svgResponse.status).toBe(200);
+		expect(svgResponse.headers.get("content-type")).toContain("image/svg+xml");
+		const svg = await svgResponse.text();
+		expect(svg).toContain("<svg");
+		expect(svg).toContain("UNIT PRICE");
+
+		const pngResponse = await app.handle(
+			new Request("http://localhost/v2/capital/public/card.png"),
+		);
+		expect(pngResponse.status).toBe(200);
+		expect(pngResponse.headers.get("content-type")).toBe("image/png");
+		const png = new Uint8Array(await pngResponse.arrayBuffer());
+		// PNG magic number: the render actually produced an image.
+		expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+	});
+
 	test("paper public overview is readable without a session", async () => {
 		const response = await app.handle(
 			new Request("http://localhost/v2/capital/public?book=paper"),
@@ -834,14 +854,14 @@ describe("capital API", () => {
 			const body = (await read.json()) as {
 				preferences: {
 					payoutsEnabled: boolean;
-					aprEnabled: boolean;
+					returnEnabled: boolean;
 					digestEnabled: boolean;
 				};
 				delivery: { dmClosed: boolean } | null;
 				botUserId: string;
 			};
 			expect(body.preferences.payoutsEnabled).toBe(true);
-			expect(body.preferences.aprEnabled).toBe(true);
+			expect(body.preferences.returnEnabled).toBe(true);
 			expect(body.preferences.digestEnabled).toBe(false);
 			expect(body.delivery?.dmClosed).toBe(true);
 
@@ -852,19 +872,19 @@ describe("capital API", () => {
 						...cookieFor(session!.id),
 						"content-type": "application/json",
 					},
-					body: JSON.stringify({ aprEnabled: false, digestEnabled: true }),
+					body: JSON.stringify({ returnEnabled: false, digestEnabled: true }),
 				}),
 			);
 			expect(updated.status).toBe(200);
 			const changed = (await updated.json()) as {
 				preferences: {
 					payoutsEnabled: boolean;
-					aprEnabled: boolean;
+					returnEnabled: boolean;
 					digestEnabled: boolean;
 				};
 			};
 			expect(changed.preferences.payoutsEnabled).toBe(true);
-			expect(changed.preferences.aprEnabled).toBe(false);
+			expect(changed.preferences.returnEnabled).toBe(false);
 			expect(changed.preferences.digestEnabled).toBe(true);
 		} finally {
 			await db

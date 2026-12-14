@@ -1064,39 +1064,39 @@ function annualIncomeOf(
  * usually a worse deal than the first. Null when the payout has no dollar figure,
  * when the block is capped, or when there is no price to cost it at.
  */
-function forwardAprPct(
+function forwardYieldPct(
 	benefit: StockBenefit,
 	blockShares: number,
 	price: number,
 	increments: number,
-): { aprPct: number | null; note?: string } {
+): { yieldPct: number | null; note?: string } {
 	if (benefit.passive) {
-		return { aprPct: null, note: "A passive block pays no dividend." };
+		return { yieldPct: null, note: "A passive block pays no dividend." };
 	}
 	if (benefit.maxIncrements !== null && increments >= benefit.maxIncrements) {
 		return {
-			aprPct: null,
+			yieldPct: null,
 			note: `Capped at ${benefit.maxIncrements} blocks; no further increment can be bought.`,
 		};
 	}
 	if (blockShares <= 0 || price <= 0) {
 		return {
-			aprPct: null,
+			yieldPct: null,
 			note: "No share price on record to cost the block at.",
 		};
 	}
 	const annualIncome = annualIncomeOf(benefit.valuation, benefit.frequencyDays);
 	if (annualIncome === null) {
 		return {
-			aprPct: null,
+			yieldPct: null,
 			note: (
 				benefit.valuation.pricingNote ?? "This payout has no dollar value."
 			).replace(/\.?$/, "."),
 		};
 	}
 	const cost = blockShares * 2 ** Math.min(increments, MAX_INCREMENTS) * price;
-	if (cost <= 0) return { aprPct: null, note: "No share price on record." };
-	return { aprPct: (annualIncome / cost) * 100 };
+	if (cost <= 0) return { yieldPct: null, note: "No share price on record." };
+	return { yieldPct: (annualIncome / cost) * 100 };
 }
 
 /** One line describing what a payout is, e.g. "1× Drug Pack" or "100 points". */
@@ -1119,7 +1119,7 @@ export function describePayout(benefit: StockBenefit): string {
  * Builds the per-increment rows for one stock: the block being worked toward,
  * the blocks already held, and the next couple of blocks after that.
  *
- * `nextToBuyAprPct` is set on exactly one row — the block a purchase can advance
+ * `nextToBuyYieldPct` is set on exactly one row — the block a purchase can advance
  * right now — and is computed against the cash still outstanding rather than the
  * whole block, so a block that is 90% bought reads as the cheapest way to buy
  * income today rather than as an almost-finished also-ran.
@@ -1166,7 +1166,7 @@ function buildStockBlocks(input: {
 
 		// The one block a purchase can advance: the next unbought increment.
 		const actionable = increment === increments + 1;
-		const nextToBuyAprPct =
+		const nextToBuyYieldPct =
 			actionable && annualIncome !== null && costRemaining !== null
 				? (annualIncome / costRemaining) * 100
 				: null;
@@ -1187,7 +1187,7 @@ function buildStockBlocks(input: {
 				? benefit.note
 				: benefit.valuation.pricingNote,
 			annualIncome,
-			annualizedAprPct:
+			dividendYieldPct:
 				annualIncome !== null && cost !== null && cost > 0
 					? (annualIncome / cost) * 100
 					: null,
@@ -1195,7 +1195,7 @@ function buildStockBlocks(input: {
 			progressPct: (sharesHeld / blockSize) * 100,
 			sharesRemaining,
 			costRemaining,
-			nextToBuyAprPct,
+			nextToBuyYieldPct,
 			held,
 			capped,
 			passive: benefit.passive,
@@ -1514,7 +1514,7 @@ export function computeStockPortfolio(
 		}
 
 		const stockBenefit: StockBenefit = { ...benefit, increments };
-		const forward = forwardAprPct(
+		const forward = forwardYieldPct(
 			stockBenefit,
 			stockBenefit.requirementShares,
 			price,
@@ -1563,7 +1563,7 @@ export function computeStockPortfolio(
 			roiNote,
 			annualizedRoiPct,
 			annualizedNote,
-			nextBlockAprPct: forward.aprPct,
+			nextBlockYieldPct: forward.yieldPct,
 			nextBlockNote: forward.note,
 			benefit: stockBenefit,
 			progress,

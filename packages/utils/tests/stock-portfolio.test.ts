@@ -604,7 +604,7 @@ describe("computeStockPortfolio", () => {
 		expect(holding?.roiPct).toBeNull();
 		expect(holding?.roiNote).toContain("passive block pays no dividend");
 		expect(holding?.profit).toBe(100_000_000);
-		expect(holding?.nextBlockAprPct).toBeNull();
+		expect(holding?.nextBlockYieldPct).toBeNull();
 		expect(holding?.nextBlockNote).toContain("passive block pays no dividend");
 	});
 
@@ -806,18 +806,18 @@ describe("computeStockPortfolio", () => {
 		expect(portfolio.blocks).toHaveLength(STOCK_CATALOG.length * 2 + 1);
 
 		// A price row for MCS exists, so the block can be costed — but energy cannot
-		// be sold for cash, so its payout carries no value and no APR is claimed.
+		// be sold for cash, so its payout carries no value and no yield is claimed.
 		const mcsFirst = portfolio.blocks.find(
 			(b) => b.acronym === "MCS" && b.increment === 1,
 		);
 		expect(mcsFirst?.shares).toBe(350_000);
 		expect(mcsFirst?.cost).toBe(350_000 * 800);
 		expect(mcsFirst?.payoutValue).toBeNull();
-		expect(mcsFirst?.annualizedAprPct).toBeNull();
+		expect(mcsFirst?.dividendYieldPct).toBeNull();
 		expect(mcsFirst?.payoutNote).toContain("cannot be sold for cash");
 		expect(portfolio.blocks.some((b) => b.acronym === "TSB")).toBe(true);
 
-		// With a price row, the APR arithmetic runs end to end.
+		// With a price row, the yield arithmetic runs end to end.
 		const priced = computeStockPortfolio({
 			...input(),
 			stocks: [
@@ -839,20 +839,20 @@ describe("computeStockPortfolio", () => {
 		);
 		expect(pricedTsb?.cost).toBeCloseTo(3_000_000 * 1166.86, 3);
 		expect(pricedTsb?.payoutValue).toBe(50_000_000);
-		expect(pricedTsb?.annualizedAprPct).toBeCloseTo(
+		expect(pricedTsb?.dividendYieldPct).toBeCloseTo(
 			((50_000_000 * (365 / 31)) / (3_000_000 * 1166.86)) * 100,
 			6,
 		);
-		// Nothing of TSB is held, so the whole block is still to buy and the APR on
-		// the money outstanding is the APR on the block.
-		expect(pricedTsb?.nextToBuyAprPct).toBeCloseTo(
-			pricedTsb?.annualizedAprPct ?? 0,
+		// Nothing of TSB is held, so the whole block is still to buy and the yield on
+		// the money outstanding is the yield on the block.
+		expect(pricedTsb?.nextToBuyYieldPct).toBeCloseTo(
+			pricedTsb?.dividendYieldPct ?? 0,
 			6,
 		);
 		expect(pricedTsb?.progressPct).toBe(0);
 	});
 
-	test("halves the APR of a second increment, because its cost doubles", () => {
+	test("halves the yield of a second increment, because its cost doubles", () => {
 		const portfolio = computeStockPortfolio({
 			...input(),
 			holdings: [
@@ -889,19 +889,19 @@ describe("computeStockPortfolio", () => {
 		expect(first?.shares).toBe(3_000_000);
 		expect(second?.shares).toBe(6_000_000);
 		expect(first?.held).toBe(true);
-		expect(first?.nextToBuyAprPct).toBeNull();
-		expect(first?.annualizedAprPct).toBeCloseTo(
+		expect(first?.nextToBuyYieldPct).toBeNull();
+		expect(first?.dividendYieldPct).toBeCloseTo(
 			((50_000_000 * (365 / 31)) / (3_000_000 * 1_000)) * 100,
 			6,
 		);
 		// The second block pays the same coupon for double the shares.
-		expect(second?.annualizedAprPct).toBeCloseTo(
-			(first?.annualizedAprPct ?? 0) / 2,
+		expect(second?.dividendYieldPct).toBeCloseTo(
+			(first?.dividendYieldPct ?? 0) / 2,
 			6,
 		);
 		// It is the block a purchase can advance, and none of it is held yet.
-		expect(second?.nextToBuyAprPct).toBeCloseTo(
-			second?.annualizedAprPct ?? 0,
+		expect(second?.nextToBuyYieldPct).toBeCloseTo(
+			second?.dividendYieldPct ?? 0,
 			6,
 		);
 		expect(second?.progressPct).toBe(0);
@@ -911,7 +911,7 @@ describe("computeStockPortfolio", () => {
 		// The second TSB block adds 6,000,000 shares on top of the first 3,000,000, so
 		// holding 8,400,000 means 5,400,000 of that increment is already bought: 90%
 		// of it, so finishing costs a tenth of the block and returns the full coupon
-		// — ten times the APR on a block bought from zero.
+		// — ten times the yield on a block bought from zero.
 		const portfolio = computeStockPortfolio({
 			...input(),
 			holdings: [
@@ -950,13 +950,13 @@ describe("computeStockPortfolio", () => {
 		expect(second?.progressPct).toBeCloseTo(90, 6);
 		expect(second?.sharesRemaining).toBe(600_000);
 		expect(second?.costRemaining).toBe(600_000_000);
-		expect(second?.nextToBuyAprPct).toBeCloseTo(
-			(second?.annualizedAprPct ?? 0) * 10,
+		expect(second?.nextToBuyYieldPct).toBeCloseTo(
+			(second?.dividendYieldPct ?? 0) * 10,
 			6,
 		);
 	});
 
-	test("does not claim an APR for a passive block at any increment", () => {
+	test("does not claim an yield for a passive block at any increment", () => {
 		const portfolio = computeStockPortfolio({
 			...input(),
 			stocks: [
@@ -979,8 +979,8 @@ describe("computeStockPortfolio", () => {
 		for (const block of tcp) {
 			expect(block.passive).toBe(true);
 			expect(block.payoutValue).toBeNull();
-			expect(block.annualizedAprPct).toBeNull();
-			expect(block.nextToBuyAprPct).toBeNull();
+			expect(block.dividendYieldPct).toBeNull();
+			expect(block.nextToBuyYieldPct).toBeNull();
 		}
 	});
 
@@ -1005,7 +1005,7 @@ describe("computeStockPortfolio", () => {
 		for (const block of mcs) {
 			expect(block.capped).toBe(true);
 			expect(block.held).toBe(true);
-			expect(block.nextToBuyAprPct).toBeNull();
+			expect(block.nextToBuyYieldPct).toBeNull();
 		}
 	});
 });

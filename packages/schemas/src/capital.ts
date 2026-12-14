@@ -28,10 +28,13 @@ export function isCapitalBook(value: unknown): value is CapitalBook {
 export const CAPITAL_TRADES_PAGE_SIZE = 25;
 
 /**
- * Minimum track record before a book-level APR is meaningful. Shared so the
- * API's guard and the UI's "calculated in N days" hint cannot drift apart.
+ * Track record below which annualized figures are labelled as unreliable.
+ *
+ * It is a warning threshold, not a guard: the number is shown from the first
+ * day and carries a short-track warning until the book is this old. Shared so
+ * the API, the UI and the bot's digest cannot disagree about what "short" means.
  */
-export const CAPITAL_APR_MIN_DAYS = 30;
+export const CAPITAL_SHORT_TRACK_DAYS = 30;
 
 export interface CapitalPagination {
 	page: number;
@@ -231,11 +234,21 @@ export interface CapitalSummary {
 	totalReturnPct: number | null;
 	sinceInceptionReturnPct: number | null;
 	/**
-	 * Annualized simple return since inception, derived from NAV per unit (which
-	 * is flow-insensitive). Null until the book has a meaningful track record.
-	 * Indicative only: annualizing a short history exaggerates the figure.
+	 * Compound annual growth rate since inception, derived from NAV per unit
+	 * (which is flow-insensitive). Null without a track record. Always shown:
+	 * below {@link CAPITAL_SHORT_TRACK_DAYS} the UI labels it as unreliable
+	 * instead of withholding it.
 	 */
-	aprSinceInceptionPct: number | null;
+	cagrSinceInceptionPct: number | null;
+	/** Worst peak-to-trough decline of unit price, as a positive percentage. */
+	maxDrawdownPct: number | null;
+	/**
+	 * Annualized Sharpe of daily unit-price returns with a zero risk-free rate.
+	 * Indicative: a short track record flatters it.
+	 */
+	sharpeSinceInception: number | null;
+	/** CAGR ÷ max drawdown. Null when there is no drawdown to divide by. */
+	calmarSinceInception: number | null;
 	cumulativePayouts: CapitalDecimal;
 	cumulativeFees: CapitalDecimal;
 	investorCount: number;
@@ -281,7 +294,14 @@ export interface CapitalPublicInvestor {
 	currentValue: CapitalDecimal;
 	totalProfit: CapitalDecimal;
 	totalReturnPct: number | null;
-	aprPct: number | null;
+	/**
+	 * Total return linearly annualized (`totalReturnPct × 365 / days`), not
+	 * compounded. Shown as "simple annualized"; XIRR is the money-weighted
+	 * figure for lots with dated cash flows.
+	 */
+	simpleAnnualizedPct: number | null;
+	/** Money-weighted annualized return from dated external cash flows. */
+	xirrPct: number | null;
 }
 
 export interface CapitalPublicOverview {
@@ -377,7 +397,8 @@ export interface CapitalLotView {
 	profit: CapitalDecimal;
 	totalProfit: CapitalDecimal;
 	returnPct: number | null;
-	aprPct: number | null;
+	/** Linear annualization of `returnPct`, not a compound rate. */
+	simpleAnnualizedPct: number | null;
 	xirrPct: number | null;
 	daysInvested: number | null;
 	cumulativePayouts: CapitalDecimal;
@@ -437,7 +458,8 @@ export interface CapitalInvestorTotals {
 	currentValue: CapitalDecimal;
 	totalProfit: CapitalDecimal;
 	totalReturnPct: number | null;
-	aprPct: number | null;
+	/** Linear annualization of `totalReturnPct`, not a compound rate. */
+	simpleAnnualizedPct: number | null;
 	xirrPct: number | null;
 	daysInvested: number | null;
 	cumulativePayouts: CapitalDecimal;
@@ -502,7 +524,10 @@ export interface CapitalInvestorAdminRow {
 	currentValue: CapitalDecimal;
 	totalProfit: CapitalDecimal;
 	totalReturnPct: number | null;
-	aprPct: number | null;
+	/** Linear annualization of `totalReturnPct`, not a compound rate. */
+	simpleAnnualizedPct: number | null;
+	/** Money-weighted annualized return from dated external cash flows. */
+	xirrPct: number | null;
 	daysInvested: number | null;
 	cumulativePayouts: CapitalDecimal;
 	cumulativeFees: CapitalDecimal;
@@ -902,7 +927,7 @@ export function tornStockUrl(stockId: number): string {
 export const CAPITAL_PERSONAL_ALERT_KINDS = [
 	"payout_due",
 	"payout_paid",
-	"apr",
+	"return",
 	"digest",
 	"test",
 ] as const;
@@ -928,7 +953,8 @@ export interface CapitalPersonalAlertPayload {
 export interface CapitalAlertPreferences {
 	investorId: string;
 	payoutsEnabled: boolean;
-	aprEnabled: boolean;
+	/** Total-return milestone crossings (the column predates the rename). */
+	returnEnabled: boolean;
 	/** Opt-in daily digest of the investor's own position. */
 	digestEnabled: boolean;
 	updatedAtIso: string;

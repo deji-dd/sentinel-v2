@@ -9,6 +9,7 @@ import {
 	eq,
 	getCapitalAlertPreferences,
 	getCapitalInvestors,
+	getCapitalLotLedgerRows,
 	getCapitalState,
 	getWorkerState,
 	gte,
@@ -27,10 +28,13 @@ import { tornApi } from "@sentinel/torn-api";
 import {
 	computeInvestorMetrics,
 	computeNav,
+	computeXirr,
 	formatMoney,
 	Logger,
 	parseMoney,
 	parseUnits,
+	valueOfUnits,
+	xirrCashFlows,
 } from "@sentinel/utils";
 
 import { requestWithPool } from "../../lib/pool-key-request";
@@ -40,12 +44,11 @@ const logger = new Logger("Worker", "CapitalPersonalAlerts");
 const PORTFOLIO_URL = "https://stocks.blasted-labs.tech/portfolio";
 const PAPER_DESK_URL = "https://stocks.blasted-labs.tech/desk/paper";
 
-const APR_MILESTONES = [10, 25, 50, -10, -20] as const;
-const APR_MIN_DAYS = 30;
+const RETURN_MILESTONES = [10, 25, 50, -10, -20] as const;
 const CACHE_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
 
-interface AprState {
-	lastAprPct: number | null;
+interface ReturnState {
+	lastReturnPct: number | null;
 	fired: number[];
 }
 
@@ -59,7 +62,7 @@ interface InvestorRow {
 function payoutStateId(book: CapitalBook): string {
 	return `capital:personal-alerts:payouts:${book}`;
 }
-const APR_STATE_ID = "capital:personal-alerts:apr";
+const RETURN_STATE_ID = "capital:personal-alerts:return";
 
 function digestStateId(book: CapitalBook): string {
 	return `capital:personal-alerts:digest:${book}`;
@@ -322,10 +325,10 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 	});
 }
 
-/** Emits APR milestone crossings using persisted per-investor state. */
-async function runAprAlerts(now: Date): Promise<void> {
-	const previous = await getWorkerState(APR_STATE_ID);
-	const states = (previous?.details ?? {}) as Record<string, AprState>;
+/** Emits total-return milestone crossings using persisted per-investor state. */
+async function runReturnAlerts(now: Date): Promise<void> {
+	const previous = await getWorkerState(RETURN_STATE_ID);
+	const states = (previous?.details ?? {}) as Record<string, ReturnState>;
 	let changed = false;
 
 	for (const book of ["live", "paper"] as const) {
@@ -402,23 +405,23 @@ async function runAprAlerts(now: Date): Promise<void> {
 				openedAt: new Date(firstOpened),
 				now,
 			});
-			const apr = metrics.aprPct;
-			if (apr === null || (metrics.daysInvested ?? 0) < APR_MIN_DAYS) continue;
+			const currentReturn = metrics.totalReturnPct;
+			if (currentReturn === null) continue;
 
 			const preferences = await getCapitalAlertPreferences(investor.id);
-			if (!preferences.aprEnabled) continue;
+			if (!preferences.returnEnabled) continue;
 
-			const prior = states[investor.id] ?? { lastAprPct: null, fired: [] };
+			const prior = states[investor.id] ?? { lastReturnPct: null, fired: [] };
 			const fired = new Set(prior.fired);
-			for (const level of APR_MILESTONES) {
+			for (const level of RETURN_MILESTONES) {
 				const crossed =
 					level > 0
-						? prior.lastAprPct !== null &&
-							prior.lastAprPct < level &&
-							apr >= level
-						: prior.lastAprPct !== null &&
-							prior.lastAprPct > level &&
-							apr <= level;
+						? prior.lastReturnPct !== null &&
+							prior.lastReturnPct < level &&
+							currentReturn >= level
+						: prior.lastReturnPct !== null &&
+							prior.lastReturnPct > level &&
+							currentReturn <= level;
 				if (!crossed || fired.has(level)) continue;
 				fired.add(level);
 
@@ -428,19 +431,18 @@ async function runAprAlerts(now: Date): Promise<void> {
 					recipientDiscordId,
 					investorId: investor.id,
 					book,
-					kind: "apr",
-					title: `Your APR ${level > 0 ? "reached" : "fell to"} ${level}%`,
-					body: `Your portfolio's annualized return has ${level > 0 ? "risen above" : "fallen below"} ${level}%.`,
+					kind: "return",
+					title: `Your total return ${level > 0 ? "reached" : "fell to"} ${level}%`,
+					body: `Your portfolio's total return has ${level > 0 ? "risen above" : "fallen below"} ${level}%.`,
 					fields: [
 						{
 							name: "Mode",
 							value: book === "paper" ? "Simulation" : "Live",
 							inline: true,
 						},
-						{ name: "Your APR", value: signedPct(apr), inline: true },
 						{
 							name: "Total return",
-							value: signedPct(metrics.totalReturnPct ?? 0),
+							value: signedPct(currentReturn),
 							inline: true,
 						},
 						{
@@ -452,14 +454,14 @@ async function runAprAlerts(now: Date): Promise<void> {
 					link: linkFor(book),
 				});
 			}
-			states[investor.id] = { lastAprPct: apr, fired: [...fired] };
+			states[investor.id] = { lastReturnPct: currentReturn, fired: [...fired] };
 			changed = true;
 		}
 	}
 
 	if (changed || previous === null) {
 		await upsertWorkerState({
-			workerId: APR_STATE_ID,
+			workerId: RETURN_STATE_ID,
 			details: states,
 			lastRunAt: now,
 		});
@@ -502,6 +504,7 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 	if (investors.length > 0) {
 		const lots = await db
 			.select({
+				id: capitalInvestments.id,
 				investorId: capitalInvestments.investorId,
 				principal: capitalInvestments.principal,
 				units: capitalInvestments.units,
@@ -526,6 +529,21 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 			const bucket = byInvestor.get(lot.investorId) ?? [];
 			bucket.push(lot);
 			byInvestor.set(lot.investorId, bucket);
+		}
+		const ledger = await getCapitalLotLedgerRows(lots.map((lot) => lot.id));
+		const ledgerByLot = new Map<
+			string,
+			Array<{ type: string; amount: bigint; occurredAt: Date }>
+		>();
+		for (const row of ledger) {
+			if (!row.investmentId) continue;
+			const bucket = ledgerByLot.get(row.investmentId) ?? [];
+			bucket.push({
+				type: row.type,
+				amount: parseMoney(row.amount),
+				occurredAt: row.occurredAt,
+			});
+			ledgerByLot.set(row.investmentId, bucket);
 		}
 
 		for (const investor of investors) {
@@ -565,6 +583,14 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 				openedAt: new Date(firstOpened),
 				now,
 			});
+			const flows = investorLots.flatMap((lot) =>
+				xirrCashFlows({
+					rows: ledgerByLot.get(lot.id) ?? [],
+					terminalValue: valueOfUnits(nav.navPerUnit, parseUnits(lot.units)),
+					now,
+				}),
+			);
+			const xirr = computeXirr(flows);
 			const recipientDiscordId = await resolveRecipient(book, investor);
 			if (!recipientDiscordId) continue;
 
@@ -592,20 +618,20 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 							: signedPct(metrics.totalReturnPct),
 					inline: true,
 				},
+				...(xirr === null
+					? []
+					: [
+							{
+								name: "XIRR (money-weighted)",
+								value: signedPct(xirr),
+								inline: true,
+							},
+						]),
 				{
 					name: "Payouts received",
 					value: `$${formatMoney(payouts)}`,
 					inline: true,
 				},
-				...(metrics.aprPct === null
-					? []
-					: [
-							{
-								name: "APR (indicative)",
-								value: signedPct(metrics.aprPct),
-								inline: true,
-							},
-						]),
 				{
 					name: "Days invested",
 					value: String(metrics.daysInvested ?? 0),
@@ -663,7 +689,7 @@ export async function runCapitalPersonalAlertsCycle(
 				);
 			}
 		}
-		await runAprAlerts(now);
+		await runReturnAlerts(now);
 	} catch (error) {
 		logger.error("Personal alerts cycle failed:", error);
 	}

@@ -23,6 +23,7 @@ import {
 	desc,
 	eq,
 	getCapitalConfig,
+	getCapitalLotLedgerRows,
 	getCapitalState,
 	gte,
 	inArray,
@@ -64,22 +65,25 @@ import type {
 	CapitalWithdrawalView,
 } from "@sentinel/schemas";
 import {
-	CAPITAL_APR_MIN_DAYS,
 	CAPITAL_TRADES_PAGE_SIZE,
 	isCapitalSignalMode,
 } from "@sentinel/schemas";
 import {
+	cagrFromParPct,
 	CAPITAL_SIZING,
 	computeDeposit,
 	computeInvestorMetrics,
 	computeNav,
 	computeWithdrawal,
+	computeXirr,
 	daysBetween,
 	divideRound,
 	floorToUtcBucket,
 	formatMoney,
 	formatUnits,
+	type InvestorLedgerRow,
 	makeReferenceCode,
+	maxDrawdownPct,
 	maxMoney,
 	moneyFromPriceShares,
 	moneyToNumber,
@@ -87,7 +91,10 @@ import {
 	nextEligiblePayoutAt,
 	parseMoney,
 	parseUnits,
+	sharpeFromValues,
 	unitsForRedemption,
+	valueOfUnits,
+	xirrCashFlows,
 } from "@sentinel/utils";
 
 export interface InvestorResolution {
@@ -402,6 +409,48 @@ async function loadPositions(
 		.sort((a, b) => b.weightPct - a.weightPct);
 }
 
+/**
+ * Per-lot XIRR cash flows from the append-only ledger.
+ *
+ * The ledger holds external money movements only (deposits, cash payouts,
+ * withdrawals), and the lot's marked value is appended as the terminal flow.
+ * Reinvested payouts and fees are internal and deliberately excluded. Lots
+ * with no ledger rows get no flows, so their XIRR stays null rather than being
+ * invented from principal alone.
+ */
+async function loadLotXirrFlows(
+	lots: ReadonlyArray<{ id: string; units: string }>,
+	navPerUnit: bigint,
+	now: Date,
+): Promise<Map<string, Array<{ at: Date; amount: number }>>> {
+	const ledger = await getCapitalLotLedgerRows(lots.map((lot) => lot.id));
+	const rowsByLot = new Map<string, InvestorLedgerRow[]>();
+	for (const row of ledger) {
+		if (!row.investmentId) continue;
+		const bucket = rowsByLot.get(row.investmentId) ?? [];
+		bucket.push({
+			type: row.type,
+			amount: parseMoney(row.amount),
+			occurredAt: row.occurredAt,
+		});
+		rowsByLot.set(row.investmentId, bucket);
+	}
+	const flows = new Map<string, Array<{ at: Date; amount: number }>>();
+	for (const lot of lots) {
+		const rows = rowsByLot.get(lot.id);
+		if (!rows?.length) continue;
+		flows.set(
+			lot.id,
+			xirrCashFlows({
+				rows,
+				terminalValue: valueOfUnits(navPerUnit, parseUnits(lot.units)),
+				now,
+			}),
+		);
+	}
+	return flows;
+}
+
 async function loadPublicInvestors(
 	book: CapitalBook,
 	navPerUnit: bigint,
@@ -427,6 +476,13 @@ async function loadPublicInvestors(
 			.where(eq(capitalInvestments.book, book)),
 	]);
 
+	const now = new Date();
+	const flowsByLot = await loadLotXirrFlows(
+		lots.filter((lot) => lot.status === "active"),
+		navPerUnit,
+		now,
+	);
+
 	return investors
 		.map((investor) => {
 			const investorLots = lots.filter(
@@ -436,6 +492,7 @@ async function loadPublicInvestors(
 			let currentValue = 0n;
 			let payouts = 0n;
 			let earliest: Date | null = null;
+			const flows: Array<{ at: Date; amount: number }> = [];
 			for (const lot of investorLots) {
 				principal += parseMoney(lot.principal);
 				const metrics = computeInvestorMetrics({
@@ -445,10 +502,12 @@ async function loadPublicInvestors(
 					cumulativePayouts: parseMoney(lot.cumulativePayouts),
 					cumulativeFees: parseMoney(lot.cumulativeFees),
 					openedAt: lot.openedAt,
-					now: new Date(),
+					now,
+					cashFlows: flowsByLot.get(lot.id),
 				});
 				currentValue += metrics.currentValue;
 				payouts += parseMoney(lot.cumulativePayouts);
+				flows.push(...(flowsByLot.get(lot.id) ?? []));
 				if (!earliest || lot.openedAt < earliest) earliest = lot.openedAt;
 			}
 			const totalProfit = currentValue - principal + payouts;
@@ -456,16 +515,17 @@ async function loadPublicInvestors(
 				principal > 0n
 					? (moneyToNumber(totalProfit) / moneyToNumber(principal)) * 100
 					: null;
-			const days = earliest ? daysBetween(earliest, new Date()) : null;
+			const days = earliest ? daysBetween(earliest, now) : null;
 			return {
 				principal: formatMoney(principal),
 				currentValue: formatMoney(currentValue),
 				totalProfit: formatMoney(totalProfit),
 				totalReturnPct,
-				aprPct:
+				simpleAnnualizedPct:
 					totalReturnPct !== null && days && days >= 1
 						? totalReturnPct * (365 / days)
 						: null,
+				xirrPct: computeXirr(flows),
 			};
 		})
 		.filter((row) => parseMoney(row.principal) > 0n)
@@ -827,9 +887,21 @@ export async function getCapitalSummary(book: CapitalBook): Promise<{
 	// worker writes the daily row at 00:00 and overwrites it all day, so a new
 	// book's first daily row is the first day's close.
 	const totalReturnPct = navReturnFromParPct(nav.navPerUnit);
-	const aprSinceInceptionPct =
-		days !== null && days >= CAPITAL_APR_MIN_DAYS && totalReturnPct !== null
-			? (totalReturnPct * 365) / days
+	// CAGR compounds the unit-price factor; the old card just multiplied the
+	// return by 365/days, which overstates a multi-year track record.
+	const cagrSinceInceptionPct =
+		days !== null ? cagrFromParPct(nav.navPerUnit, days) : null;
+	// Unit price is flow-insensitive, so its worst peak-to-trough decline is a
+	// real drawdown of the strategy rather than an artefact of deposits.
+	const dailyPerformance = await loadPerformance(book, 100_000, "daily");
+	const unitPrices = dailyPerformance.map((point) =>
+		moneyToNumber(parseMoney(point.navPerUnit)),
+	);
+	const maxDrawdown = maxDrawdownPct(unitPrices) ?? null;
+	const sharpeSinceInception = sharpeFromValues(unitPrices);
+	const calmarSinceInception =
+		cagrSinceInceptionPct !== null && maxDrawdown !== null && maxDrawdown > 0
+			? cagrSinceInceptionPct / maxDrawdown
 			: null;
 	const [openIssues] = await db
 		.select({ total: sql<number>`COUNT(*)` })
@@ -856,7 +928,10 @@ export async function getCapitalSummary(book: CapitalBook): Promise<{
 			cash: formatMoney(nav.cash),
 			totalReturnPct,
 			sinceInceptionReturnPct: totalReturnPct,
-			aprSinceInceptionPct,
+			cagrSinceInceptionPct,
+			maxDrawdownPct: maxDrawdown,
+			sharpeSinceInception,
+			calmarSinceInception,
 			cumulativePayouts: payouts,
 			cumulativeFees: fees,
 			investorCount: investors,
@@ -1031,6 +1106,8 @@ export async function getInvestorPortfolio(
 		.orderBy(desc(capitalWithdrawalRequests.requestedAt));
 
 	const { nav } = await loadNav(book);
+	const now = new Date();
+	const flowsByLot = await loadLotXirrFlows(lots, nav.navPerUnit, now);
 	const investorView = toInvestorView(investor, contacts);
 	const lotViews: CapitalLotView[] = lots.map((lot) => {
 		const principal = parseMoney(lot.principal);
@@ -1042,7 +1119,8 @@ export async function getInvestorPortfolio(
 			cumulativePayouts: parseMoney(lot.cumulativePayouts),
 			cumulativeFees: parseMoney(lot.cumulativeFees),
 			openedAt: lot.openedAt,
-			now: new Date(),
+			now,
+			cashFlows: flowsByLot.get(lot.id),
 		});
 		return {
 			id: lot.id,
@@ -1063,7 +1141,7 @@ export async function getInvestorPortfolio(
 			profit: formatMoney(metrics.currentValue - principal),
 			totalProfit: formatMoney(metrics.totalProfit),
 			returnPct: metrics.totalReturnPct,
-			aprPct: metrics.aprPct,
+			simpleAnnualizedPct: metrics.simpleAnnualizedPct,
 			xirrPct: metrics.xirrPct,
 			daysInvested: metrics.daysInvested,
 			cumulativePayouts: lot.cumulativePayouts,
@@ -1102,6 +1180,10 @@ export async function getInvestorPortfolio(
 		principal > 0n
 			? (moneyToNumber(totalProfit) / moneyToNumber(principal)) * 100
 			: null;
+	const activeIds = new Set(active.map((lot) => lot.id));
+	const totalsFlows = lots
+		.filter((lot) => activeIds.has(lot.id))
+		.flatMap((lot) => flowsByLot.get(lot.id) ?? []);
 
 	const payoutViews: CapitalPayoutView[] = payoutRows.map((payout) => ({
 		id: payout.id,
@@ -1180,11 +1262,11 @@ export async function getInvestorPortfolio(
 			currentValue: formatMoney(currentValue),
 			totalProfit: formatMoney(totalProfit),
 			totalReturnPct,
-			aprPct:
+			simpleAnnualizedPct:
 				totalReturnPct !== null && days && days >= 1
 					? totalReturnPct * (365 / days)
 					: null,
-			xirrPct: null,
+			xirrPct: computeXirr(totalsFlows),
 			daysInvested: days && days > 0 ? days : null,
 			cumulativePayouts: formatMoney(payoutsTotal),
 			cumulativeFees: formatMoney(feesTotal),
@@ -2141,6 +2223,8 @@ export async function getCapitalAdminOverview(
 		(workerState?.details as Record<string, unknown> | undefined) ?? {};
 
 	const { nav } = await loadNav(book);
+	const now = new Date();
+	const flowsByLot = await loadLotXirrFlows(lots, nav.navPerUnit, now);
 	const investorRows: CapitalInvestorAdminRow[] = investors.map((investor) => {
 		const investorLots = lots.filter((lot) => lot.investorId === investor.id);
 		const investorContacts = contacts.filter(
@@ -2152,6 +2236,7 @@ export async function getCapitalAdminOverview(
 		let fees = 0n;
 		let activeLots = 0;
 		let earliest: Date | null = null;
+		const flows: Array<{ at: Date; amount: number }> = [];
 		for (const lot of investorLots) {
 			if (lot.status !== "active") continue;
 			activeLots += 1;
@@ -2163,11 +2248,13 @@ export async function getCapitalAdminOverview(
 				cumulativePayouts: parseMoney(lot.cumulativePayouts),
 				cumulativeFees: parseMoney(lot.cumulativeFees),
 				openedAt: lot.openedAt,
-				now: new Date(),
+				now,
+				cashFlows: flowsByLot.get(lot.id),
 			});
 			currentValue += metrics.currentValue;
 			payouts += parseMoney(lot.cumulativePayouts);
 			fees += parseMoney(lot.cumulativeFees);
+			flows.push(...(flowsByLot.get(lot.id) ?? []));
 			if (!earliest || lot.openedAt < earliest) earliest = lot.openedAt;
 		}
 		const totalProfit = currentValue - principal + payouts;
@@ -2175,17 +2262,18 @@ export async function getCapitalAdminOverview(
 			principal > 0n
 				? (moneyToNumber(totalProfit) / moneyToNumber(principal)) * 100
 				: null;
-		const days = earliest ? daysBetween(earliest, new Date()) : null;
+		const days = earliest ? daysBetween(earliest, now) : null;
 		return {
 			investor: toInvestorView(investor, investorContacts),
 			principal: formatMoney(principal),
 			currentValue: formatMoney(currentValue),
 			totalProfit: formatMoney(totalProfit),
 			totalReturnPct,
-			aprPct:
+			simpleAnnualizedPct:
 				totalReturnPct !== null && days && days >= 1
 					? totalReturnPct * (365 / days)
 					: null,
+			xirrPct: computeXirr(flows),
 			daysInvested: days,
 			cumulativePayouts: formatMoney(payouts),
 			cumulativeFees: formatMoney(fees),

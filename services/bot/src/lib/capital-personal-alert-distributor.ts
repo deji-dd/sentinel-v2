@@ -13,7 +13,7 @@ import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { logger } from "./logger";
 
 function embedColor(kind: CapitalPersonalAlertPayload["kind"]): number {
-	if (kind === "payout_paid" || kind === "apr") return EMBED_COLORS.SUCCESS;
+	if (kind === "payout_paid" || kind === "return") return EMBED_COLORS.SUCCESS;
 	if (kind === "payout_due") return EMBED_COLORS.WARNING;
 	return EMBED_COLORS.PRIMARY;
 }
