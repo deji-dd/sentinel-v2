@@ -126,10 +126,19 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 	return value as Record<string, unknown>;
 }
 
+/**
+ * Torn formats large numbers with thousands separators (`"1,144.71"`).
+ * `parseFloat` stops at the first comma and would read that as `1`, so strip
+ * them first: a $1,144.71 share must never be booked as $1.
+ */
+function stripThousands(value: string): string {
+	return value.replace(/,/g, "");
+}
+
 function num(value: unknown): number {
 	if (typeof value === "number" && Number.isFinite(value)) return value;
 	if (typeof value === "string") {
-		const parsed = Number.parseFloat(value);
+		const parsed = Number.parseFloat(stripThousands(value));
 		return Number.isFinite(parsed) ? parsed : 0;
 	}
 	return 0;
@@ -139,7 +148,7 @@ function num(value: unknown): number {
 function optionalNum(value: unknown): number | null {
 	if (typeof value === "number" && Number.isFinite(value)) return value;
 	if (typeof value === "string" && value.trim() !== "") {
-		const parsed = Number.parseFloat(value);
+		const parsed = Number.parseFloat(stripThousands(value));
 		return Number.isFinite(parsed) ? parsed : null;
 	}
 	return null;
@@ -298,14 +307,24 @@ export function normalizeStockLog(row: StockLogRow): StockEvent | null {
 			const worth = num(inner.worth);
 			const price = num(inner.price);
 			if (shares <= 0) return null;
+			// `worth` is Torn's authoritative total for the trade. If the price
+			// field disagrees with it beyond whole-dollar rounding, trust worth:
+			// a mis-read price corrupts the ledger silently (14 Dec: a
+			// "1,144.71" price was booked as $1 on 92,489 shares).
+			const total = worth > 0 ? worth : shares * price;
+			const impliedPrice = shares > 0 ? total / shares : 0;
+			const priceAgrees =
+				price > 0 &&
+				Math.abs(price * shares - total) <= Math.max(1, total * 0.01);
+			const effectivePrice = priceAgrees ? price : impliedPrice;
 			return {
 				kind: "buy",
 				stockId,
 				timestamp,
 				logId,
 				shares,
-				worth: worth > 0 ? worth : shares * price,
-				price: price > 0 ? price : worth / shares,
+				worth: total,
+				price: effectivePrice > 0 ? effectivePrice : total / shares,
 			};
 		}
 		case STOCK_SELL_LOG_ID:

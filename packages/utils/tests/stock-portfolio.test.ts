@@ -96,6 +96,39 @@ describe("normalizeStockLog", () => {
 		});
 	});
 
+	test("reads a comma-formatted price as the real price, not $1", () => {
+		// The exact payload behind the 14 Dec TCI fill: parseFloat("1,144.71")
+		// stops at the comma and returns 1.
+		const buy = normalizeStockLog(
+			log("jJJCKrKVRFLz9KGtA65t", 5510, 1_797_262_054, {
+				stock: 2,
+				amount: 92_489,
+				worth: 105_873_084,
+				price: "1,144.71",
+			}),
+		);
+		expect(buy).toMatchObject({
+			kind: "buy",
+			shares: 92_489,
+			price: 1_144.71,
+			worth: 105_873_084,
+		});
+	});
+
+	test("falls back to worth when the price field is inconsistent", () => {
+		const buy = normalizeStockLog(
+			log("bad-price", 5510, 1000, {
+				stock: 2,
+				amount: 92_489,
+				worth: 105_873_084,
+				price: "1",
+			}),
+		);
+		expect(buy?.kind).toBe("buy");
+		if (buy?.kind !== "buy") return;
+		expect(buy.price).toBeCloseTo(105_873_084 / 92_489, 6);
+	});
+
 	test("reads all three item payload shapes Torn has shipped", () => {
 		const asMap = normalizeStockLog(
 			log("i1", 5530, 10, { stock: 16, item: { "370": 1 } }),
