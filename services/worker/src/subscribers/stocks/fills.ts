@@ -360,18 +360,12 @@ async function processStockLog(log: {
 								value: "Partially filled",
 								inline: true,
 							},
-							order.side === "buy"
-								? {
-										name: "Order",
-										value:
-											"Open — auto-validated while the setup holds (no time limit).",
-										inline: false,
-									}
-								: {
-										name: "Order",
-										value: `Open — valid until <t:${Math.floor(order.expiresAt.getTime() / 1000)}:t> (<t:${Math.floor(order.expiresAt.getTime() / 1000)}:R>)`,
-										inline: false,
-									},
+							{
+								name: "Order",
+								value:
+									"Open — auto-validated while the setup holds (no time limit).",
+								inline: false,
+							},
 						],
 						link: "https://stocks.blasted-labs.tech/desk",
 					};

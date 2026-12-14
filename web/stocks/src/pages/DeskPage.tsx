@@ -799,7 +799,7 @@ function DeskBook({ book }: { book: Book }) {
 			<div className="mt-4">
 				<SectionCard
 					title="Open orders"
-					description="Pending recommendations. Accepting is advisory; fills are booked from your Torn logs or recorded manually. Buy orders stay open while the entry setup holds (no time limit); sell orders expire after the configured validity window."
+					description="Pending recommendations. Accepting is advisory; fills are booked from your Torn logs or recorded manually. Open orders stay open while their setup holds (no time limit); the stored expiry is only a dead-man switch."
 				>
 					{openOrders.length ? (
 						<Table>
@@ -847,9 +847,7 @@ function DeskBook({ book }: { book: Book }) {
 										</TableCell>
 										<TableCell className="text-xs">{order.status}</TableCell>
 										<TableCell className="text-xs text-muted-foreground">
-											{order.side === "buy"
-												? "auto (while valid)"
-												: isoDate(order.expiresAtIso)}
+											auto (while valid)
 										</TableCell>
 										<TableCell>
 											<div className="flex gap-1">

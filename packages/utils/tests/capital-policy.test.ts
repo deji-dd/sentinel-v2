@@ -10,6 +10,7 @@ import {
 	dailyReturnPct,
 	drawdownPctFromPeak,
 	evaluateBuyOrderValidity,
+	evaluateSellOrderValidity,
 	isPriceOutlier,
 	isStopCooldownActive,
 	shouldRefreshBuyAlert,
@@ -162,6 +163,69 @@ describe("capital policy", () => {
 				stopPrice: null,
 			}).valid,
 		).toBe(true);
+	});
+
+	test("a sell order stays valid while the exit decision still says sell", () => {
+		const base = {
+			positionShares: 1_000,
+			exitAction: "sell" as const,
+			exitReason: "target",
+			pendingWithdrawals: false,
+		};
+		expect(evaluateSellOrderValidity(base)).toEqual({
+			valid: true,
+			reason: null,
+		});
+		expect(
+			evaluateSellOrderValidity({ ...base, exitAction: "scale_out" }).valid,
+		).toBe(true);
+	});
+
+	test("a sell order closes when the exit setup no longer holds", () => {
+		expect(
+			evaluateSellOrderValidity({
+				positionShares: 1_000,
+				exitAction: "hold",
+				exitReason: "target",
+				pendingWithdrawals: false,
+			}),
+		).toEqual({ valid: false, reason: "exit_no_longer_indicated" });
+		expect(
+			evaluateSellOrderValidity({
+				positionShares: 0,
+				exitAction: "sell",
+				exitReason: "target",
+				pendingWithdrawals: false,
+			}),
+		).toEqual({ valid: false, reason: "position_closed" });
+	});
+
+	test("a partly filled sell keeps its remainder while the position exists", () => {
+		expect(
+			evaluateSellOrderValidity({
+				positionShares: 1_000,
+				filledShares: 250,
+				exitAction: "hold",
+				exitReason: "scale_out",
+				pendingWithdrawals: false,
+			}),
+		).toEqual({ valid: true, reason: null });
+	});
+
+	test("a liquidity sell is tied to the withdrawal it funds", () => {
+		const base = {
+			positionShares: 1_000,
+			exitAction: "hold" as const,
+			exitReason: "liquidity",
+			pendingWithdrawals: true,
+		};
+		expect(evaluateSellOrderValidity(base)).toEqual({
+			valid: true,
+			reason: null,
+		});
+		expect(
+			evaluateSellOrderValidity({ ...base, pendingWithdrawals: false }),
+		).toEqual({ valid: false, reason: "withdrawal_covered" });
 	});
 
 	test("a still-valid buy alert refreshes on a timer or a material move", () => {
