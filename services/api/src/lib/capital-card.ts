@@ -217,7 +217,7 @@ export async function renderPublicCardSvg(
 /** PNG version for forums and Discord, which do not render SVG inline. */
 export async function renderPublicCardPng(
 	theme: CapitalCardTheme = "dark",
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
 	const svg = await renderPublicCardSvg(theme);
 	const png = new Resvg(svg, {
 		fitTo: { mode: "width", value: 1000 },
