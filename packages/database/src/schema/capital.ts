@@ -265,6 +265,10 @@ export const capitalAlertPreferences = pgTable("capital_alert_preferences", {
 		.primaryKey()
 		.references(() => capitalInvestors.id, { onDelete: "cascade" }),
 	payoutsEnabled: boolean("payouts_enabled").default(true).notNull(),
+	/**
+	 * Total-return milestone preference. The column keeps its historical name
+	 * from migration 0089; the API exposes it as `returnEnabled`.
+	 */
 	aprEnabled: boolean("apr_enabled").default(true).notNull(),
 	/** Opt-in daily DM summarizing the investor's own position. */
 	digestEnabled: boolean("digest_enabled").default(false).notNull(),

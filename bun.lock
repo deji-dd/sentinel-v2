@@ -73,6 +73,7 @@
         "@elysiajs/cors": "latest",
         "@elysiajs/static": "latest",
         "@elysiajs/swagger": "latest",
+        "@resvg/resvg-js": "latest",
         "@sentinel/database": "workspace:*",
         "@sentinel/queue": "workspace:*",
         "@sentinel/schemas": "workspace:*",

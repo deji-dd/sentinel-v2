@@ -635,7 +635,8 @@ export async function getCapitalContacts(
 export interface CapitalAlertPreferenceView {
 	investorId: string;
 	payoutsEnabled: boolean;
-	aprEnabled: boolean;
+	/** Total-return milestone crossings. */
+	returnEnabled: boolean;
 	digestEnabled: boolean;
 	updatedAtIso: string;
 }
@@ -643,8 +644,13 @@ export interface CapitalAlertPreferenceView {
 /**
  * Returns an investor's notification preferences.
  *
- * Payout and APR notices default on because they are one-off events; the daily
- * digest defaults off because it is a recurring message and must be opted into.
+ * Payout and return notices default on because they are one-off events; the
+ * daily digest defaults off because it is a recurring message and must be
+ * opted into.
+ *
+ * The physical column is still `apr_enabled` (from migration 0089); the view
+ * and the API expose it as `returnEnabled` because the milestones now track
+ * total return rather than an annualized rate.
  */
 export async function getCapitalAlertPreferences(
 	investorId: string,
@@ -657,7 +663,7 @@ export async function getCapitalAlertPreferences(
 	return {
 		investorId,
 		payoutsEnabled: row?.payoutsEnabled ?? true,
-		aprEnabled: row?.aprEnabled ?? true,
+		returnEnabled: row?.aprEnabled ?? true,
 		digestEnabled: row?.digestEnabled ?? false,
 		updatedAtIso: (row?.updatedAt ?? new Date(0)).toISOString(),
 	};
@@ -668,7 +674,7 @@ export async function updateCapitalAlertPreferences(
 	patch: Partial<
 		Pick<
 			CapitalAlertPreferenceView,
-			"payoutsEnabled" | "aprEnabled" | "digestEnabled"
+			"payoutsEnabled" | "returnEnabled" | "digestEnabled"
 		>
 	>,
 ): Promise<CapitalAlertPreferenceView> {
@@ -677,7 +683,7 @@ export async function updateCapitalAlertPreferences(
 		.values({
 			investorId,
 			payoutsEnabled: patch.payoutsEnabled ?? true,
-			aprEnabled: patch.aprEnabled ?? true,
+			aprEnabled: patch.returnEnabled ?? true,
 			digestEnabled: patch.digestEnabled ?? false,
 		})
 		.onConflictDoUpdate({
@@ -686,8 +692,8 @@ export async function updateCapitalAlertPreferences(
 				...(patch.payoutsEnabled !== undefined
 					? { payoutsEnabled: patch.payoutsEnabled }
 					: {}),
-				...(patch.aprEnabled !== undefined
-					? { aprEnabled: patch.aprEnabled }
+				...(patch.returnEnabled !== undefined
+					? { aprEnabled: patch.returnEnabled }
 					: {}),
 				...(patch.digestEnabled !== undefined
 					? { digestEnabled: patch.digestEnabled }
@@ -1111,6 +1117,42 @@ export async function recordCapitalTransaction(
 		.returning();
 	if (!inserted) throw new Error("Failed to record capital transaction.");
 	return inserted;
+}
+
+export interface CapitalLotLedgerRow {
+	investmentId: string | null;
+	type: string;
+	amount: string;
+	occurredAt: Date;
+}
+
+/**
+ * External cash rows for a set of lots, in time order.
+ *
+ * Only money that entered or left the investor's hands: deposits, cash payouts
+ * and withdrawals. Reinvestments and fees are internal transfers, so counting
+ * them in an XIRR would double count a compounded payout.
+ */
+export async function getCapitalLotLedgerRows(
+	investmentIds: readonly string[],
+): Promise<CapitalLotLedgerRow[]> {
+	if (investmentIds.length === 0) return [];
+	return db
+		.select({
+			investmentId: capitalTransactions.investmentId,
+			type: capitalTransactions.type,
+			amount: capitalTransactions.amount,
+			occurredAt: capitalTransactions.occurredAt,
+		})
+		.from(capitalTransactions)
+		.where(
+			and(
+				inArray(capitalTransactions.investmentId, [...investmentIds]),
+				inArray(capitalTransactions.type, ["deposit", "payout", "withdrawal"]),
+				eq(capitalTransactions.status, "confirmed"),
+			),
+		)
+		.orderBy(asc(capitalTransactions.occurredAt));
 }
 
 /**

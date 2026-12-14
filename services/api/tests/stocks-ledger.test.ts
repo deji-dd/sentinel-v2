@@ -200,7 +200,7 @@ describe("Stock portfolio route", () => {
 			(block) => block.acronym === "MCS" && block.increment === 1,
 		);
 		expect(mcsEnergy?.payoutValue).toBeNull();
-		expect(mcsEnergy?.annualizedAprPct).toBeNull();
+		expect(mcsEnergy?.dividendYieldPct).toBeNull();
 	});
 
 	test("reports a seeded position with its cost basis and progress", async () => {

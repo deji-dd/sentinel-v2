@@ -266,7 +266,12 @@ export interface InvestorMetrics {
 	totalProfit: Money;
 	totalReturnPct: number | null;
 	daysInvested: number | null;
-	aprPct: number | null;
+	/**
+	 * `totalReturnPct × 365 / days`: a linear annualization, not compounded.
+	 * Kept for a quick read; XIRR is the money-weighted annualized figure when
+	 * dated cash flows are supplied.
+	 */
+	simpleAnnualizedPct: number | null;
 	xirrPct: number | null;
 }
 
@@ -332,7 +337,48 @@ export function computeXirr(
 	return Number.isFinite(result) ? result : null;
 }
 
-/** Derives the investor-facing value/profit/APR/XIRR numbers for one lot. */
+/** Ledger types that move money into or out of the investor's hands. */
+const EXTERNAL_INVESTOR_FLOW_TYPES = new Set([
+	"deposit",
+	"payout",
+	"withdrawal",
+]);
+
+/** One cash-ledger row, in the shape XIRR needs. */
+export interface InvestorLedgerRow {
+	/** deposit | payout | withdrawal | reinvest | fee | exit_fee … */
+	type: string;
+	/** Signed cash impact into the fund: positive on deposit, negative on payout. */
+	amount: Money;
+	occurredAt: Date;
+}
+
+/**
+ * Dated external cash flows for XIRR.
+ *
+ * Deposits are negative (money in), cash payouts and withdrawals positive
+ * (money out), and the lot's current value is the terminal positive flow.
+ * Reinvested payouts and fees are internal transfers and are skipped: a
+ * compounded payout is already reflected in the terminal value, and counting
+ * it again would double count it.
+ */
+export function xirrCashFlows(input: {
+	rows: ReadonlyArray<InvestorLedgerRow>;
+	terminalValue: Money;
+	now: Date;
+}): Array<{ at: Date; amount: number }> {
+	const flows = input.rows
+		.filter((row) => EXTERNAL_INVESTOR_FLOW_TYPES.has(row.type))
+		.map((row) => ({ at: row.occurredAt, amount: -moneyToNumber(row.amount) }))
+		.filter((flow) => Number.isFinite(flow.amount) && flow.amount !== 0);
+	const terminal = moneyToNumber(input.terminalValue);
+	if (Number.isFinite(terminal) && terminal !== 0) {
+		flows.push({ at: input.now, amount: terminal });
+	}
+	return flows;
+}
+
+/** Derives the investor-facing value/profit/annualized/XIRR numbers for one lot. */
 export function computeInvestorMetrics(
 	input: InvestorMetricsInput,
 ): InvestorMetrics {
@@ -340,7 +386,7 @@ export function computeInvestorMetrics(
 	const totalProfit = currentValue - input.principal + input.cumulativePayouts;
 	const totalPct = totalReturnPct(totalProfit, input.principal);
 	const days = daysBetween(input.openedAt, input.now);
-	const aprPct =
+	const simpleAnnualizedPct =
 		totalPct !== null && days >= 1 ? totalPct * (365 / days) : null;
 
 	let xirrPct: number | null = null;
@@ -353,7 +399,7 @@ export function computeInvestorMetrics(
 		totalProfit,
 		totalReturnPct: totalPct,
 		daysInvested: days > 0 ? days : null,
-		aprPct,
+		simpleAnnualizedPct,
 		xirrPct,
 	};
 }

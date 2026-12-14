@@ -8,6 +8,7 @@ import {
 	computePayout,
 	computeWithdrawal,
 	computeXirr,
+	xirrCashFlows,
 } from "../src/capital-nav";
 
 describe("capital NAV", () => {
@@ -89,7 +90,7 @@ describe("capital NAV", () => {
 		expect(formatMoney(quote.net)).toBe("900000");
 	});
 
-	test("computes APR and investor value", () => {
+	test("computes the simple annualization and investor value", () => {
 		const metrics = computeInvestorMetrics({
 			principal: parseMoney("1000000"),
 			units: 1_000_000_000_000n,
@@ -107,7 +108,7 @@ describe("capital NAV", () => {
 		expect(formatMoney(metrics.currentValue)).toBe("1100000");
 		expect(formatMoney(metrics.totalProfit)).toBe("150000");
 		expect(metrics.daysInvested).toBe(365);
-		expect(metrics.aprPct).toBeCloseTo(15, 2);
+		expect(metrics.simpleAnnualizedPct).toBeCloseTo(15, 2);
 		expect(metrics.xirrPct).not.toBeNull();
 	});
 
@@ -118,5 +119,28 @@ describe("capital NAV", () => {
 		]);
 		expect(xirr).not.toBeNull();
 		expect(xirr ?? 0).toBeCloseTo(10, 1);
+	});
+
+	test("builds XIRR flows from external ledger rows only", () => {
+		const openedAt = new Date("2025-01-01T00:00:00Z");
+		const paidAt = new Date("2025-06-01T00:00:00Z");
+		const now = new Date("2026-01-01T00:00:00Z");
+		const flows = xirrCashFlows({
+			rows: [
+				// A deposit is money in, so it is negative for the investor.
+				{ type: "deposit", amount: parseMoney("1000"), occurredAt: openedAt },
+				// A cash payout is money out, so it is positive.
+				{ type: "payout", amount: parseMoney("-100"), occurredAt: paidAt },
+				// Reinvestments and fees are internal transfers.
+				{ type: "reinvest", amount: 0n, occurredAt: paidAt },
+				{ type: "fee", amount: parseMoney("-10"), occurredAt: paidAt },
+			],
+			terminalValue: parseMoney("1100"),
+			now,
+		});
+		expect(flows).toHaveLength(3);
+		expect(flows[0]).toEqual({ at: openedAt, amount: -1000 });
+		expect(flows[1]).toEqual({ at: paidAt, amount: 100 });
+		expect(flows[2]).toEqual({ at: now, amount: 1100 });
 	});
 });

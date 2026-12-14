@@ -95,6 +95,14 @@ export function pct(value: number | null | undefined, digits = 2): string {
 	return `${value.toFixed(digits)}%`;
 }
 
+/** Formats a unitless ratio (Sharpe, Calmar); null or non-finite reads as a dash. */
+export function ratio(value: number | null | undefined, digits = 2): string {
+	if (value === null || value === undefined || !Number.isFinite(value)) {
+		return "—";
+	}
+	return value.toFixed(digits);
+}
+
 export function isoDate(value: string | null | undefined): string {
 	if (!value) return "—";
 	const date = new Date(value);

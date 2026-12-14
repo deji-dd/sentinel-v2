@@ -412,7 +412,7 @@ export const stocksLedgerRoutes = new Elysia({ prefix: "/stocks-ledger" })
 		detail: {
 			summary: "Personal stock portfolio",
 			description:
-				"Computes the current holding term for every owned stock — cost basis, dividends collected, mark-to-market value, realised and unrealised profit, term ROI and the APR of the next block — plus every increment of every stock as a buy candidate.",
+				"Computes the current holding term for every owned stock — cost basis, dividends collected, mark-to-market value, realised and unrealised profit, term ROI and the dividend yield of the next block — plus every increment of every stock as a buy candidate.",
 		},
 	})
 	// POST /v2/system/stocks-ledger/sync — pull the live position and prices from Torn

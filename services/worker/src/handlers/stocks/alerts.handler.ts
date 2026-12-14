@@ -21,6 +21,7 @@ import type {
 	CapitalBook,
 } from "@sentinel/schemas";
 import {
+	cagrFromParPct,
 	computeNav,
 	daysBetween,
 	floorToUtcBucket,
@@ -77,8 +78,8 @@ const THRESHOLDS = {
 	idleCashPct: 50,
 	/** One position above this share of NAV is a concentration risk. */
 	concentrationPct: 15,
-	/** Book-level APR is only shown once it has this much track record. */
-	aprMinDays: 30,
+	/** Below this track record, annualized figures are labelled unreliable. */
+	shortTrackDays: 30,
 } as const;
 
 const COOLDOWNS = {
@@ -906,10 +907,10 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 	const days = bookRow?.startedAt ? daysBetween(bookRow.startedAt, now) : null;
 	const label = formatMoney(nav.navPerUnit);
 	const inceptionReturn = navReturnFromParPct(nav.navPerUnit);
-	const apr =
-		days !== null && days >= THRESHOLDS.aprMinDays && inceptionReturn !== null
-			? (inceptionReturn * 365) / days
-			: null;
+	// CAGR, not a linear annualization: it is the rate the unit price actually
+	// compounded at, and it matches how the backtests quote returns. A short
+	// track record is labelled rather than hidden.
+	const cagr = days !== null ? cagrFromParPct(nav.navPerUnit, days) : null;
 
 	const hourlies = await loadHistory(
 		book,
@@ -935,8 +936,17 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 			value: inceptionReturn !== null ? signedPct(inceptionReturn) : "—",
 			inline: true,
 		},
-		...(apr !== null
-			? [{ name: "APR (indicative)", value: signedPct(apr), inline: true }]
+		...(cagr !== null
+			? [
+					{
+						name:
+							days !== null && days < THRESHOLDS.shortTrackDays
+								? "CAGR (short track)"
+								: "CAGR (indicative)",
+						value: signedPct(cagr),
+						inline: true,
+					},
+				]
 			: []),
 		{
 			name: "Open positions",

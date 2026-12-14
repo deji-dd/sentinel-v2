@@ -235,6 +235,81 @@ export function navReturnFromParPct(navPerUnit: Money): number {
 	return ((moneyToNumber(navPerUnit) - par) / par) * 100;
 }
 
+/**
+ * Compound annual growth rate from the $1.00 par anchor, as a percentage.
+ *
+ * Unlike a simple annualization (`return × 365 / days`), this compounds the
+ * unit-price factor: it is the constant yearly rate that turns par into today's
+ * unit price over the track record. Two years of +21% is 10% CAGR, while the
+ * simple version would claim 10.5%. Null below one day, where no annualization
+ * is meaningful.
+ */
+export function cagrFromParPct(navPerUnit: Money, days: number): number | null {
+	if (!Number.isFinite(days) || days < 1) return null;
+	const factor = moneyToNumber(navPerUnit);
+	if (!Number.isFinite(factor) || factor <= 0) return null;
+	return (factor ** (365 / days) - 1) * 100;
+}
+
+/**
+ * Worst peak-to-trough decline of a chronological value series, as a positive
+ * percentage (30 means the series fell 30% from its running peak).
+ *
+ * Non-positive and non-finite points are skipped: a unit price cannot be zero
+ * or negative, so such a row is bad data rather than a total loss. Null when
+ * the series has no usable point.
+ */
+export function maxDrawdownPct(values: readonly number[]): number | null {
+	let peak = Number.NEGATIVE_INFINITY;
+	let worst = 0;
+	let seen = 0;
+	for (const value of values) {
+		if (!Number.isFinite(value) || value <= 0) continue;
+		seen += 1;
+		if (value > peak) peak = value;
+		worst = Math.max(worst, (peak - value) / peak);
+	}
+	return seen > 0 ? worst * 100 : null;
+}
+
+/**
+ * Annualized Sharpe ratio of a chronological value series.
+ *
+ * The risk-free rate is zero: Torn has no meaningful risk-free instrument, and
+ * the backtest metrics use the same convention. Returns are simple
+ * period-over-period changes, annualized by `sqrt(periodsPerYear)`. Null with
+ * fewer than two returns or zero volatility (a flat series has no ratio).
+ */
+export function sharpeFromValues(
+	values: readonly number[],
+	periodsPerYear = 365,
+): number | null {
+	const returns: number[] = [];
+	for (let index = 1; index < values.length; index++) {
+		const previous = values[index - 1];
+		const current = values[index];
+		if (
+			previous === undefined ||
+			current === undefined ||
+			!Number.isFinite(previous) ||
+			!Number.isFinite(current) ||
+			previous <= 0 ||
+			current <= 0
+		) {
+			continue;
+		}
+		returns.push(current / previous - 1);
+	}
+	if (returns.length < 2) return null;
+	const mean = returns.reduce((sum, value) => sum + value, 0) / returns.length;
+	const variance =
+		returns.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
+		(returns.length - 1);
+	const std = Math.sqrt(variance);
+	if (!Number.isFinite(std) || std <= 0) return null;
+	return (mean / std) * Math.sqrt(periodsPerYear);
+}
+
 /** Clamps a value into `[0, max]`; useful for partial payments. */
 export function clampMoney(value: Money, max: Money): Money {
 	if (value <= 0n) return ZERO_MONEY;

@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 
 import {
 	addMoney,
+	cagrFromParPct,
 	formatMoney,
 	formatScaledDecimal,
 	formatUnits,
+	maxDrawdownPct,
 	moneyFromPriceShares,
 	mulBps,
 	mulPct,
@@ -13,6 +15,7 @@ import {
 	parseDecimal,
 	parseMoney,
 	parseUnits,
+	sharpeFromValues,
 	unitsForAmount,
 	valueOfUnits,
 } from "../src/capital-money";
@@ -57,6 +60,36 @@ describe("capital money", () => {
 		expect(navReturnFromParPct(parseMoney("1"))).toBe(0);
 		expect(navReturnFromParPct(parseMoney("0.9998"))).toBeCloseTo(-0.02, 10);
 		expect(navReturnFromParPct(parseMoney("1.05"))).toBeCloseTo(5, 10);
+	});
+
+	test("compounds the annualized return from par", () => {
+		// 10% over one year and 21% over two years are both 10% CAGR.
+		expect(cagrFromParPct(parseMoney("1.1"), 365)).toBeCloseTo(10, 6);
+		expect(cagrFromParPct(parseMoney("1.21"), 730)).toBeCloseTo(10, 6);
+		expect(cagrFromParPct(parseMoney("1"), 100)).toBe(0);
+		// Below a day there is nothing to annualize.
+		expect(cagrFromParPct(parseMoney("1.1"), 0)).toBeNull();
+	});
+
+	test("measures the worst peak-to-trough drawdown", () => {
+		// Peak 1.3, trough 0.91: a 30% fall.
+		expect(maxDrawdownPct([1, 1.2, 1.08, 1.3, 0.91])).toBeCloseTo(30, 6);
+		expect(maxDrawdownPct([1, 1.1])).toBe(0);
+		expect(maxDrawdownPct([])).toBeNull();
+		// A bad zero/negative row is skipped rather than read as a total loss.
+		expect(maxDrawdownPct([1, 0, -1, 0.8])).toBeCloseTo(20, 6);
+	});
+
+	test("annualizes the Sharpe ratio of a value series", () => {
+		// A steadily rising series has positive mean and non-zero variance.
+		expect(sharpeFromValues([1, 1.02, 1.01, 1.05, 1.04])).toBeGreaterThan(0);
+		// A flat series has no volatility, so no ratio.
+		expect(sharpeFromValues([1, 1, 1])).toBeNull();
+		expect(sharpeFromValues([1])).toBeNull();
+		// More noise for the same drift lowers the ratio.
+		const smooth = sharpeFromValues([1, 1.01, 1.02, 1.03, 1.04]);
+		const noisy = sharpeFromValues([1, 1.03, 0.99, 1.05, 1.02]);
+		expect(smooth ?? 0).toBeGreaterThan(noisy ?? 0);
 	});
 
 	test("applies basis points", () => {

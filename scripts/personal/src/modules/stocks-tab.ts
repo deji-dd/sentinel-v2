@@ -62,9 +62,9 @@ declare function GM_setValue<T>(key: string, value: T): void;
 
 type HoldingSortKey = "value" | "income" | "unrealized" | "roi" | "term";
 type BlockFilter = "all" | "active" | "passive" | "buyable" | "held";
-type BlockSortKey = "next" | "apr" | "pays" | "cost" | "progress" | "shares";
-/** Which APR the block table's minimum threshold is measured against. */
-type AprBasis = "block" | "next";
+type BlockSortKey = "next" | "yield" | "pays" | "cost" | "progress" | "shares";
+/** Which yield the block table's minimum threshold is measured against. */
+type YieldBasis = "block" | "next";
 
 /** A block row plus the one thing the payload leaves to the reader: is it next? */
 interface BlockRow extends StockBlock {
@@ -82,7 +82,7 @@ const HOLDING_SORT_KEYS: readonly HoldingSortKey[] = [
 
 const BLOCK_SORT_KEYS: readonly BlockSortKey[] = [
 	"next",
-	"apr",
+	"yield",
 	"pays",
 	"cost",
 	"progress",
@@ -179,13 +179,13 @@ export class StocksTab {
 	private blockSort: BlockSortKey = "next";
 	private page = 1;
 	private pageSize = 10;
-	/** APR floor for the block table, in percent. 0 hides nothing. */
-	private minApr = 0;
+	/** Yield floor for the block table, in percent. 0 hides nothing. */
+	private minYield = 0;
 	/** The threshold input's raw text, so a half-typed "12." is not reformatted. */
-	private minAprRaw = "";
-	private aprBasis: AprBasis = "block";
-	/** Set when a re-render was triggered by the APR input, to put the caret back. */
-	private restoreAprFocus = false;
+	private minYieldRaw = "";
+	private yieldBasis: YieldBasis = "block";
+	/** Set when a re-render was triggered by the yield input, to put the caret back. */
+	private restoreYieldFocus = false;
 	private expanded = new Set<number>();
 	private syncing = false;
 	private lastFetchedAt = 0;
@@ -218,12 +218,14 @@ export class StocksTab {
 			? (storedBlockSort as BlockSortKey)
 			: "next";
 
-		const storedMinApr = GM_getValue<number>(STORAGE_KEYS.stockMinApr, 0);
-		this.minApr =
-			Number.isFinite(storedMinApr) && storedMinApr > 0 ? storedMinApr : 0;
-		this.minAprRaw = this.minApr > 0 ? String(this.minApr) : "";
-		this.aprBasis =
-			GM_getValue<string>(STORAGE_KEYS.stockAprBasis, "block") === "next"
+		const storedMinYield = GM_getValue<number>(STORAGE_KEYS.stockMinYield, 0);
+		this.minYield =
+			Number.isFinite(storedMinYield) && storedMinYield > 0
+				? storedMinYield
+				: 0;
+		this.minYieldRaw = this.minYield > 0 ? String(this.minYield) : "";
+		this.yieldBasis =
+			GM_getValue<string>(STORAGE_KEYS.stockYieldBasis, "block") === "next"
 				? "next"
 				: "block";
 	}
@@ -333,20 +335,20 @@ export class StocksTab {
 		`;
 
 		this.bindEvents();
-		this.restoreAprFocusIfNeeded();
+		this.restoreYieldFocusIfNeeded();
 	}
 
 	/**
-	 * Puts the caret back in the APR floor input after it re-rendered the table.
+	 * Puts the caret back in the yield floor input after it re-rendered the table.
 	 *
 	 * The whole tab is rebuilt from a template string on every change, which is
 	 * fine for buttons but would drop focus on each keystroke of a text field.
 	 */
-	private restoreAprFocusIfNeeded(): void {
-		if (!this.restoreAprFocus) return;
-		this.restoreAprFocus = false;
+	private restoreYieldFocusIfNeeded(): void {
+		if (!this.restoreYieldFocus) return;
+		this.restoreYieldFocus = false;
 		const input =
-			this.container.querySelector<HTMLInputElement>("#input-min-apr");
+			this.container.querySelector<HTMLInputElement>("#input-min-yield");
 		if (!input) return;
 		input.focus();
 		const end = input.value.length;
@@ -659,7 +661,7 @@ export class StocksTab {
 					${this.detailStat("Realised sales", formatMoney(term.realized))}
 					${this.detailStat("Unrealised", formatMoney(holding.unrealized))}
 					${this.detailStat("Annualised ROI", holding.annualizedRoiPct === null ? "—" : formatPercent(holding.annualizedRoiPct))}
-					${this.detailStat("Next block APR", holding.nextBlockAprPct === null ? "—" : formatPercent(holding.nextBlockAprPct))}
+					${this.detailStat("Next block yield", holding.nextBlockYieldPct === null ? "—" : formatPercent(holding.nextBlockYieldPct))}
 					${this.detailStat("To next block", `${formatNumber(holding.sharesToNextBlock)} shares (${holding.nextBlockProgressPct.toFixed(0)}%)`)}
 				</div>
 
@@ -671,7 +673,7 @@ export class StocksTab {
 						: ""
 				}
 				${
-					holding.nextBlockAprPct === null && holding.nextBlockNote
+					holding.nextBlockYieldPct === null && holding.nextBlockNote
 						? `<div class="stock-detail-line" style="color: #94a3b8;">
 							${escapeHtml(holding.nextBlockNote)}
 						</div>`
@@ -812,28 +814,28 @@ export class StocksTab {
 	// ── Block table: every increment, ranked by what to buy next ─────────────
 
 	/**
-	 * The APR a minimum threshold is applied to.
+	 * The yield a minimum threshold is applied to.
 	 *
-	 * "Est. APR" is the block's own return over its whole cost. "Next to Buy" is
+	 * "Est. yield" is the block's own return over its whole cost. "Next to Buy" is
 	 * the return on the cash the next purchase would spend, which is the same
 	 * number for a block nobody has started — and for a block a purchase cannot
 	 * advance (already held, or not reachable yet) it falls back to the block's own
-	 * APR, exactly as the ranking does.
+	 * yield, exactly as the ranking does.
 	 */
 	/** The floor as the reader typed it: "20%", never "+20.0%". */
-	private aprFloorLabel(): string {
-		const value = Number.isInteger(this.minApr)
-			? String(this.minApr)
-			: this.minApr.toFixed(1);
+	private yieldFloorLabel(): string {
+		const value = Number.isInteger(this.minYield)
+			? String(this.minYield)
+			: this.minYield.toFixed(1);
 		return `${value}%`;
 	}
 
-	private aprForThreshold(row: BlockRow): number | null {
-		if (this.aprBasis === "next") {
-			if (row.actionable) return row.nextToBuyAprPct;
-			return row.annualizedAprPct;
+	private yieldForThreshold(row: BlockRow): number | null {
+		if (this.yieldBasis === "next") {
+			if (row.actionable) return row.nextToBuyYieldPct;
+			return row.dividendYieldPct;
 		}
-		return row.annualizedAprPct;
+		return row.dividendYieldPct;
 	}
 
 	/**
@@ -843,7 +845,7 @@ export class StocksTab {
 	 * stock that a purchase can advance is ranked by the return on the cash still
 	 * needed to complete it, so a block that is nearly bought beats a slightly
 	 * better block that has not been started. Blocks already held and blocks that
-	 * cannot be reached yet follow, ranked by their own APR.
+	 * cannot be reached yet follow, ranked by their own yield.
 	 */
 	private orderedBlocks(portfolio: StockPortfolioResponse): BlockRow[] {
 		const rows = markActionable(portfolio.blocks).filter((row) => {
@@ -864,21 +866,21 @@ export class StocksTab {
 		const numberOr = (value: number | null): number =>
 			value ?? Number.NEGATIVE_INFINITY;
 
-		// The APR floor. A row whose APR is unknown cannot be shown to clear the
+		// The yield floor. A row whose yield is unknown cannot be shown to clear the
 		// threshold, so an unpriceable block is filtered out rather than kept and
 		// read as "pays nothing".
 		const limited =
-			this.minApr > 0
+			this.minYield > 0
 				? rows.filter((row) => {
-						const apr = this.aprForThreshold(row);
-						return apr !== null && apr >= this.minApr;
+						const yieldPct = this.yieldForThreshold(row);
+						return yieldPct !== null && yieldPct >= this.minYield;
 					})
 				: rows;
 
 		const compare = (a: BlockRow, b: BlockRow): number => {
 			switch (this.blockSort) {
-				case "apr":
-					return numberOr(b.annualizedAprPct) - numberOr(a.annualizedAprPct);
+				case "yield":
+					return numberOr(b.dividendYieldPct) - numberOr(a.dividendYieldPct);
 				case "pays":
 					return numberOr(b.payoutValue) - numberOr(a.payoutValue);
 				case "cost":
@@ -892,13 +894,13 @@ export class StocksTab {
 					// move — and within each group the best return first.
 					if (a.actionable !== b.actionable) return a.actionable ? -1 : 1;
 					const aScore = a.actionable
-						? numberOr(a.nextToBuyAprPct)
-						: numberOr(a.annualizedAprPct);
+						? numberOr(a.nextToBuyYieldPct)
+						: numberOr(a.dividendYieldPct);
 					const bScore = b.actionable
-						? numberOr(b.nextToBuyAprPct)
-						: numberOr(b.annualizedAprPct);
+						? numberOr(b.nextToBuyYieldPct)
+						: numberOr(b.dividendYieldPct);
 					if (bScore !== aScore) return bScore - aScore;
-					return numberOr(b.annualizedAprPct) - numberOr(a.annualizedAprPct);
+					return numberOr(b.dividendYieldPct) - numberOr(a.dividendYieldPct);
 				}
 			}
 		};
@@ -933,17 +935,17 @@ export class StocksTab {
 		const body =
 			pageRows.length === 0
 				? `<tr><td colspan="6" style="text-align: center; color: #94a3b8; padding: 18px;">${
-						this.minApr > 0 && all.length > 0
-							? `No block clears the ${this.aprFloorLabel()} APR floor on ${this.aprBasis === "next" ? "Next to Buy" : "Est. APR"}. Lower it to see the rest.`
+						this.minYield > 0 && all.length > 0
+							? `No block clears the ${this.yieldFloorLabel()} yield floor on ${this.yieldBasis === "next" ? "Next to Buy" : "Est. yield"}. Lower it to see the rest.`
 							: "No blocks match this filter."
 					}</td></tr>`
 				: pageRows
 						.map((row) => this.renderBlockRow(row, row.stockId === topId))
 						.join("");
 
-		const aprFiltered = this.minApr > 0;
-		const filterCount = aprFiltered
-			? `${rows.length} of ${all.length} · ≥${this.aprFloorLabel()}`
+		const yieldFiltered = this.minYield > 0;
+		const filterCount = yieldFiltered
+			? `${rows.length} of ${all.length} · ≥${this.yieldFloorLabel()}`
 			: `${rows.length} of ${all.length}`;
 
 		return `
@@ -958,29 +960,29 @@ export class StocksTab {
 					<div class="btn-pill-group">${chips}</div>
 				</div>
 				<div class="stock-block-filters">
-					<label class="stock-apr-filter" title="Hide every block whose annualised return is below this. A block with no priceable payout cannot clear it, so unpriceable blocks are hidden too.">
-						<span>Min APR</span>
+					<label class="stock-yield-filter" title="Hide every block whose annualised return is below this. A block with no priceable payout cannot clear it, so unpriceable blocks are hidden too.">
+						<span>Min yield</span>
 						<input
-							id="input-min-apr"
+							id="input-min-yield"
 							class="input-text"
 							type="number"
 							min="0"
 							step="1"
 							placeholder="0"
-							value="${escapeHtml(this.minAprRaw)}"
+							value="${escapeHtml(this.minYieldRaw)}"
 						/>
 						<span>%</span>
 					</label>
-					<label class="stock-apr-filter" title="Which APR the floor is measured against. Next to Buy is the return on the cash the next purchase spends — the number the table is ranked by — and a block a purchase cannot advance falls back to its own APR.">
+					<label class="stock-yield-filter" title="Which yield the floor is measured against. Next to Buy is the return on the cash the next purchase spends — the number the table is ranked by — and a block a purchase cannot advance falls back to its own yield.">
 						<span>on</span>
-						<select id="sel-apr-basis" class="input-text">
-							<option value="block" ${this.aprBasis === "block" ? "selected" : ""}>Est. APR</option>
-							<option value="next" ${this.aprBasis === "next" ? "selected" : ""}>Next to Buy</option>
+						<select id="sel-yield-basis" class="input-text">
+							<option value="block" ${this.yieldBasis === "block" ? "selected" : ""}>Est. yield</option>
+							<option value="next" ${this.yieldBasis === "next" ? "selected" : ""}>Next to Buy</option>
 						</select>
 					</label>
 					${
-						aprFiltered
-							? `<button id="btn-apr-clear" class="btn-paginator" title="Show every block again">Clear</button>`
+						yieldFiltered
+							? `<button id="btn-yield-clear" class="btn-paginator" title="Show every block again">Clear</button>`
 							: ""
 					}
 				</div>
@@ -1000,7 +1002,7 @@ export class StocksTab {
 								${header("progress", "Progress")}
 								${header("cost", "Cost")}
 								${header("pays", "Pays")}
-								${header("apr", "Est. APR")}
+								${header("yield", "Est. yield")}
 							</tr>
 						</thead>
 						<tbody>${body}</tbody>
@@ -1042,10 +1044,10 @@ export class StocksTab {
 		if (row.payoutValue === null)
 			flags.push('<span class="stock-chip warn">Unpriced</span>');
 
-		const aprClass =
-			row.annualizedAprPct === null
+		const yieldClass =
+			row.dividendYieldPct === null
 				? ""
-				: row.annualizedAprPct >= 0
+				: row.dividendYieldPct >= 0
 					? "profit-pos"
 					: "profit-neg";
 		const progressCell = row.held
@@ -1081,8 +1083,8 @@ export class StocksTab {
 				<td class="td-num">${progressCell}</td>
 				<td class="td-num">${costCell}</td>
 				<td class="td-num">${paysCell}</td>
-				<td class="td-num ${aprClass}">
-					${row.annualizedAprPct === null ? dash(row.payoutNote ?? "No priceable payout, so no APR.") : formatPercent(row.annualizedAprPct)}
+				<td class="td-num ${yieldClass}">
+					${row.dividendYieldPct === null ? dash(row.payoutNote ?? "No priceable payout, so no yield.") : formatPercent(row.dividendYieldPct)}
 				</td>
 			</tr>
 		`;
@@ -1212,37 +1214,37 @@ export class StocksTab {
 			});
 
 		this.container
-			.querySelector<HTMLInputElement>("#input-min-apr")
+			.querySelector<HTMLInputElement>("#input-min-yield")
 			?.addEventListener("input", (event) => {
 				const input = event.currentTarget as HTMLInputElement;
 				const parsed = Number.parseFloat(input.value);
-				this.minApr = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+				this.minYield = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 				// The typed text is kept verbatim: rendering "12" back over a half-typed
 				// "12.5" would fight the reader's keystrokes.
-				this.minAprRaw = input.value;
+				this.minYieldRaw = input.value;
 				this.page = 1;
-				GM_setValue(STORAGE_KEYS.stockMinApr, this.minApr);
-				this.restoreAprFocus = true;
+				GM_setValue(STORAGE_KEYS.stockMinYield, this.minYield);
+				this.restoreYieldFocus = true;
 				this.render();
 			});
 
 		this.container
-			.querySelector<HTMLSelectElement>("#sel-apr-basis")
+			.querySelector<HTMLSelectElement>("#sel-yield-basis")
 			?.addEventListener("change", (event) => {
 				const select = event.currentTarget as HTMLSelectElement;
-				this.aprBasis = select.value === "next" ? "next" : "block";
+				this.yieldBasis = select.value === "next" ? "next" : "block";
 				this.page = 1;
-				GM_setValue(STORAGE_KEYS.stockAprBasis, this.aprBasis);
+				GM_setValue(STORAGE_KEYS.stockYieldBasis, this.yieldBasis);
 				this.render();
 			});
 
 		this.container
-			.querySelector("#btn-apr-clear")
+			.querySelector("#btn-yield-clear")
 			?.addEventListener("click", () => {
-				this.minApr = 0;
-				this.minAprRaw = "";
+				this.minYield = 0;
+				this.minYieldRaw = "";
 				this.page = 1;
-				GM_setValue(STORAGE_KEYS.stockMinApr, 0);
+				GM_setValue(STORAGE_KEYS.stockMinYield, 0);
 				this.render();
 			});
 

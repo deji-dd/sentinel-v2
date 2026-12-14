@@ -1495,7 +1495,7 @@ tr:hover td {
 	background: rgba(15, 23, 42, 0.35);
 }
 
-.stock-apr-filter {
+.stock-yield-filter {
 	display: inline-flex;
 	align-items: center;
 	gap: 5px;
@@ -1505,13 +1505,13 @@ tr:hover td {
 	color: #94a3b8;
 }
 
-.stock-apr-filter input {
+.stock-yield-filter input {
 	width: 60px;
 	padding: 3px 6px;
 	font-size: 11px;
 }
 
-.stock-apr-filter select {
+.stock-yield-filter select {
 	width: auto;
 	padding: 3px 6px;
 	font-size: 11px;
