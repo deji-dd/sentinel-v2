@@ -2,16 +2,20 @@
  * Shareable stats card for Blasted Stocks.
  *
  * Renders the public fund figures as a self-contained SVG so the API can serve
- * it at a stable URL and forums/Discord can embed the PNG. Everything here is
- * a display string: no money arithmetic, no database access. The summary is
- * exactly what the public page already shows, so the card cannot leak a figure
- * the page keeps private (AUM is passed through `showAum`).
+ * it at a stable URL and forums/Discord can embed the PNG. The renderer itself
+ * is a pure display string: no money arithmetic. The `renderPublicCard*`
+ * helpers below read the same summary as the public page, so the card cannot
+ * leak a figure the page keeps private (AUM is passed through `showAum`).
  */
+import { Resvg } from "@resvg/resvg-js";
+import { getCapitalConfig } from "@sentinel/database";
 import {
 	CAPITAL_SHORT_TRACK_DAYS,
 	type CapitalSummary,
 } from "@sentinel/schemas";
 import { formatCompactMoney, parseMoney } from "@sentinel/utils";
+
+import { getCapitalSummary } from "./capital-service";
 
 export type CapitalCardTheme = "dark" | "light";
 
@@ -185,4 +189,42 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 	<text x="${PAD}" y="394" fill="${palette.muted}" font-size="11">Unit price starts at $1.00. Deposits and withdrawals buy or redeem units at that price, so they do not move it.</text>
 	<text x="${CARD_WIDTH - PAD}" y="394" fill="${palette.accent}" font-size="11" text-anchor="end">blasted-labs.tech</text>
 </svg>`;
+}
+
+/**
+ * The card for the live public book, with the same privacy flags as the
+ * public page. Calls the summary directly: a card needs no holdings, trades
+ * or position history.
+ */
+export async function renderPublicCardSvg(
+	theme: CapitalCardTheme = "dark",
+): Promise<string> {
+	const config = await getCapitalConfig("live");
+	const { summary } = await getCapitalSummary("live");
+	return renderCapitalStatsCard({
+		summary: {
+			...summary,
+			aum: config.publicShowAum ? summary.aum : "0",
+			positionsValue: config.publicShowAum ? summary.positionsValue : "0",
+			cash: config.publicShowAum ? summary.cash : "0",
+			cumulativeFees: config.publicShowFees ? summary.cumulativeFees : "0",
+		},
+		showAum: config.publicShowAum,
+		theme,
+	});
+}
+
+/** PNG version for forums and Discord, which do not render SVG inline. */
+export async function renderPublicCardPng(
+	theme: CapitalCardTheme = "dark",
+): Promise<Uint8Array> {
+	const svg = await renderPublicCardSvg(theme);
+	const png = new Resvg(svg, {
+		fitTo: { mode: "width", value: 1000 },
+	})
+		.render()
+		.asPng();
+	// Copy into an ArrayBuffer-backed view: Buffer's ArrayBufferLike backing is
+	// not assignable to the DOM BodyInit type.
+	return new Uint8Array(png);
 }

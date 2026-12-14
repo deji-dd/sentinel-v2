@@ -108,6 +108,14 @@ describe("capital API", () => {
 		expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 	});
 
+	test("serves the stats card on the short root alias", async () => {
+		const response = await app.handle(new Request("http://localhost/card.png"));
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toBe("image/png");
+		const png = new Uint8Array(await response.arrayBuffer());
+		expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+	});
+
 	test("paper public overview is readable without a session", async () => {
 		const response = await app.handle(
 			new Request("http://localhost/v2/capital/public?book=paper"),

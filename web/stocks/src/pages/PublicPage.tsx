@@ -182,6 +182,13 @@ function BookOverview({ book }: { book: Book }) {
 	const tradesTotal = data?.tradesTotal ?? 0;
 	const tradesPageCount = Math.ceil(tradesTotal / CAPITAL_TRADES_PAGE_SIZE);
 	const trades = tradesPage === 1 ? (data?.trades ?? []) : (pagedTrades ?? []);
+	// In production the card lives on the stocks host (/card.png); in dev the
+	// API is the only thing serving it.
+	const cardOrigin =
+		typeof window !== "undefined" &&
+		window.location.hostname.endsWith("blasted-labs.tech")
+			? window.location.origin
+			: apiBaseUrl;
 
 	return (
 		<>
@@ -288,7 +295,7 @@ function BookOverview({ book }: { book: Book }) {
 						<span>Shareable stats card:</span>
 						<a
 							className="font-medium text-primary underline-offset-2 hover:underline"
-							href={`${apiBaseUrl}/v2/capital/public/card.png`}
+							href={`${cardOrigin}/card.png`}
 							target="_blank"
 							rel="noreferrer"
 						>
@@ -297,7 +304,7 @@ function BookOverview({ book }: { book: Book }) {
 						<span>·</span>
 						<a
 							className="font-medium text-primary underline-offset-2 hover:underline"
-							href={`${apiBaseUrl}/v2/capital/public/card.svg`}
+							href={`${cardOrigin}/card.svg`}
 							target="_blank"
 							rel="noreferrer"
 						>
