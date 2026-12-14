@@ -246,6 +246,58 @@ export function shouldRefreshBuyAlert(input: {
 	return false;
 }
 
+/** Why an open sell recommendation stopped being worth executing. */
+export type CapitalSellOrderInvalidReason =
+	"position_closed" | "exit_no_longer_indicated" | "withdrawal_covered";
+
+export interface CapitalSellOrderValidityInput {
+	/** Shares still held in the book for this stock. */
+	positionShares: number;
+	/** Shares already executed against this order. */
+	filledShares?: number;
+	/** What the exit evaluator says about the position right now. */
+	exitAction: "hold" | "sell" | "scale_out";
+	/** The order's own reason; `liquidity` is driven by withdrawals, not price. */
+	exitReason: string | null;
+	/** Approved redemptions still waiting for cash. */
+	pendingWithdrawals: boolean;
+}
+
+export interface CapitalSellOrderValidity {
+	valid: boolean;
+	reason: CapitalSellOrderInvalidReason | null;
+}
+
+/**
+ * Decides whether an open sell recommendation still has a reason to exist.
+ *
+ * Like a buy, a sell alert is not a coupon with an expiry date: it is valid
+ * while the exit setup that produced it still holds at the current price.
+ * A liquidity sale is tied to the withdrawal it funds rather than the exit
+ * signal, so it stays valid exactly as long as redemptions are pending.
+ */
+export function evaluateSellOrderValidity(
+	input: CapitalSellOrderValidityInput,
+): CapitalSellOrderValidity {
+	if (input.positionShares <= 0) {
+		return { valid: false, reason: "position_closed" };
+	}
+	// A partly executed order is an execution in progress: the exit was
+	// already acted on, so letting it finish is safer than cancelling it.
+	if ((input.filledShares ?? 0) > 0) {
+		return { valid: true, reason: null };
+	}
+	if (input.exitReason === "liquidity") {
+		return input.pendingWithdrawals
+			? { valid: true, reason: null }
+			: { valid: false, reason: "withdrawal_covered" };
+	}
+	if (input.exitAction === "hold") {
+		return { valid: false, reason: "exit_no_longer_indicated" };
+	}
+	return { valid: true, reason: null };
+}
+
 /** Base weight before the confidence multiplier; 8% × 1.5 = 12%. */
 export const CAPITAL_BASE_WEIGHT_PCT =
 	CAPITAL_SIZING.maxStockWeightPct / CAPITAL_CONFIDENCE.maxMultiplier;

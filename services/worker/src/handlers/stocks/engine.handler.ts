@@ -59,6 +59,7 @@ import {
 	capitalOrderReminderMinutes,
 	type CapitalScoreComponents,
 	type CapitalScoringConfig,
+	type CapitalSellOrderInvalidReason,
 	type CapitalSignalMode,
 	type CapitalSignalScore,
 	capitalSlotPolicy,
@@ -75,6 +76,7 @@ import {
 	entryStopDistance,
 	evaluateBuyOrderValidity,
 	evaluateExit,
+	evaluateSellOrderValidity,
 	floorToUtcBucket,
 	formatMoney,
 	isPriceOutlier,
@@ -819,9 +821,7 @@ function broadcastTradeAlert(input: {
 	reason: string | null;
 	filled: boolean;
 	sizePct?: number | null;
-	/** Set for an open sell recommendation so the alert can show when it lapses. */
-	expiresAt?: Date | null;
-	/** When the engine last revalidated an open buy order. */
+	/** When the engine last revalidated an open order. */
 	checkedAt?: Date | null;
 	/** True for the repeated "still open" alert, not the initial one. */
 	reminder?: boolean;
@@ -909,14 +909,7 @@ function broadcastTradeAlert(input: {
 			inline: true,
 		});
 	}
-	if (input.expiresAt && input.side === "sell") {
-		const unix = Math.floor(input.expiresAt.getTime() / 1000);
-		fields.push({
-			name: "Order",
-			value: `Open — valid until <t:${unix}:t> (<t:${unix}:R>)`,
-			inline: false,
-		});
-	} else if (!input.filled && input.side === "buy") {
+	if (!input.filled) {
 		const checkedAt = input.checkedAt
 			? ` Last checked <t:${Math.floor(input.checkedAt.getTime() / 1000)}:R>.`
 			: "";
@@ -925,7 +918,7 @@ function broadcastTradeAlert(input: {
 			value: `Open — auto-validated while the setup holds (no time limit).${checkedAt}`,
 			inline: false,
 		});
-	} else if (input.filled) {
+	} else {
 		fields.push({
 			name: "Order",
 			value: isPaper ? "Filled (simulated)" : "Filled",
@@ -1326,6 +1319,116 @@ function describeBuyInvalidation(
 	}
 }
 
+function describeSellInvalidation(
+	reason: CapitalSellOrderInvalidReason | null,
+): string {
+	switch (reason) {
+		case "position_closed":
+			return "the position is closed";
+		case "exit_no_longer_indicated":
+			return "the exit setup no longer holds at the current price";
+		case "withdrawal_covered":
+			return "the withdrawal it was raising cash for is covered";
+		default:
+			return "the setup is no longer valid";
+	}
+}
+
+/**
+ * Re-checks one open sell recommendation against the current exit decision.
+ *
+ * A sell alert is price-valid, not time-valid: while the exit evaluator still
+ * says sell (or a liquidity sale still funds a pending redemption), the
+ * order's expiry lease is rolled forward so the time-based sweep only acts as
+ * a dead-man switch. Once the reason disappears the order is closed and its
+ * Discord message is replaced with a cancellation naming the reason.
+ */
+async function revalidateSellOrder(input: {
+	book: CapitalBook;
+	order: typeof capitalOrders.$inferSelect;
+	positionShares: number;
+	decision: Pick<CapitalExitDecision, "action">;
+	price: number;
+	now: Date;
+	orderLeaseMs: number;
+	pendingWithdrawals: boolean;
+	stockMeta: { stockAcronym: string; stockName: string };
+	log: Logger;
+}): Promise<void> {
+	const validity = evaluateSellOrderValidity({
+		positionShares: input.positionShares,
+		filledShares: input.order.filledShares,
+		exitAction: input.decision.action,
+		exitReason: input.order.exitReason,
+		pendingWithdrawals: input.pendingWithdrawals,
+	});
+	if (validity.valid) {
+		await db
+			.update(capitalOrders)
+			.set({
+				expiresAt: new Date(input.now.getTime() + input.orderLeaseMs),
+				updatedAt: input.now,
+			})
+			.where(eq(capitalOrders.id, input.order.id));
+		return;
+	}
+
+	await db
+		.update(capitalOrders)
+		.set({ status: "expired", expiresAt: input.now, updatedAt: input.now })
+		.where(
+			and(
+				eq(capitalOrders.id, input.order.id),
+				inArray(capitalOrders.status, [...OPEN_ORDER_STATUSES]),
+			),
+		);
+
+	const acronym =
+		input.stockMeta.stockAcronym.trim() ||
+		input.stockMeta.stockName.trim() ||
+		"Stock";
+	const priceText = formatMoney(parseMoney(input.price.toFixed(6)));
+	const alert: CapitalAlertPayload = {
+		kind: "recommendation",
+		book: input.book,
+		stockId: input.order.stockId,
+		title: `[${acronym}] Sell alert cancelled`,
+		body: `No longer a valid sell at ${priceText}: ${describeSellInvalidation(validity.reason)}. The order is closed.`,
+		fields: [
+			{
+				name: "Mode",
+				value: input.book === "paper" ? "Simulation" : "Live",
+				inline: true,
+			},
+			{
+				name: "Stock",
+				value: stockDisplayName(
+					input.stockMeta.stockAcronym,
+					input.stockMeta.stockName,
+				),
+				inline: true,
+			},
+			{ name: "Last price", value: priceText, inline: true },
+		],
+		link: input.book === "paper" ? PAPER_DESK_URL : DESK_URL,
+		orderId: input.order.id,
+	};
+	if (input.order.discordChannelId && input.order.discordMessageId) {
+		broadcastAlertReplace({
+			channelId: input.order.discordChannelId,
+			messageId: input.order.discordMessageId,
+			alert,
+		});
+	} else {
+		broadcastAlert(alert);
+	}
+	input.log.info("Sell order invalidated", {
+		orderId: input.order.id,
+		reason: validity.reason,
+		price: input.price,
+	});
+}
+
 /**
  * Re-checks every open buy recommendation against the current market.
  *
@@ -1638,9 +1741,9 @@ async function runBook(
 		entriesAllowed: !risk.entriesPaused,
 		sizeScale: risk.sizeScale,
 	});
-	// Lease for an order that nobody has executed yet. Sells still lapse after
-	// it; buys roll it forward every cycle they stay valid, so it only acts as
-	// a dead-man switch if the engine stops running.
+	// Lease for an order that nobody has executed yet. Both sides roll it
+	// forward every cycle while they stay valid (buys by price, sells by the
+	// exit decision), so it only acts as a dead-man switch if the engine stops.
 	const orderLeaseMs = Math.max(1, config.orderValidityMinutes) * 60_000;
 	const expiresAt = new Date(now.getTime() + orderLeaseMs);
 	let recommendations = 0;
@@ -1676,6 +1779,29 @@ async function runBook(
 			.filter((order) => !buyRevalidation.invalidated.has(order.id))
 			.map((order) => `${order.side}:${order.stockId}`),
 	);
+	const openSellByStock = new Map(
+		openOrders
+			.filter((order) => order.side === "sell")
+			.map((order) => [order.stockId, order]),
+	);
+
+	// Approved redemptions still waiting for cash. Read once, before the exit
+	// pass, so sell revalidation and the liquidity pass agree on one snapshot.
+	const pendingWithdrawals = await db
+		.select({
+			id: capitalWithdrawalRequests.id,
+			grossValue: capitalWithdrawalRequests.grossValue,
+		})
+		.from(capitalWithdrawalRequests)
+		.where(
+			and(
+				eq(capitalWithdrawalRequests.book, book),
+				inArray(capitalWithdrawalRequests.status, [
+					"approved",
+					"queued_liquidity",
+				]),
+			),
+		);
 
 	// Exits first: free cash and de-risk before adding exposure.
 	for (const position of positions) {
@@ -1691,7 +1817,7 @@ async function runBook(
 			);
 			continue;
 		}
-		if (openOrderKeys.has(`sell:${position.stockId}`)) continue;
+		const existingSell = openSellByStock.get(position.stockId);
 		const positionLog = log.child(`pos:${position.stockId}`);
 
 		const costBasis = parseMoney(position.costBasis);
@@ -1846,6 +1972,21 @@ async function runBook(
 				),
 			);
 
+		if (existingSell) {
+			await revalidateSellOrder({
+				book,
+				order: existingSell,
+				positionShares: position.shares,
+				decision,
+				price: features.price,
+				now,
+				orderLeaseMs,
+				pendingWithdrawals: pendingWithdrawals.length > 0,
+				stockMeta: stockMeta(position.stockId),
+				log: positionLog,
+			});
+			continue;
+		}
 		if (decision.action === "hold") continue;
 
 		const shares =
@@ -1939,31 +2080,38 @@ async function runBook(
 				maxPrice: orderDecimal(order.maxPrice),
 				reason: decision.reason,
 				filled: false,
-				expiresAt: order.expiresAt,
 				sizePct,
 			});
 		}
 	}
 
+	// A sell order can outlive its position when the exit happened through a
+	// path that did not update the order. Close it rather than letting a
+	// dead-man lease keep it open and blocking that stock.
+	for (const order of openSellByStock.values()) {
+		const held = positionByStock.get(order.stockId);
+		if (held && held.shares > 0) continue;
+		await revalidateSellOrder({
+			book,
+			order,
+			positionShares: 0,
+			decision: { action: "hold" },
+			price:
+				scopedFeatures.get(order.stockId)?.price ??
+				moneyToNumber(parseMoney(order.priceGuide)),
+			now,
+			orderLeaseMs,
+			pendingWithdrawals: pendingWithdrawals.length > 0,
+			stockMeta: stockMeta(order.stockId),
+			log,
+		});
+	}
+
 	// Withdrawal liquidity: an approved redemption can arrive while the book is
 	// fully invested. Strategy exits above freed whatever they could; this pass
 	// sells the least-painful remaining names to cover the rest. It runs for
-	// both books so the paper simulation exercises the same path.
-	const pendingWithdrawals = await db
-		.select({
-			id: capitalWithdrawalRequests.id,
-			grossValue: capitalWithdrawalRequests.grossValue,
-		})
-		.from(capitalWithdrawalRequests)
-		.where(
-			and(
-				eq(capitalWithdrawalRequests.book, book),
-				inArray(capitalWithdrawalRequests.status, [
-					"approved",
-					"queued_liquidity",
-				]),
-			),
-		);
+	// both books so the paper simulation exercises the same path. The pending
+	// requests were read before the exit pass (sell revalidation needs them).
 	if (pendingWithdrawals.length > 0) {
 		const withdrawalObligation = pendingWithdrawals.reduce(
 			(total, row) => total + parseMoney(row.grossValue),
@@ -2121,7 +2269,6 @@ async function runBook(
 					maxPrice: orderDecimal(order.maxPrice),
 					reason,
 					filled: false,
-					expiresAt: order.expiresAt,
 					sizePct,
 				});
 			}
@@ -2417,7 +2564,6 @@ async function runBook(
 					maxPrice: orderDecimal(order.maxPrice),
 					reason: alertReason,
 					filled: false,
-					expiresAt: order.expiresAt,
 					sizePct: plan.positionPct,
 					features,
 					components: score.components,
@@ -2428,10 +2574,9 @@ async function runBook(
 	}
 
 	// Repeat still-open sell recommendations while they can still be executed.
-	// Buy alerts are refreshed by `revalidateBuyOrders` above, which replaces
-	// the message instead of piling up reminders. For sells the cadence is
-	// derived from the validity window so a 60-minute order reminds at
-	// 15/30/45 minutes rather than every cycle.
+	// The order itself is revalidated against the exit decision (or the
+	// withdrawal it funds) in the exit pass; this pass only repeats it on a
+	// time-based cadence so a long-lived order is not forgotten.
 	const reminderMs =
 		capitalOrderReminderMinutes(config.orderValidityMinutes) * 60_000;
 	const nowMs = Date.now();
@@ -2475,7 +2620,6 @@ async function runBook(
 			maxPrice: orderDecimal(order.maxPrice),
 			reason: order.side === "sell" ? "Exit order still open." : null,
 			filled: false,
-			expiresAt: order.expiresAt,
 			reminder: true,
 			features: scopedFeatures.get(order.stockId) ?? null,
 			mode,
