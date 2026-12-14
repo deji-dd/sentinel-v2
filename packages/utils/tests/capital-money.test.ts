@@ -3,11 +3,14 @@ import { describe, expect, test } from "bun:test";
 import {
 	addMoney,
 	formatMoney,
+	formatScaledDecimal,
 	formatUnits,
 	moneyFromPriceShares,
 	mulBps,
+	mulPct,
 	navFromValueUnits,
 	navReturnFromParPct,
+	parseDecimal,
 	parseMoney,
 	parseUnits,
 	unitsForAmount,
@@ -59,5 +62,28 @@ describe("capital money", () => {
 	test("applies basis points", () => {
 		expect(formatMoney(mulBps(parseMoney("100"), 2500))).toBe("25");
 		expect(formatMoney(mulBps(parseMoney("100"), 500))).toBe("5");
+	});
+
+	test("does not truncate fractional basis points", () => {
+		// 12.5 bps of 100 is 0.125 — truncating to 12 bps would give 0.12.
+		expect(formatMoney(mulBps(parseMoney("100"), 12.5))).toBe("0.125");
+		expect(formatMoney(mulPct(parseMoney("100"), 0.125))).toBe("0.125");
+		expect(formatMoney(mulBps(parseMoney("1"), 0.00001))).toBe("0");
+	});
+
+	test("treats empty values as zero but rejects malformed money", () => {
+		expect(parseMoney("")).toBe(0n);
+		expect(parseMoney("   ")).toBe(0n);
+		expect(() => parseMoney("1,234.56")).toThrow("Invalid decimal value");
+		expect(() => parseMoney("N/A")).toThrow("Invalid decimal value");
+		expect(() => parseMoney("1e21")).toThrow("Unsupported decimal notation");
+		expect(() => parseMoney(Number.NaN)).toThrow("Invalid decimal value");
+	});
+
+	test("rejects unknown decimal scales", () => {
+		expect(() => parseDecimal("1", 100n)).toThrow("Unsupported decimal scale");
+		expect(() => formatScaledDecimal(1n, 100n)).toThrow(
+			"Unsupported decimal scale",
+		);
 	});
 });

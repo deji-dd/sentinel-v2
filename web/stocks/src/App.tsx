@@ -61,8 +61,8 @@ export function App() {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const owner = isOwnerRole(user?.role);
 	const links = LINKS.filter((link) => !link.ownerOnly || owner);
-	// `/paper` and `/desk/paper` were merged into tabs; keep old links on their
-	// parent nav entry.
+	// `/paper` and `/desk/paper` are retired; keep old links on their parent
+	// nav entry.
 	const navPath =
 		path === "/paper" ? "/" : path === "/desk/paper" ? "/desk" : path;
 	// Longest matching prefix wins: `/desk/paper` must not also light up `/desk`.

@@ -1,34 +1,13 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import * as queueModule from "@sentinel/queue";
-import type { CapitalSmokeReport } from "@sentinel/schemas";
 
 import {
 	notifySchedulerForceRun,
 	requestBattlestatsLedgerReinitialize,
-	requestCapitalSmokeTest,
 	requestCrimeLedgerReinitialize,
 	sendCapitalTestAlert,
 } from "../src/lib/service-client";
-
-const REPORT: CapitalSmokeReport = {
-	id: "report-1",
-	book: "paper",
-	startedAtIso: "2026-01-01T00:00:00.000Z",
-	finishedAtIso: "2026-01-01T00:00:05.000Z",
-	status: "completed",
-	steps: [],
-	apiCalls: [],
-	dataAgeSeconds: 7,
-	stocksScored: 4,
-	recommendations: 2,
-	simulatedFills: 1,
-	navPerUnit: "1.01",
-	cash: "9000",
-	errors: [],
-	warnings: [],
-	trigger: "manual",
-};
 
 type AddCall = {
 	name: string;
@@ -117,68 +96,7 @@ describe("service-client queue dispatches", () => {
 		});
 	}
 
-	test("requestCapitalSmokeTest delegates to the worker via RPC and queues the paper alert", async () => {
-		const rpcCalls: Array<Record<string, unknown>> = [];
-		const botCalls: Array<{ action: string; data: unknown }> = [];
-		spies.push(
-			spyOn(queueModule, "requestFromWorker").mockImplementation(
-				async (action, payload, options) => {
-					rpcCalls.push({ action, payload, options });
-					return REPORT as never;
-				},
-			),
-			spyOn(queueModule, "enqueueBotEvent").mockImplementation(
-				async (action, data) => {
-					botCalls.push({ action, data });
-					return {} as never;
-				},
-			),
-		);
-
-		const report = await requestCapitalSmokeTest("5000");
-
-		expect(report).toBe(REPORT);
-		expect(rpcCalls).toEqual([
-			{
-				action: "stocks_smoke_test",
-				payload: { startingCash: "5000" },
-				options: { timeoutMs: 180_000, retries: 0 },
-			},
-		]);
-		expect(botCalls).toHaveLength(1);
-		expect(botCalls[0]?.action).toBe("capital_paper_alert");
-		const alert = botCalls[0]?.data as Record<string, unknown>;
-		expect(alert.reportId).toBe("report-1");
-		expect(alert.success).toBe(true);
-	});
-
-	test("requestCapitalSmokeTest synthesizes a failed report when the worker is unreachable (RPC resolves null)", async () => {
-		const botCalls: Array<{ action: string; data: unknown }> = [];
-		spies.push(
-			spyOn(queueModule, "requestFromWorker").mockImplementation(
-				async () => null as never,
-			),
-			spyOn(queueModule, "enqueueBotEvent").mockImplementation(
-				async (action, data) => {
-					botCalls.push({ action, data });
-					return {} as never;
-				},
-			),
-		);
-
-		const report = await requestCapitalSmokeTest(null);
-
-		expect(report.status).toBe("failed");
-		expect(report.errors).toEqual([
-			"Worker unreachable or smoke test timed out.",
-		]);
-		expect(botCalls).toHaveLength(1);
-		const alert = botCalls[0]?.data as Record<string, unknown>;
-		expect(alert.success).toBe(false);
-		expect(alert.reportId).toBe(report.id);
-	});
-
-	test("sendCapitalTestAlert enqueues a test capital_alert and returns the route result", async () => {
+	test("sendCapitalTestAlert DMs the requesting user through the personal alert path", async () => {
 		const botCalls: Array<{ action: string; data: unknown }> = [];
 		spies.push(
 			spyOn(queueModule, "enqueueBotEvent").mockImplementation(
@@ -189,14 +107,15 @@ describe("service-client queue dispatches", () => {
 			),
 		);
 
-		const result = await sendCapitalTestAlert("paper");
+		const result = await sendCapitalTestAlert("discord-user-1");
 
-		expect(result).toEqual({ success: true, book: "paper" });
+		expect(result).toEqual({ success: true });
 		expect(botCalls).toHaveLength(1);
-		expect(botCalls[0]?.action).toBe("capital_alert");
+		expect(botCalls[0]?.action).toBe("capital_personal_alert");
 		const payload = botCalls[0]?.data as Record<string, unknown>;
 		expect(payload.kind).toBe("test");
-		expect(payload.book).toBe("paper");
+		expect(payload.book).toBe("live");
+		expect(payload.recipientDiscordId).toBe("discord-user-1");
 	});
 
 	test("sendCapitalTestAlert propagates enqueue failures", async () => {
@@ -206,6 +125,8 @@ describe("service-client queue dispatches", () => {
 			}),
 		);
 
-		await expect(sendCapitalTestAlert("paper")).rejects.toThrow("redis down");
+		await expect(sendCapitalTestAlert("discord-user-1")).rejects.toThrow(
+			"redis down",
+		);
 	});
 });

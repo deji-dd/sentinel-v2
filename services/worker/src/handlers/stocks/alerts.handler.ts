@@ -33,7 +33,10 @@ import {
 	parseMoney,
 } from "@sentinel/utils";
 
-import { runCapitalPersonalAlertsCycle } from "./personal-alerts";
+import {
+	runCapitalInvestorDigests,
+	runCapitalPersonalAlertsCycle,
+} from "./personal-alerts";
 
 const logger = new Logger("Worker", "StockAlerts");
 
@@ -51,8 +54,6 @@ const PAPER_DESK_URL = "https://stocks.blasted-labs.tech/desk/paper";
  * keeps a sustained condition to one alert; cooldowns are only the backstop.
  */
 const THRESHOLDS = {
-	/** Ignore a new extreme unless it beats the old one by at least this much. */
-	newExtremeMinPct: 0.02,
 	navMove1hPct: 0.05,
 	navMove1dPct: 0.15,
 	/**
@@ -569,14 +570,14 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 	const label = formatMoney(nav.navPerUnit);
 
 	// New unit-price high / low -------------------------------------------------
+	// A strictly new all-time extreme is already a rare, meaningful event, so it
+	// alerts on its own: the old 0.02% gate compared each mark with the previous
+	// minute's, which a slowly trending price never clears even while it keeps
+	// setting records. The 30-minute cooldown is the only throttle needed.
 	const high = extremes[0]?.high ? parseMoney(extremes[0].high) : null;
 	const low = extremes[0]?.low ? parseMoney(extremes[0].low) : null;
-	const newHigh =
-		high !== null &&
-		pctChange(nav.navPerUnit, high)! >= THRESHOLDS.newExtremeMinPct;
-	const newLow =
-		low !== null &&
-		pctChange(nav.navPerUnit, low)! <= -THRESHOLDS.newExtremeMinPct;
+	const newHigh = high !== null && nav.navPerUnit > high;
+	const newLow = low !== null && nav.navPerUnit < low;
 	if (
 		newHigh &&
 		(await shouldFire(`${book}:extreme:high`, COOLDOWNS.newExtreme))
@@ -969,15 +970,17 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 }
 
 export async function runStockDailyDigest(now = new Date()): Promise<void> {
-	for (const book of ["live", "paper"] as const) {
-		try {
-			await sendDailyDigest(book, now);
-		} catch (error) {
-			logger.error(
-				`Daily digest failed for ${book}: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
+	// Paper is retired: only the live book gets a digest in production.
+	try {
+		await sendDailyDigest("live", now);
+	} catch (error) {
+		logger.error(
+			`Daily digest failed for live: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
+	// The owner's book digest above is separate from the opt-in digest each
+	// investor receives about their own position.
+	await runCapitalInvestorDigests(now);
 }
 
 async function pruneMinuteSnapshots(now: Date): Promise<void> {
@@ -1009,14 +1012,13 @@ async function pruneMinuteSnapshots(now: Date): Promise<void> {
 export async function runStockAlertsCycle(): Promise<void> {
 	const now = new Date();
 	try {
-		for (const book of ["live", "paper"] as const) {
-			try {
-				await evaluateBook(book, now);
-			} catch (error) {
-				logger.error(
-					`Capital alerts failed for ${book}: ${error instanceof Error ? error.message : String(error)}`,
-				);
-			}
+		// Paper is retired: only the live book is evaluated in production.
+		try {
+			await evaluateBook("live", now);
+		} catch (error) {
+			logger.error(
+				`Capital alerts failed for live: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 		await pruneMinuteSnapshots(now);
 		await runCapitalPersonalAlertsCycle(now);

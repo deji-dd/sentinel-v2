@@ -12,7 +12,6 @@ import {
 	isBulkVerificationJobPayload,
 	isBulkVerificationProgressEvent,
 	isCapitalAlertPayload,
-	isCapitalPaperAlertPayload,
 	isDibsRecord,
 	isDibsRequest,
 	isGuildMemberVerificationInputs,
@@ -66,18 +65,6 @@ describe("queue payload guards", () => {
 		);
 		expect(isCapitalAlertPayload(null)).toBe(false);
 		expect(isCapitalAlertPayload("nope")).toBe(false);
-	});
-
-	test("capital paper alert payload requires a boolean success", () => {
-		const base = {
-			reportId: "r1",
-			title: "t",
-			summary: "s",
-			success: true,
-			link: "https://example.test",
-		};
-		expect(isCapitalPaperAlertPayload(base)).toBe(true);
-		expect(isCapitalPaperAlertPayload({ ...base, success: "yes" })).toBe(false);
 	});
 
 	test("stock alert event + batch payload", () => {

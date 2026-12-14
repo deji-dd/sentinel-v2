@@ -9,8 +9,10 @@ import {
 	confidenceMultiplier,
 	dailyReturnPct,
 	drawdownPctFromPeak,
+	evaluateBuyOrderValidity,
 	isPriceOutlier,
 	isStopCooldownActive,
+	shouldRefreshBuyAlert,
 } from "../src/capital-policy";
 
 describe("capital policy", () => {
@@ -112,5 +114,91 @@ describe("capital policy", () => {
 		expect(capitalOrderReminderMinutes(240)).toBe(30);
 		expect(capitalOrderReminderMinutes(0)).toBe(5);
 		expect(capitalOrderReminderMinutes(Number.NaN)).toBe(5);
+	});
+
+	test("a buy order stays valid while the setup holds", () => {
+		const base = {
+			price: 100,
+			maxPrice: 101,
+			stopPrice: 98,
+			signalEligible: true,
+		};
+		expect(evaluateBuyOrderValidity(base)).toEqual({
+			valid: true,
+			reason: null,
+		});
+		// A cheaper entry against the same stop is better, not invalid.
+		expect(evaluateBuyOrderValidity({ ...base, price: 99.5 }).valid).toBe(true);
+	});
+
+	test("a buy order closes when the setup no longer holds", () => {
+		const base = {
+			price: 100,
+			maxPrice: 101,
+			stopPrice: 98,
+			signalEligible: true,
+		};
+		expect(evaluateBuyOrderValidity({ ...base, price: 101.5 })).toEqual({
+			valid: false,
+			reason: "price_above_limit",
+		});
+		expect(
+			evaluateBuyOrderValidity({ ...base, signalEligible: false }),
+		).toEqual({ valid: false, reason: "signal_ineligible" });
+		expect(evaluateBuyOrderValidity({ ...base, price: 98 })).toEqual({
+			valid: false,
+			reason: "price_at_or_below_stop",
+		});
+		expect(evaluateBuyOrderValidity({ ...base, positionOpen: true })).toEqual({
+			valid: false,
+			reason: "position_open",
+		});
+		// Null bounds are simply not applied.
+		expect(
+			evaluateBuyOrderValidity({
+				...base,
+				price: 120,
+				maxPrice: null,
+				stopPrice: null,
+			}).valid,
+		).toBe(true);
+	});
+
+	test("a still-valid buy alert refreshes on a timer or a material move", () => {
+		const now = 1_000_000_000;
+		const fiveMinutes = 5 * 60_000;
+		expect(
+			shouldRefreshBuyAlert({
+				nowMs: now,
+				lastAlertAtMs: now - fiveMinutes + 1,
+				lastAlertPrice: 100,
+				price: 100.01,
+			}),
+		).toBe(false);
+		expect(
+			shouldRefreshBuyAlert({
+				nowMs: now,
+				lastAlertAtMs: now - fiveMinutes,
+				lastAlertPrice: 100,
+				price: 100.01,
+			}),
+		).toBe(true);
+		expect(
+			shouldRefreshBuyAlert({
+				nowMs: now,
+				lastAlertAtMs: now - 1_000,
+				lastAlertPrice: 100,
+				price: 100.3,
+			}),
+		).toBe(true);
+		// A missing reference price cannot trigger the move branch.
+		expect(
+			shouldRefreshBuyAlert({
+				nowMs: now,
+				lastAlertAtMs: now - 1_000,
+				lastAlertPrice: 0,
+				price: 100.3,
+			}),
+		).toBe(false);
 	});
 });

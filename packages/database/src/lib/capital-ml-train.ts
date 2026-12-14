@@ -8,6 +8,8 @@
  * expanding walk-forward. The final slice is an untouched holdout used once for
  * the gates. Every run is persisted in `capital_ml_runs` for reproducibility.
  */
+import { eq } from "drizzle-orm";
+
 import {
 	adjustForCorporateActions,
 	auc,
@@ -365,13 +367,15 @@ export async function loadDataset(log: (line: string) => void): Promise<{
 		reversalExitSigma: config.reversalExitSigma,
 		maxVolatilityPct: config.maxVolatilityPct,
 	};
+	// Only daily candles are used below; filtering in SQL keeps this from
+	// reading the entire candles table (every interval) on each training run.
 	const candles = await db
 		.select()
 		.from(capitalMarketCandles)
+		.where(eq(capitalMarketCandles.intervalMinutes, 1_440))
 		.orderBy(capitalMarketCandles.bucketStart);
 	const byStock = new Map<number, typeof candles>();
 	for (const row of candles) {
-		if (row.intervalMinutes !== 1_440) continue;
 		const list = byStock.get(row.stockId) ?? [];
 		list.push(row);
 		byStock.set(row.stockId, list);

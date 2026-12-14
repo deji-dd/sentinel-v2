@@ -7,7 +7,6 @@ import {
 import type {
 	BulkVerificationProgressData,
 	CapitalAlertPayload,
-	CapitalPaperAlertPayload,
 	CapitalPersonalAlertPayload,
 	FactionMember,
 	RwDisplaysUpdate,
@@ -22,7 +21,6 @@ import {
 	isBulkVerificationProgressEvent,
 	isCapitalAlertPayload,
 	isCapitalAlertReplacePayload,
-	isCapitalPaperAlertPayload,
 	isCapitalPersonalAlertPayload,
 	isDibsRecord,
 	isDibsRequest,
@@ -51,7 +49,6 @@ import { updateAllianceKeyDonationChannel } from "./alliance-key-donation";
 import {
 	handleCapitalAlert,
 	handleCapitalAlertReplace,
-	handleCapitalPaperAlert,
 } from "./capital-alert-distributor";
 import { handleCapitalPersonalAlert } from "./capital-personal-alert-distributor";
 import { handleSubversiveChainAlert } from "./chain-alert-distributor";
@@ -282,17 +279,6 @@ export async function handleBotEventJob(
 					job.data.payload,
 					isCapitalAlertReplacePayload,
 					"capital_alert_replace",
-				),
-			);
-			return { ok: true };
-		}
-		case "capital_paper_alert": {
-			await handleCapitalPaperAlert(
-				client,
-				payloadOrThrow(
-					job.data.payload,
-					isCapitalPaperAlertPayload,
-					"capital_paper_alert",
 				),
 			);
 			return { ok: true };

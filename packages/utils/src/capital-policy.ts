@@ -137,6 +137,15 @@ export const CAPITAL_ALERT = {
 	minReminderMinutes: 5,
 	maxReminderMinutes: 30,
 	reminderFraction: 0.25,
+	/**
+	 * Minimum minutes between replacements of a still-valid buy alert.
+	 *
+	 * This is a throttle, not a validity window: the order stays open while
+	 * `evaluateBuyOrderValidity` passes, no matter how long that takes.
+	 */
+	buyOrderRefreshMinutes: 5,
+	/** Replace a still-valid buy alert sooner when price moved this far. */
+	buyOrderRefreshMovePct: 0.25,
 } as const;
 
 export function capitalOrderReminderMinutes(
@@ -153,6 +162,88 @@ export function capitalOrderReminderMinutes(
 			Math.round(validity * CAPITAL_ALERT.reminderFraction),
 		),
 	);
+}
+
+/** Why an open buy recommendation stopped being a valid entry. */
+export type CapitalBuyOrderInvalidReason =
+	| "position_open"
+	| "signal_ineligible"
+	| "price_above_limit"
+	| "price_at_or_below_stop";
+
+export interface CapitalBuyOrderValidityInput {
+	price: number;
+	/** Upper execution limit stored on the order; null means uncapped. */
+	maxPrice?: number | null;
+	/** Frozen stop; buying at or below it inverts the trade's risk. */
+	stopPrice?: number | null;
+	/** The stock still passes the book's entry screen at the current price. */
+	signalEligible: boolean;
+	/** The book already holds this stock, so a second entry is not wanted. */
+	positionOpen?: boolean;
+}
+
+export interface CapitalBuyOrderValidity {
+	valid: boolean;
+	reason: CapitalBuyOrderInvalidReason | null;
+}
+
+/**
+ * Decides whether an open buy recommendation is still worth buying.
+ *
+ * The lower edge of the stored limit band is deliberately not a cancellation
+ * trigger: a price below it is a cheaper entry against the same frozen stop,
+ * so the trade's risk is smaller, not worse. The upper edge is a hard ceiling
+ * (never pay more than planned), and a price at or below the stop means the
+ * trade no longer has a sensible risk-reward.
+ */
+export function evaluateBuyOrderValidity(
+	input: CapitalBuyOrderValidityInput,
+): CapitalBuyOrderValidity {
+	if (input.positionOpen) return { valid: false, reason: "position_open" };
+	if (!input.signalEligible) {
+		return { valid: false, reason: "signal_ineligible" };
+	}
+	if (
+		input.maxPrice !== null &&
+		input.maxPrice !== undefined &&
+		input.price > input.maxPrice
+	) {
+		return { valid: false, reason: "price_above_limit" };
+	}
+	if (
+		input.stopPrice !== null &&
+		input.stopPrice !== undefined &&
+		input.stopPrice > 0 &&
+		input.price <= input.stopPrice
+	) {
+		return { valid: false, reason: "price_at_or_below_stop" };
+	}
+	return { valid: true, reason: null };
+}
+
+/**
+ * Whether a still-valid buy alert should be replaced (delete + resend) now.
+ *
+ * Time only throttles the refresh; it never closes the order. A material price
+ * move refreshes sooner so the owner never acts on a stale quote.
+ */
+export function shouldRefreshBuyAlert(input: {
+	nowMs: number;
+	lastAlertAtMs: number;
+	lastAlertPrice: number;
+	price: number;
+	refreshMinutes?: number;
+	movePct?: number;
+}): boolean {
+	const refreshMs =
+		(input.refreshMinutes ?? CAPITAL_ALERT.buyOrderRefreshMinutes) * 60_000;
+	if (input.nowMs - input.lastAlertAtMs >= refreshMs) return true;
+	if (input.lastAlertPrice > 0 && input.price > 0) {
+		const movePct = Math.abs(input.price / input.lastAlertPrice - 1) * 100;
+		return movePct >= (input.movePct ?? CAPITAL_ALERT.buyOrderRefreshMovePct);
+	}
+	return false;
 }
 
 /** Base weight before the confidence multiplier; 8% × 1.5 = 12%. */

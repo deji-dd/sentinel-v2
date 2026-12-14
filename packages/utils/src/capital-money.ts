@@ -10,12 +10,15 @@
  *   and the range (~$920T) is far beyond any plausible fund.
  * - Units: 6 decimal places. Unit balances are ownership fractions, not cash.
  *
- * The scale is part of the value's type contract: a `Money` is always scaled by
+ * The scale is part of the contract: a `Money` is always scaled by
  * `MONEY_SCALE`, a `Units` by `UNIT_SCALE`. Mixing them is a bug, and the
- * helpers below are the only intended bridge.
+ * helpers below are the only intended bridge. (`ZERO_MONEY`, `PAR_MONEY` and
+ * `ZERO_UNITS` are named constants so callers rarely need a bare literal.)
  */
 
+/** Cash, scaled by {@link MONEY_SCALE} (4 decimal places). */
 export type Money = bigint;
+/** An ownership fraction, scaled by {@link UNIT_SCALE} (6 decimal places). */
 export type Units = bigint;
 
 /** 4 decimal places. */
@@ -23,18 +26,35 @@ export const MONEY_SCALE = 10_000n;
 /** 6 decimal places. */
 export const UNIT_SCALE = 1_000_000n;
 
-const MONEY_DECIMALS = 4;
-const UNIT_DECIMALS = 6;
+/** Named zeros, so callers rarely need a bare `0n`. */
+export const ZERO_MONEY: Money = 0n;
+export const ZERO_UNITS: Units = 0n;
+/** $1.00 — the NAV of an empty book and the issue price at inception. */
+export const PAR_MONEY: Money = MONEY_SCALE;
 
-function pow10(exponent: number): bigint {
-	return 10n ** BigInt(exponent);
+/** The only scales this module knows; every other scale is a programming error. */
+const SCALE_DECIMALS: ReadonlyMap<bigint, number> = new Map([
+	[MONEY_SCALE, 4],
+	[UNIT_SCALE, 6],
+]);
+
+function decimalsForScale(scale: bigint): number {
+	const decimals = SCALE_DECIMALS.get(scale);
+	if (decimals === undefined) {
+		throw new Error(`Unsupported decimal scale: ${scale.toString()}`);
+	}
+	return decimals;
 }
 
 /**
  * Parses a decimal string to a scaled integer, rounding half-up on the last
  * retained digit. Accepts a leading sign, integer-only values and values with
- * fewer fractional digits than the scale. Rejects exponent notation rather than
- * guessing what `1e21` means.
+ * fewer fractional digits than the scale.
+ *
+ * An empty value means "no amount" and returns `0n`. Any other malformed value
+ * throws: silently turning `"1,234.56"` or `"N/A"` into zero would book a
+ * $0 deposit or payout. Exponent notation is rejected rather than guessing
+ * what `1e21` means.
  */
 export function parseDecimal(value: string | number, scale: bigint): bigint {
 	const raw = typeof value === "number" ? String(value) : value.trim();
@@ -51,11 +71,11 @@ export function parseDecimal(value: string | number, scale: bigint): bigint {
 			? raw.slice(1)
 			: raw;
 	if (!/^\d*(\.\d*)?$/.test(unsigned) || unsigned === ".") {
-		return 0n;
+		throw new Error(`Invalid decimal value: ${raw}`);
 	}
 
+	const decimals = decimalsForScale(scale);
 	const [integerPart = "0", fractionPart = ""] = unsigned.split(".");
-	const decimals = scale === MONEY_SCALE ? MONEY_DECIMALS : UNIT_DECIMALS;
 	const fraction = (fractionPart + "0".repeat(decimals + 1)).slice(
 		0,
 		decimals + 1,
@@ -79,14 +99,14 @@ export function formatScaledDecimal(value: bigint, scale: bigint): string {
 	const absolute = negative ? -value : value;
 	const integer = absolute / scale;
 	const fraction = absolute % scale;
-	const decimals = scale === MONEY_SCALE ? MONEY_DECIMALS : UNIT_DECIMALS;
+	const decimals = decimalsForScale(scale);
 	const padded = fraction.toString().padStart(decimals, "0").replace(/0+$/, "");
 	const body = padded.length > 0 ? `${integer}.${padded}` : integer.toString();
 	return negative ? `-${body}` : body;
 }
 
 export function parseMoney(value: string | number): Money {
-	return parseDecimal(value, MONEY_SCALE);
+	return parseDecimal(value, MONEY_SCALE) as Money;
 }
 
 export function formatMoney(value: Money): string {
@@ -94,7 +114,7 @@ export function formatMoney(value: Money): string {
 }
 
 export function parseUnits(value: string | number): Units {
-	return parseDecimal(value, UNIT_SCALE);
+	return parseDecimal(value, UNIT_SCALE) as Units;
 }
 
 export function formatUnits(value: Units): string {
@@ -115,23 +135,27 @@ export function unitsToNumber(value: Units): number {
 }
 
 export function addMoney(...values: Money[]): Money {
-	return values.reduce((total, value) => total + value, 0n);
+	let total = 0n;
+	for (const value of values) total += value;
+	return total as Money;
 }
 
 export function addUnits(...values: Units[]): Units {
-	return values.reduce((total, value) => total + value, 0n);
+	let total = 0n;
+	for (const value of values) total += value;
+	return total as Units;
 }
 
 export function absMoney(value: Money): Money {
-	return value < 0n ? -value : value;
+	return (value < 0n ? -value : value) as Money;
 }
 
 export function maxMoney(a: Money, b: Money): Money {
-	return a > b ? a : b;
+	return (a > b ? a : b) as Money;
 }
 
 export function minMoney(a: Money, b: Money): Money {
-	return a < b ? a : b;
+	return (a < b ? a : b) as Money;
 }
 
 /** Integer division with half-up rounding; returns 0 for a zero denominator. */
@@ -146,19 +170,24 @@ export function divideRound(numerator: bigint, denominator: bigint): bigint {
 	return negative ? -rounded : rounded;
 }
 
-/** Multiplies a scaled amount by basis points, rounding half-up. */
-export function mulBps(amount: bigint, bps: number): bigint {
-	if (!Number.isFinite(bps) || bps === 0) return 0n;
-	return divideRound(amount * BigInt(Math.trunc(bps)), 10_000n);
+/** Scales a money amount by fractional basis points, rounding half-up. */
+export function mulBps(amount: Money, bps: number): Money {
+	if (!Number.isFinite(bps) || bps === 0) return ZERO_MONEY;
+	// Keep fractional bps (e.g. 12.5) instead of truncating them to 12. One
+	// extra 10^4 factor carries the bps fraction until the final division.
+	const scaledBps = Math.round(bps * 10_000);
+	if (!Number.isSafeInteger(scaledBps)) {
+		throw new Error(`Basis-point value out of range: ${bps}`);
+	}
+	return divideRound(amount * BigInt(scaledBps), 100_000_000n) as Money;
 }
 
 /**
- * Multiplies a scaled amount by a percentage (e.g. 0.5 for 0.5%). The
- * percentage is converted to basis points with rounding, which is appropriate
- * for the risk/fee settings this fund uses.
+ * Scales a money amount by a percentage (e.g. 0.5 for 0.5%). The percentage is
+ * converted to basis points without losing fractional precision.
  */
-export function mulPct(amount: bigint, pct: number): bigint {
-	return mulBps(amount, Math.round(pct * 100));
+export function mulPct(amount: Money, pct: number): Money {
+	return mulBps(amount, pct * 100);
 }
 
 /** Notional money for an integer share quantity at a quoted price. */
@@ -166,19 +195,19 @@ export function moneyFromPriceShares(
 	price: string | number,
 	shares: number,
 ): Money {
-	if (!Number.isFinite(shares) || shares <= 0) return 0n;
-	return parseMoney(price) * BigInt(Math.trunc(shares));
+	if (!Number.isFinite(shares) || shares <= 0) return ZERO_MONEY;
+	return (parseMoney(price) * BigInt(Math.trunc(shares))) as Money;
 }
 
 /** Market value of a unit balance at a NAV per unit. */
 export function valueOfUnits(navPerUnit: Money, units: Units): Money {
-	return divideRound(navPerUnit * units, UNIT_SCALE);
+	return divideRound(navPerUnit * units, UNIT_SCALE) as Money;
 }
 
 /** Units to issue for a cash amount at the given NAV per unit. */
 export function unitsForAmount(amount: Money, navPerUnit: Money): Units {
-	if (navPerUnit <= 0n) return 0n;
-	return divideRound(amount * UNIT_SCALE, navPerUnit);
+	if (navPerUnit <= 0n) return ZERO_UNITS;
+	return divideRound(amount * UNIT_SCALE, navPerUnit) as Units;
 }
 
 /** Units to redeem for a cash amount at the given NAV per unit. */
@@ -188,8 +217,8 @@ export function unitsForRedemption(amount: Money, navPerUnit: Money): Units {
 
 /** NAV per unit from total fund value and outstanding units. */
 export function navFromValueUnits(totalValue: Money, units: Units): Money {
-	if (units <= 0n) return MONEY_SCALE;
-	return divideRound(totalValue * UNIT_SCALE, units);
+	if (units <= 0n) return PAR_MONEY;
+	return divideRound(totalValue * UNIT_SCALE, units) as Money;
 }
 
 /**
@@ -202,13 +231,13 @@ export function navFromValueUnits(totalValue: Money, units: Units): Money {
  * the first day's *close*, not the value at inception.
  */
 export function navReturnFromParPct(navPerUnit: Money): number {
-	const par = moneyToNumber(MONEY_SCALE);
+	const par = moneyToNumber(PAR_MONEY);
 	return ((moneyToNumber(navPerUnit) - par) / par) * 100;
 }
 
 /** Clamps a value into `[0, max]`; useful for partial payments. */
 export function clampMoney(value: Money, max: Money): Money {
-	if (value <= 0n) return 0n;
+	if (value <= 0n) return ZERO_MONEY;
 	if (value > max) return max;
 	return value;
 }

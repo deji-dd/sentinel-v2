@@ -95,7 +95,7 @@ export async function processSchedulerEvent(job: {
  * confusingly, listened on `sentinel_worker.sock`): force-run requests
  * from the API and the operator trigger CLI now arrive here. Everything
  * else the socket server handled executes in the worker (ledger rebuilds
- * on the main queue, capital smoke and verification over worker-rpc) or
+ * on the main queue, verification over worker-rpc) or
  * is sent directly by the API (capital alerts and ledger re-triggers).
  * The returned worker must be closed by the caller's shutdown path.
  */

@@ -16,7 +16,6 @@ import { verifyElimsKey } from "./handlers/elimination/key-verifier";
 import { syncTeamMemberStats } from "./handlers/elimination/member-stats-sync";
 import { runElimsTrackingCycle } from "./handlers/elimination/team-tracker.handler";
 import { resolveElimsUser } from "./handlers/elimination/user-resolver";
-import { runCapitalSmokeTest } from "./handlers/stocks/smoke";
 import { mercTargetManager } from "./handlers/subversive/contract.handler";
 import { runVerificationJob } from "./lib/verification";
 
@@ -224,34 +223,6 @@ export async function handleWorkerRpcJob(job: {
 				},
 			};
 		}
-		case "stocks_smoke_test": {
-			const payload = job.data.payload ?? {};
-			if (
-				!isRecord(payload) ||
-				(payload.startingCash !== undefined &&
-					payload.startingCash !== null &&
-					typeof payload.startingCash !== "string")
-			) {
-				return {
-					ok: false,
-					error:
-						"Invalid stocks_smoke_test payload: startingCash must be a string or null",
-				};
-			}
-			try {
-				const report = await runCapitalSmokeTest(
-					(payload.startingCash as string | null | undefined) ?? null,
-				);
-				return { ok: true, data: report };
-			} catch (err) {
-				logger.error("Capital smoke test failed via worker RPC:", err);
-				return {
-					ok: false,
-					error:
-						err instanceof Error ? err.message : "Capital smoke test failed.",
-				};
-			}
-		}
 		case "verification_request": {
 			const payload = job.data.payload;
 			if (!isVerificationRequest(payload)) {
@@ -334,9 +305,7 @@ export async function handleWorkerRpcJob(job: {
  * the attack validator use. The `elims_*` cases are the elimination RPCs
  * the bot and API used to send to the scheduler over IPC, now answered by
  * the elimination handlers that run in this process. The
- * `stocks_smoke_test` case runs the paper-book smoke cycle here (instead
- * of in the scheduler, where the IPC handler used to execute it
- * in-process). The `verification_request` and
+ * `verification_request` and
  * `fetch_faction_members_request` cases are the bot's former
  * scheduler-socket requests, answered here where the verification engine
  * and Torn key pool already run for the cron cycles. The returned worker

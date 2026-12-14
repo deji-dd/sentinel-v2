@@ -68,6 +68,12 @@ describe("stock fill acknowledgement alerts", () => {
 
 		try {
 			const now = new Date();
+			// Make the Torn trade time distinctly earlier than processing time so
+			// the two cannot be confused. The order predates the buy by 30s (inside
+			// the matching window) and the log arrives 5 minutes late.
+			const boughtAt = new Date(
+				Math.floor((now.getTime() - 5 * 60_000) / 1000) * 1000,
+			);
 			const [order] = await db
 				.insert(capitalOrders)
 				.values({
@@ -84,7 +90,7 @@ describe("stock fill acknowledgement alerts", () => {
 					targetPrice: "104",
 					discordChannelId: "dm-channel-1",
 					discordMessageId: "original-message-1",
-					generatedAt: new Date(now.getTime() - 60_000),
+					generatedAt: new Date(boughtAt.getTime() - 30_000),
 					expiresAt: new Date(now.getTime() + 3_600_000),
 				})
 				.returning();
@@ -95,7 +101,7 @@ describe("stock fill acknowledgement alerts", () => {
 				[
 					{
 						id: LOG_ID,
-						timestamp: Math.floor(now.getTime() / 1000),
+						timestamp: Math.floor(boughtAt.getTime() / 1000),
 						details: { id: 5510 },
 						data: {
 							data: {
@@ -143,6 +149,42 @@ describe("stock fill acknowledgement alerts", () => {
 				.from(capitalOrders)
 				.where(eq(capitalOrders.id, order.id));
 			expect(updated?.status).toBe("filled");
+
+			// Fill, ledger, position, order acceptance and the alert marker must
+			// all carry the Torn trade time — not the log-processing time.
+			const [fill] = await db
+				.select()
+				.from(capitalFills)
+				.where(eq(capitalFills.sourceLogId, LOG_ID));
+			expect(fill?.occurredAt.getTime()).toBe(boughtAt.getTime());
+			expect(fill?.occurredAt.getTime()).toBeLessThan(
+				now.getTime() - 4 * 60_000,
+			);
+
+			const [tx] = await db
+				.select()
+				.from(capitalTransactions)
+				.where(
+					and(
+						eq(capitalTransactions.book, "live"),
+						eq(capitalTransactions.stockId, STOCK_ID),
+						eq(capitalTransactions.type, "buy"),
+					),
+				);
+			expect(tx?.occurredAt.getTime()).toBe(boughtAt.getTime());
+
+			const [position] = await db
+				.select()
+				.from(capitalPositions)
+				.where(
+					and(
+						eq(capitalPositions.book, "live"),
+						eq(capitalPositions.stockId, STOCK_ID),
+					),
+				);
+			expect(position?.openedAt?.getTime()).toBe(boughtAt.getTime());
+			expect(updated?.acceptedAt?.getTime()).toBe(boughtAt.getTime());
+			expect(alert?.trade?.exitAt).toBe(boughtAt.toISOString());
 		} finally {
 			spy.mockRestore();
 		}

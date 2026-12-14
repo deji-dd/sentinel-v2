@@ -19,6 +19,7 @@ import {
 } from "@sentinel/database";
 import { enqueueBotEvent } from "@sentinel/queue";
 import type {
+	CapitalAlertField,
 	CapitalBook,
 	CapitalPersonalAlertPayload,
 } from "@sentinel/schemas";
@@ -59,6 +60,20 @@ function payoutStateId(book: CapitalBook): string {
 	return `capital:personal-alerts:payouts:${book}`;
 }
 const APR_STATE_ID = "capital:personal-alerts:apr";
+
+function digestStateId(book: CapitalBook): string {
+	return `capital:personal-alerts:digest:${book}`;
+}
+
+/** Whether two epoch-ms instants fall on the same UTC calendar day. */
+function sameUtcDay(instantMs: number, now: Date): boolean {
+	const then = new Date(instantMs);
+	return (
+		then.getUTCFullYear() === now.getUTCFullYear() &&
+		then.getUTCMonth() === now.getUTCMonth() &&
+		then.getUTCDate() === now.getUTCDate()
+	);
+}
 
 function broadcast(payload: CapitalPersonalAlertPayload): void {
 	void enqueueBotEvent("capital_personal_alert", payload).catch((err) =>
@@ -448,6 +463,190 @@ async function runAprAlerts(now: Date): Promise<void> {
 			details: states,
 			lastRunAt: now,
 		});
+	}
+}
+
+/**
+ * One opt-in digest per investor per UTC day.
+ *
+ * Unlike the owner's book digest, this is about the reader's own position:
+ * units held, what they are worth, what has been paid out. Operators are
+ * skipped (the owner already gets the book digest) and the preference defaults
+ * off, so only investors who explicitly opted in are messaged. The day key in
+ * `worker_state` means a restart or a manual trigger cannot repeat it.
+ */
+async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
+	const stateId = digestStateId(book);
+	const previous = await getWorkerState(stateId);
+	if (
+		typeof previous?.cursor === "number" &&
+		sameUtcDay(previous.cursor, now)
+	) {
+		return;
+	}
+
+	const state = await getCapitalState(book);
+	const nav = computeNav({
+		cash: state.cash,
+		units: state.units,
+		positions: state.positions.map((position) => ({
+			shares: position.shares,
+			price: position.price,
+		})),
+	});
+	const investors = (await getCapitalInvestors(book)).filter(
+		(investor) => investor.kind !== "operator",
+	);
+	let sent = 0;
+
+	if (investors.length > 0) {
+		const lots = await db
+			.select({
+				investorId: capitalInvestments.investorId,
+				principal: capitalInvestments.principal,
+				units: capitalInvestments.units,
+				cumulativePayouts: capitalInvestments.cumulativePayouts,
+				cumulativeFees: capitalInvestments.cumulativeFees,
+				openedAt: capitalInvestments.openedAt,
+			})
+			.from(capitalInvestments)
+			.where(
+				and(
+					eq(capitalInvestments.book, book),
+					eq(capitalInvestments.status, "active"),
+					inArray(
+						capitalInvestments.investorId,
+						investors.map((investor) => investor.id),
+					),
+				),
+			);
+
+		const byInvestor = new Map<string, typeof lots>();
+		for (const lot of lots) {
+			const bucket = byInvestor.get(lot.investorId) ?? [];
+			bucket.push(lot);
+			byInvestor.set(lot.investorId, bucket);
+		}
+
+		for (const investor of investors) {
+			const investorLots = byInvestor.get(investor.id) ?? [];
+			if (investorLots.length === 0) continue;
+
+			const preferences = await getCapitalAlertPreferences(investor.id);
+			if (!preferences.digestEnabled) continue;
+
+			const principal = investorLots.reduce(
+				(total, lot) => total + parseMoney(lot.principal),
+				0n,
+			);
+			const units = investorLots.reduce(
+				(total, lot) => total + parseUnits(lot.units),
+				0n as bigint,
+			);
+			const payouts = investorLots.reduce(
+				(total, lot) => total + parseMoney(lot.cumulativePayouts),
+				0n,
+			);
+			const fees = investorLots.reduce(
+				(total, lot) => total + parseMoney(lot.cumulativeFees),
+				0n,
+			);
+			const firstOpened = investorLots
+				.map((lot) => lot.openedAt.getTime())
+				.sort((a, b) => a - b)[0];
+			if (principal <= 0n || firstOpened === undefined) continue;
+
+			const metrics = computeInvestorMetrics({
+				principal,
+				units,
+				navPerUnit: nav.navPerUnit,
+				cumulativePayouts: payouts,
+				cumulativeFees: fees,
+				openedAt: new Date(firstOpened),
+				now,
+			});
+			const recipientDiscordId = await resolveRecipient(book, investor);
+			if (!recipientDiscordId) continue;
+
+			const fields: CapitalAlertField[] = [
+				{
+					name: "Unit price",
+					value: `$${formatMoney(nav.navPerUnit)}`,
+					inline: true,
+				},
+				{
+					name: "Your value",
+					value: `$${formatMoney(metrics.currentValue)}`,
+					inline: true,
+				},
+				{
+					name: "Principal",
+					value: `$${formatMoney(principal)}`,
+					inline: true,
+				},
+				{
+					name: "Total return",
+					value:
+						metrics.totalReturnPct === null
+							? "—"
+							: signedPct(metrics.totalReturnPct),
+					inline: true,
+				},
+				{
+					name: "Payouts received",
+					value: `$${formatMoney(payouts)}`,
+					inline: true,
+				},
+				...(metrics.aprPct === null
+					? []
+					: [
+							{
+								name: "APR (indicative)",
+								value: signedPct(metrics.aprPct),
+								inline: true,
+							},
+						]),
+				{
+					name: "Days invested",
+					value: String(metrics.daysInvested ?? 0),
+					inline: true,
+				},
+			];
+
+			broadcast({
+				recipientDiscordId,
+				investorId: investor.id,
+				book,
+				kind: "digest",
+				title: "Your daily portfolio digest",
+				body: `A snapshot of your ${book === "paper" ? "simulated " : ""}investment in the fund.`,
+				fields,
+				link: linkFor(book),
+			});
+			sent++;
+		}
+	}
+
+	await upsertWorkerState({
+		workerId: stateId,
+		cursor: now.getTime(),
+		details: { sent },
+		lastRunAt: now,
+	});
+}
+
+/** Runs the opt-in investor digest for both books, isolated per book. */
+export async function runCapitalInvestorDigests(
+	now = new Date(),
+): Promise<void> {
+	for (const book of ["live", "paper"] as const) {
+		try {
+			await runInvestorDigests(book, now);
+		} catch (error) {
+			logger.error(
+				`Investor digest failed for ${book}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
 	}
 }
 

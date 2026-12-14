@@ -4,6 +4,7 @@ import {
 	moneyFromPriceShares,
 	moneyToNumber,
 	mulBps,
+	ZERO_MONEY,
 } from "./capital-money";
 
 /**
@@ -98,7 +99,7 @@ export function liquiditySellPriority(
 
 function netProceeds(price: number, shares: number, saleFeeBps: number): Money {
 	const notional = moneyFromPriceShares(price.toFixed(6), shares);
-	return notional - mulBps(notional, saleFeeBps);
+	return (notional - mulBps(notional, saleFeeBps)) as Money;
 }
 
 /**
@@ -115,28 +116,31 @@ export function planWithdrawalLiquiditySales(input: {
 	saleFeeBps: number;
 	candidates: CapitalLiquidityCandidate[];
 }): CapitalLiquidityPlan {
-	const shortfall =
+	const shortfall: Money =
 		input.requiredCash > input.availableCash
-			? input.requiredCash - input.availableCash
-			: 0n;
+			? ((input.requiredCash - input.availableCash) as Money)
+			: ZERO_MONEY;
 
-	let openOrderProceeds = 0n;
+	let openOrderProceeds = ZERO_MONEY;
 	const sellable: CapitalLiquidityCandidate[] = [];
 	for (const candidate of input.candidates) {
 		if (candidate.shares <= 0) continue;
 		if (candidate.openOrderShares > 0) {
-			openOrderProceeds += netProceeds(
-				candidate.price,
-				Math.min(candidate.shares, candidate.openOrderShares),
-				input.saleFeeBps,
-			);
+			openOrderProceeds = (openOrderProceeds +
+				netProceeds(
+					candidate.price,
+					Math.min(candidate.shares, candidate.openOrderShares),
+					input.saleFeeBps,
+				)) as Money;
 			continue;
 		}
 		sellable.push(candidate);
 	}
 
-	let remaining =
-		shortfall > openOrderProceeds ? shortfall - openOrderProceeds : 0n;
+	let remaining: Money =
+		shortfall > openOrderProceeds
+			? ((shortfall - openOrderProceeds) as Money)
+			: ZERO_MONEY;
 
 	const sales: CapitalLiquiditySale[] = [];
 	sellable.sort((a, b) => {
@@ -156,7 +160,8 @@ export function planWithdrawalLiquiditySales(input: {
 		if (shares <= 0) continue;
 
 		const proceeds = netProceeds(candidate.price, shares, input.saleFeeBps);
-		remaining = proceeds >= remaining ? 0n : remaining - proceeds;
+		remaining =
+			proceeds >= remaining ? ZERO_MONEY : ((remaining - proceeds) as Money);
 		sales.push({
 			stockId: candidate.stockId,
 			shares,

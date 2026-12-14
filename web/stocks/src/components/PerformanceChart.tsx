@@ -60,20 +60,31 @@ function formatAxisTime(
 	});
 }
 
-/** Smallest allowed Y span, as a fraction of the value: ±1% around the middle. */
-const MIN_SPAN_RATIO = 0.02;
+/**
+ * Decimals that keep ticks distinguishable over the plotted span. NAV per unit
+ * is stored with six decimals, so a tight domain can need more than the four
+ * decimals used for display elsewhere.
+ */
+function navDecimals(domain: [number, number] | ["auto", "auto"]): number {
+	const [lower, upper] = domain;
+	if (typeof lower !== "number" || typeof upper !== "number") return 4;
+	const span = Math.abs(upper - lower);
+	if (!Number.isFinite(span) || span <= 0) return 4;
+	return Math.min(6, Math.max(4, Math.ceil(-Math.log10(span)) + 1));
+}
 
-/** NAV per unit is stored with four decimals; format ticks and tooltips to match. */
-function formatNav(value: number | string): string {
+/** Format a NAV value with the precision the current domain needs. */
+function formatNav(value: number | string, decimals: number): string {
 	const parsed = Number(value);
-	return Number.isFinite(parsed) ? parsed.toFixed(4) : "—";
+	return Number.isFinite(parsed) ? parsed.toFixed(decimals) : "—";
 }
 
 /**
  * Hug the data instead of anchoring the Y axis at zero. NAV per unit sits near
- * 1.0 and daily moves are a fraction of a percent, so a zero baseline flattens
- * the chart into a straight line. The buffer keeps the line off the edges, and
- * the minimum span stops a nearly flat series from filling the chart with noise.
+ * 1.0 and moves are a fraction of a percent, so a zero baseline flattens the
+ * chart into a straight line. The buffer keeps the line off the edges, and the
+ * span is never widened past the data: a quiet series is exactly what makes a
+ * rare move meaningful, so small changes must stay visible.
  */
 function navDomain(
 	points: CapitalPerformancePoint[],
@@ -85,12 +96,7 @@ function navDomain(
 	const min = Math.min(...values);
 	const max = Math.max(...values);
 	const pad = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
-	const lower = min - pad;
-	const upper = max + pad;
-	const center = (min + max) / 2;
-	const minSpan = Math.abs(center) * MIN_SPAN_RATIO;
-	if (minSpan <= 0 || upper - lower >= minSpan) return [lower, upper];
-	return [center - minSpan / 2, center + minSpan / 2];
+	return [min - pad, max + pad];
 }
 
 export function PerformanceChart({
@@ -107,6 +113,7 @@ export function PerformanceChart({
 		nav: Number(point.navPerUnit),
 	}));
 	const yDomain = navDomain(points);
+	const decimals = navDecimals(yDomain);
 	if (data.length < 2) {
 		const desc =
 			granularity === "minute"
@@ -152,7 +159,7 @@ export function PerformanceChart({
 						width={52}
 						tickMargin={4}
 						domain={yDomain}
-						tickFormatter={formatNav}
+						tickFormatter={(value) => formatNav(value, decimals)}
 					/>
 					<Tooltip
 						labelFormatter={(value) =>
@@ -161,7 +168,7 @@ export function PerformanceChart({
 								granularity,
 							)
 						}
-						formatter={(value) => formatNav(String(value))}
+						formatter={(value) => formatNav(String(value), decimals)}
 						contentStyle={{
 							background: "var(--card)",
 							border: "1px solid var(--border)",

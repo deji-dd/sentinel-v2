@@ -33,7 +33,6 @@ import {
 	CAPITAL_PERSONAL_ALERT_KINDS,
 	type CapitalAlertPayload,
 	type CapitalAlertReplacePayload,
-	type CapitalPaperAlertPayload,
 	type CapitalPersonalAlertPayload,
 } from "./capital";
 import type { SubversiveChainAlertPayload } from "./chain-alerts";
@@ -239,28 +238,9 @@ export function isCapitalAlertReplacePayload(
 	return v.safeParse(capitalAlertReplacePayloadSchema, value).success;
 }
 
-export const capitalPaperAlertPayloadSchema = v.object({
-	reportId: v.string(),
-	title: v.string(),
-	summary: v.string(),
-	success: v.boolean(),
-	link: v.string(),
-});
-
-type _CapitalPaperAlertPayloadMatchesType = AssertEqual<
-	v.InferOutput<typeof capitalPaperAlertPayloadSchema>,
-	CapitalPaperAlertPayload
->;
-
-export function isCapitalPaperAlertPayload(
-	value: unknown,
-): value is CapitalPaperAlertPayload {
-	return v.safeParse(capitalPaperAlertPayloadSchema, value).success;
-}
-
 export const capitalPersonalAlertPayloadSchema = v.object({
 	recipientDiscordId: nonEmptyStringSchema,
-	investorId: nonEmptyStringSchema,
+	investorId: v.optional(nonEmptyStringSchema),
 	book: v.picklist(CAPITAL_BOOKS),
 	kind: v.picklist(CAPITAL_PERSONAL_ALERT_KINDS),
 	title: v.string(),

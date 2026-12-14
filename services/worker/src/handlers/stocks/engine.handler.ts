@@ -49,6 +49,7 @@ import {
 	CAPITAL_ML_LABEL_SPEC,
 	CAPITAL_PRICE_GUARD_PCT,
 	CAPITAL_SIZING,
+	type CapitalBuyOrderInvalidReason,
 	type CapitalCandle,
 	type CapitalExitDecision,
 	type CapitalExitReason,
@@ -72,6 +73,7 @@ import {
 	describeBuyReason,
 	drawdownPctFromPeak,
 	entryStopDistance,
+	evaluateBuyOrderValidity,
 	evaluateExit,
 	floorToUtcBucket,
 	formatMoney,
@@ -89,6 +91,7 @@ import {
 	planWithdrawalLiquiditySales,
 	predictProbability,
 	scoreStock,
+	shouldRefreshBuyAlert,
 } from "@sentinel/utils";
 
 import { mapWithPool, requestWithPool } from "../../lib/pool-key-request";
@@ -448,10 +451,32 @@ async function refreshOneDetail(stock: MarketStock): Promise<void> {
 	}
 }
 
+/**
+ * Cost of a candle map load grows with the table, and the engine rebuilds the
+ * hourly/daily maps on every 60s cycle even though those candles only change
+ * once per hour/day. A short TTL keeps the repeated full-window scan out of
+ * the steady-state path without meaningfully staling the features. The
+ * five-minute map is deliberately uncached: it is cheap and feeds entries.
+ */
+const SLOW_CANDLE_CACHE_TTL_MS = 5 * 60_000;
+const slowCandleCache = new Map<
+	string,
+	{ rows: Map<number, CapitalCandle[]>; loadedAt: number }
+>();
+
 async function loadCandleMap(
 	intervalMinutes: number,
 	days: number,
 ): Promise<Map<number, CapitalCandle[]>> {
+	const cacheKey = `${intervalMinutes}:${days}`;
+	const cached = slowCandleCache.get(cacheKey);
+	if (
+		intervalMinutes >= 60 &&
+		cached &&
+		Date.now() - cached.loadedAt < SLOW_CANDLE_CACHE_TTL_MS
+	) {
+		return cached.rows;
+	}
 	const cutoff = new Date(Date.now() - days * 86_400_000);
 	const rows = await db
 		.select()
@@ -475,6 +500,9 @@ async function loadCandleMap(
 			shares: row.shares ?? null,
 		});
 		map.set(row.stockId, list);
+	}
+	if (intervalMinutes >= 60) {
+		slowCandleCache.set(cacheKey, { rows: map, loadedAt: Date.now() });
 	}
 	return map;
 }
@@ -598,6 +626,17 @@ function featureSnapshot(
 function broadcastAlert(payload: CapitalAlertPayload): void {
 	void enqueueBotEvent("capital_alert", payload).catch((err) =>
 		logger.warn("Could not enqueue capital alert:", err),
+	);
+}
+
+/** Deletes a previously delivered alert and replaces it with a fresh one. */
+function broadcastAlertReplace(input: {
+	channelId: string;
+	messageId: string;
+	alert: CapitalAlertPayload;
+}): void {
+	void enqueueBotEvent("capital_alert_replace", input).catch((err) =>
+		logger.warn("Could not enqueue capital alert replacement:", err),
 	);
 }
 
@@ -780,10 +819,14 @@ function broadcastTradeAlert(input: {
 	reason: string | null;
 	filled: boolean;
 	sizePct?: number | null;
-	/** Set for an open recommendation so the alert can show when it lapses. */
+	/** Set for an open sell recommendation so the alert can show when it lapses. */
 	expiresAt?: Date | null;
+	/** When the engine last revalidated an open buy order. */
+	checkedAt?: Date | null;
 	/** True for the repeated "still open" alert, not the initial one. */
 	reminder?: boolean;
+	/** Replace this previously delivered message instead of sending a new one. */
+	replace?: { channelId: string | null; messageId: string | null } | null;
 	/** Signal values that justify a buy, attached to the generated chart. */
 	features?: CapitalStockFeatures | null;
 	components?: CapitalScoreComponents | null;
@@ -810,7 +853,7 @@ function broadcastTradeAlert(input: {
 		input.stockAcronym.trim() || input.stockName.trim() || "Stock";
 	const title = `[${acronym}] ${action} ${input.shares.toLocaleString()} shares${input.reminder ? " (still valid)" : ""}`;
 	const body = input.reminder
-		? `Still open${input.reason ? ` — ${input.reason}` : ""}. This reminder repeats while the order is valid.`
+		? `Still valid at ${formatMoney(parseMoney(input.price.toFixed(6)))}${input.reason ? ` — ${input.reason}` : ""}. This alert is replaced automatically while the setup holds.`
 		: input.reason
 			? input.reason
 			: input.filled
@@ -866,11 +909,20 @@ function broadcastTradeAlert(input: {
 			inline: true,
 		});
 	}
-	if (input.expiresAt) {
+	if (input.expiresAt && input.side === "sell") {
 		const unix = Math.floor(input.expiresAt.getTime() / 1000);
 		fields.push({
 			name: "Order",
 			value: `Open — valid until <t:${unix}:t> (<t:${unix}:R>)`,
+			inline: false,
+		});
+	} else if (!input.filled && input.side === "buy") {
+		const checkedAt = input.checkedAt
+			? ` Last checked <t:${Math.floor(input.checkedAt.getTime() / 1000)}:R>.`
+			: "";
+		fields.push({
+			name: "Order",
+			value: `Open — auto-validated while the setup holds (no time limit).${checkedAt}`,
 			inline: false,
 		});
 	} else if (input.filled) {
@@ -1019,7 +1071,7 @@ function broadcastTradeAlert(input: {
 		heldDays: input.heldDays ?? null,
 		exitReason: input.exitReason ?? null,
 	};
-	broadcastAlert({
+	const alert: CapitalAlertPayload = {
 		kind: "recommendation",
 		book: input.book,
 		stockId: input.stockId,
@@ -1029,13 +1081,29 @@ function broadcastTradeAlert(input: {
 		link: isPaper ? PAPER_DESK_URL : DESK_URL,
 		trade,
 		orderId: input.orderId ?? null,
-	});
+	};
+	if (input.replace?.channelId && input.replace.messageId) {
+		broadcastAlertReplace({
+			channelId: input.replace.channelId,
+			messageId: input.replace.messageId,
+			alert,
+		});
+	} else {
+		broadcastAlert(alert);
+	}
 }
 
 const priceGuardAlertAt = new Map<number, number>();
 const PRICE_GUARD_ALERT_COOLDOWN_MS = 30 * 60_000;
-/** Last reminder time per open order, keyed `book:orderId`. */
+/** Last reminder time per open sell order, keyed `book:orderId`. */
 const orderAlertReminderAt = new Map<string, number>();
+/** Last replaced buy alert per order, keyed `book:orderId`. */
+const buyOrderAlertState = new Map<string, { at: number; price: number }>();
+/**
+ * Highest price at which a stock may be re-entered after its buy ceiling was
+ * breached. Prevents a cancel + immediate re-alert at a higher price.
+ */
+const buyOrderReentryCeiling = new Map<string, number>();
 
 function alertPriceGuard(event: PriceGuardEvent): void {
 	const last = priceGuardAlertAt.get(event.stockId) ?? 0;
@@ -1229,6 +1297,230 @@ interface BookRunResult {
 	};
 }
 
+/** Statuses that still block a second order for the same stock. */
+const OPEN_ORDER_STATUSES = [
+	"recommended",
+	"accepted",
+	"partially_filled",
+] as const;
+
+function describeBuyInvalidation(
+	reason: CapitalBuyOrderInvalidReason | null,
+	context: { price: number; maxPrice: number | null; stopPrice: number | null },
+): string {
+	switch (reason) {
+		case "position_open":
+			return "the book already holds this stock";
+		case "signal_ineligible":
+			return "the entry signal no longer qualifies";
+		case "price_above_limit":
+			return context.maxPrice !== null
+				? `price ${context.price.toFixed(2)} is above the ${context.maxPrice.toFixed(2)} entry ceiling`
+				: "price moved above the entry ceiling";
+		case "price_at_or_below_stop":
+			return context.stopPrice !== null
+				? `price ${context.price.toFixed(2)} reached the ${context.stopPrice.toFixed(2)} stop`
+				: "price reached the stop";
+		default:
+			return "the setup is no longer valid";
+	}
+}
+
+/**
+ * Re-checks every open buy recommendation against the current market.
+ *
+ * A buy alert is not a coupon with an expiry date: it is valid while the book
+ * would still make the trade. Each cycle the entry screen is re-run at the
+ * current price and:
+ *
+ * - still valid → the order's expiry lease is rolled forward and the Discord
+ *   alert is replaced (delete + resend) on a throttle or a material price move,
+ *   so the owner always has exactly one current message;
+ * - no longer valid → the order is closed and its alert is replaced with a
+ *   cancellation that says why. The stock is then free for a fresh setup.
+ *
+ * The stored expiry remains only as a dead-man switch: if the engine stops
+ * running, the order lapses instead of blocking the stock forever.
+ */
+async function revalidateBuyOrders(input: {
+	book: CapitalBook;
+	config: typeof capitalBookConfigs.$inferSelect;
+	now: Date;
+	featuresByStock: Map<number, CapitalStockFeatures>;
+	freshStockIds: Set<number>;
+	marketFetchOk: boolean;
+	openOrders: Array<typeof capitalOrders.$inferSelect>;
+	positionStockIds: Set<number>;
+	stockMeta: (stockId: number) => { stockAcronym: string; stockName: string };
+	orderLeaseMs: number;
+	log: Logger;
+}): Promise<{ invalidated: Set<string>; refreshed: number }> {
+	const invalidated = new Set<string>();
+	let refreshed = 0;
+	// Without a fresh market there is nothing to judge; keep orders untouched.
+	if (!input.marketFetchOk) return { invalidated, refreshed };
+	const mode = signalModeFor(input.config);
+	const openBuyKeys = new Set(
+		input.openOrders
+			.filter((order) => order.side === "buy")
+			.map((order) => `${input.book}:${order.id}`),
+	);
+	for (const key of buyOrderAlertState.keys()) {
+		if (key.startsWith(`${input.book}:`) && !openBuyKeys.has(key)) {
+			buyOrderAlertState.delete(key);
+		}
+	}
+
+	for (const order of input.openOrders) {
+		if (order.side !== "buy") continue;
+		const features = input.featuresByStock.get(order.stockId);
+		if (!features || !input.freshStockIds.has(order.stockId)) continue;
+		const key = `${input.book}:${order.id}`;
+		const score = scoreStock(features, scoringConfigFor(input.config));
+		const maxPrice = orderDecimal(order.maxPrice);
+		const stopPrice = orderDecimal(order.stopPrice);
+		const validity = evaluateBuyOrderValidity({
+			price: features.price,
+			maxPrice,
+			stopPrice,
+			signalEligible: score.eligible,
+			positionOpen: input.positionStockIds.has(order.stockId),
+		});
+
+		if (!validity.valid) {
+			await db
+				.update(capitalOrders)
+				.set({
+					status: "expired",
+					// Start the fill-matching grace window now: a Torn buy log
+					// can still land for a trade made just before this check.
+					expiresAt: input.now,
+					updatedAt: input.now,
+				})
+				.where(
+					and(
+						eq(capitalOrders.id, order.id),
+						inArray(capitalOrders.status, [...OPEN_ORDER_STATUSES]),
+					),
+				);
+			invalidated.add(order.id);
+			buyOrderAlertState.delete(key);
+			if (validity.reason === "price_above_limit" && maxPrice !== null) {
+				buyOrderReentryCeiling.set(`${input.book}:${order.stockId}`, maxPrice);
+			}
+			const meta = input.stockMeta(order.stockId);
+			const acronym =
+				meta.stockAcronym.trim() || meta.stockName.trim() || "Stock";
+			const priceText = formatMoney(parseMoney(features.price.toFixed(6)));
+			const alert: CapitalAlertPayload = {
+				kind: "recommendation",
+				book: input.book,
+				stockId: order.stockId,
+				title: `[${acronym}] Buy alert cancelled`,
+				body: `No longer a valid buy at ${priceText}: ${describeBuyInvalidation(validity.reason, { price: features.price, maxPrice, stopPrice })}. The order is closed.`,
+				fields: [
+					{
+						name: "Mode",
+						value: input.book === "paper" ? "Simulation" : "Live",
+						inline: true,
+					},
+					{
+						name: "Stock",
+						value: stockDisplayName(meta.stockAcronym, meta.stockName),
+						inline: true,
+					},
+					{ name: "Last price", value: priceText, inline: true },
+					...(maxPrice !== null
+						? [
+								{
+									name: "Ceiling",
+									value: maxPrice.toFixed(2),
+									inline: true,
+								},
+							]
+						: []),
+				],
+				link: input.book === "paper" ? PAPER_DESK_URL : DESK_URL,
+				orderId: order.id,
+			};
+			if (order.discordChannelId && order.discordMessageId) {
+				broadcastAlertReplace({
+					channelId: order.discordChannelId,
+					messageId: order.discordMessageId,
+					alert,
+				});
+			} else {
+				broadcastAlert(alert);
+			}
+			input.log.info("Buy order invalidated", {
+				orderId: order.id,
+				reason: validity.reason,
+				price: features.price,
+			});
+			continue;
+		}
+
+		// Still a valid entry: roll the lease and refresh the message.
+		await db
+			.update(capitalOrders)
+			.set({
+				expiresAt: new Date(input.now.getTime() + input.orderLeaseMs),
+				updatedAt: input.now,
+			})
+			.where(eq(capitalOrders.id, order.id));
+
+		if (!order.discordChannelId || !order.discordMessageId) continue;
+		const state = buyOrderAlertState.get(key);
+		const lastAlertAt = state?.at ?? order.generatedAt.getTime();
+		const lastAlertPrice =
+			state?.price ?? orderDecimal(order.priceGuide) ?? features.price;
+		if (
+			!shouldRefreshBuyAlert({
+				nowMs: input.now.getTime(),
+				lastAlertAtMs: lastAlertAt,
+				lastAlertPrice,
+				price: features.price,
+			})
+		) {
+			continue;
+		}
+		const remainingShares = order.recommendedShares - order.filledShares;
+		if (remainingShares <= 0) continue;
+		const meta = input.stockMeta(order.stockId);
+		broadcastTradeAlert({
+			book: input.book,
+			stockId: order.stockId,
+			orderId: order.id,
+			...meta,
+			side: "buy",
+			shares: remainingShares,
+			price: features.price,
+			score: score.score,
+			stopPrice,
+			targetPrice: orderDecimal(order.targetPrice),
+			minPrice: orderDecimal(order.minPrice),
+			maxPrice,
+			reason: describeBuyReason(features, mode),
+			filled: false,
+			reminder: true,
+			checkedAt: input.now,
+			features,
+			components: score.components,
+			mode,
+			replace: {
+				channelId: order.discordChannelId,
+				messageId: order.discordMessageId,
+			},
+		});
+		buyOrderAlertState.set(key, {
+			at: input.now.getTime(),
+			price: features.price,
+		});
+		refreshed += 1;
+	}
+	return { invalidated, refreshed };
+}
+
 async function runBook(
 	book: CapitalBook,
 	config: typeof capitalBookConfigs.$inferSelect,
@@ -1346,9 +1638,11 @@ async function runBook(
 		entriesAllowed: !risk.entriesPaused,
 		sizeScale: risk.sizeScale,
 	});
-	const expiresAt = new Date(
-		now.getTime() + config.orderValidityMinutes * 60_000,
-	);
+	// Lease for an order that nobody has executed yet. Sells still lapse after
+	// it; buys roll it forward every cycle they stay valid, so it only acts as
+	// a dead-man switch if the engine stops running.
+	const orderLeaseMs = Math.max(1, config.orderValidityMinutes) * 60_000;
+	const expiresAt = new Date(now.getTime() + orderLeaseMs);
 	let recommendations = 0;
 	let paperFills = 0;
 	let cooldownSkips = 0;
@@ -1356,8 +1650,31 @@ async function runBook(
 	// One query for every open order per book. The previous per-position and
 	// per-candidate query made this loop O(n²) over the order table.
 	const openOrders = await getCapitalOrders(book, true);
+	const buyRevalidation = await revalidateBuyOrders({
+		book,
+		config,
+		now,
+		featuresByStock: scopedFeatures,
+		freshStockIds,
+		marketFetchOk,
+		openOrders,
+		positionStockIds: new Set(
+			openPositions.map((position) => position.stockId),
+		),
+		stockMeta,
+		orderLeaseMs,
+		log,
+	});
+	if (buyRevalidation.invalidated.size > 0 || buyRevalidation.refreshed > 0) {
+		log.info("Buy alerts revalidated", {
+			invalidated: buyRevalidation.invalidated.size,
+			refreshed: buyRevalidation.refreshed,
+		});
+	}
 	const openOrderKeys = new Set(
-		openOrders.map((order) => `${order.side}:${order.stockId}`),
+		openOrders
+			.filter((order) => !buyRevalidation.invalidated.has(order.id))
+			.map((order) => `${order.side}:${order.stockId}`),
 	);
 
 	// Exits first: free cash and de-risk before adding exposure.
@@ -1975,6 +2292,14 @@ async function runBook(
 			// position on a stale or missing quote.
 			if (!freshStockIds.has(features.stockId)) continue;
 			if (openOrderKeys.has(`buy:${features.stockId}`)) continue;
+			// A cancelled alert was too expensive at the ceiling; do not
+			// instantly re-alert at an even higher price.
+			const ceilingKey = `${book}:${features.stockId}`;
+			const reentryCeiling = buyOrderReentryCeiling.get(ceilingKey);
+			if (reentryCeiling !== undefined) {
+				if (features.price > reentryCeiling) continue;
+				buyOrderReentryCeiling.delete(ceilingKey);
+			}
 			if (cooldownStockIds.has(features.stockId)) {
 				cooldownSkips += 1;
 				continue;
@@ -2102,11 +2427,11 @@ async function runBook(
 		}
 	}
 
-	// Repeat still-open recommendations while they can still be executed. The
-	// first alert goes out with the order; without this pass a recommendation
-	// sent while the owner was asleep simply expires, and the only message they
-	// have is stale. The cadence is derived from the validity window so a
-	// 60-minute order reminds at 15/30/45 minutes rather than every cycle.
+	// Repeat still-open sell recommendations while they can still be executed.
+	// Buy alerts are refreshed by `revalidateBuyOrders` above, which replaces
+	// the message instead of piling up reminders. For sells the cadence is
+	// derived from the validity window so a 60-minute order reminds at
+	// 15/30/45 minutes rather than every cycle.
 	const reminderMs =
 		capitalOrderReminderMinutes(config.orderValidityMinutes) * 60_000;
 	const nowMs = Date.now();
@@ -2118,6 +2443,8 @@ async function runBook(
 		}
 	}
 	for (const order of openNow) {
+		// Buys have their own price-based refresh; this pass is sells only.
+		if (order.side !== "sell") continue;
 		if (order.expiresAt.getTime() <= nowMs) continue;
 		if (nowMs - order.generatedAt.getTime() < reminderMs) continue;
 		const key = `${book}:${order.id}`;
@@ -2182,14 +2509,14 @@ async function runBook(
 }
 
 /**
- * One synchronous capital engine cycle. Runs the paper book without waiting for the cron tick when triggered by
- * the worker-side smoke test.
+ * One synchronous capital engine cycle. Paper is retired, so the scheduled
+ * cycle runs the live book only; tests may pass the internal paper book.
  */
 async function runCapitalEngineCycleLocked(options?: {
 	books?: CapitalBook[];
-	trigger?: "schedule" | "manual" | "smoke";
+	trigger?: "schedule" | "manual";
 }): Promise<EngineRunResult> {
-	const books = options?.books ?? ["live", "paper"];
+	const books = options?.books ?? ["live"];
 	const errors: string[] = [];
 	await ensureCapitalBooks();
 
@@ -2489,17 +2816,16 @@ async function runCapitalEngineCycleLocked(options?: {
 }
 
 /**
- * One synchronous capital engine cycle. Exported for the worker-side smoke
- * test (`runCapitalSmokeTest`, invoked over worker RPC), which runs the
- * paper book without waiting for the cron tick.
+ * One synchronous capital engine cycle. Exported for the test suites, which
+ * can run one book without waiting for the cron tick.
  *
  * A cross-process advisory lock makes the cron tick, the manual API trigger and
- * the smoke test mutually exclusive; a skipped cycle returns an error instead
+ * a test cycle mutually exclusive; a skipped cycle returns an error instead
  * of racing another one.
  */
 export async function runCapitalEngineCycle(options?: {
 	books?: CapitalBook[];
-	trigger?: "schedule" | "manual" | "smoke";
+	trigger?: "schedule" | "manual";
 }): Promise<EngineRunResult> {
 	const lock = await tryAcquireCapitalEngineLock();
 	if (!lock) {

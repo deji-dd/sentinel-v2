@@ -164,5 +164,9 @@ export const elimsTeamAttacks = pgTable(
 		index("elims_attacks_attacker_team_idx").on(table.attackerTeamId),
 		index("elims_attacks_victim_team_idx").on(table.victimTeamId),
 		index("elims_attacks_detected_at_idx").on(table.detectedAt),
+		// attack-analyzer filters on hospital_until alone; the unique
+		// (victim_id, hospital_until) index cannot serve that predicate, so it
+		// seq-scanned the whole (bloated) table on every run.
+		index("elims_attacks_hospital_until_idx").on(table.hospitalUntil),
 	],
 );

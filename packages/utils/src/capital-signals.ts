@@ -16,6 +16,7 @@ import {
 	moneyFromPriceShares,
 	moneyToNumber,
 	parseMoney,
+	ZERO_MONEY,
 } from "./capital-money";
 import type { CapitalExitReason } from "./capital-policy";
 
@@ -642,7 +643,7 @@ export interface CapitalEntryPlan {
 function emptyEntryPlan(): CapitalEntryPlan {
 	return {
 		shares: 0,
-		notional: 0n,
+		notional: ZERO_MONEY,
 		stopPrice: 0,
 		targetPrice: 0,
 		stopDistance: 0,
