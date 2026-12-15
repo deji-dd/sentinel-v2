@@ -86,6 +86,20 @@ export type CapitalInvestorKind = (typeof CAPITAL_INVESTOR_KINDS)[number];
 export const CAPITAL_ACCESS_ROLES = ["admin", "investor", "viewer"] as const;
 export type CapitalAccessRole = (typeof CAPITAL_ACCESS_ROLES)[number];
 
+/**
+ * Roles for a person listed on an investor (a faction's admins, for example).
+ * `primary` is the notification recipient and has admin rights, `admin` has
+ * full access to the investor's portfolio, `viewer` is read-only.
+ */
+export const CAPITAL_CONTACT_ROLES = ["primary", "admin", "viewer"] as const;
+export type CapitalContactRole = (typeof CAPITAL_CONTACT_ROLES)[number];
+
+export function isCapitalContactRole(
+	value: unknown,
+): value is CapitalContactRole {
+	return value === "primary" || value === "admin" || value === "viewer";
+}
+
 export const CAPITAL_ORDER_SIDES = ["buy", "sell"] as const;
 export type CapitalOrderSide = (typeof CAPITAL_ORDER_SIDES)[number];
 
@@ -216,6 +230,10 @@ export interface CapitalPublicFlags {
 	showTrades: boolean;
 	showHoldings: boolean;
 	showFees: boolean;
+	/** Whether cash figures (sizes, dollars, notional) are disclosed publicly. */
+	showDollarFigures: boolean;
+	/** Minimum age of a disclosed position or fill, in hours. */
+	positionDelayHours: number;
 }
 
 export interface CapitalSummary {
@@ -304,13 +322,28 @@ export interface CapitalPublicInvestor {
 	xirrPct: number | null;
 }
 
+/** A completed trade: a position is only published once it has closed. */
+export interface CapitalPublicClosedPosition {
+	stockId: number;
+	name: string;
+	acronym: string;
+	openedAtIso: string;
+	closedAtIso: string;
+	holdingDays: number;
+	/** Realized profit/loss in cash; zeroed when dollar figures are private. */
+	realizedPnl: CapitalDecimal;
+	/** Realized P/L as a percentage of the term's total buy cost. */
+	realizedPct: number | null;
+	exitReason: string | null;
+}
+
 export interface CapitalPublicOverview {
 	success: boolean;
 	summary: CapitalSummary;
 	flags: CapitalPublicFlags;
 	performance: CapitalPerformancePoint[];
 	holdings: CapitalPublicHolding[];
-	positions: CapitalPositionView[];
+	closedPositions: CapitalPublicClosedPosition[];
 	investors: CapitalPublicInvestor[];
 	trades: CapitalPublicTrade[];
 	/** Total fills in the book, so the table can paginate past the snapshot. */
@@ -365,7 +398,7 @@ export interface CapitalContactView {
 	tornId: number | null;
 	discordId: string | null;
 	name: string | null;
-	role: "primary" | "viewer";
+	role: CapitalContactRole;
 }
 
 export interface CapitalInvestorView {
@@ -467,6 +500,21 @@ export interface CapitalInvestorTotals {
 	activeLots: number;
 }
 
+/**
+ * One investor portfolio the signed-in account can see. A person can hold
+ * several: their own personal lots, a faction they administer, and so on.
+ */
+export interface CapitalPortfolioEntry {
+	investor: CapitalInvestorView;
+	/** The account's access level for this portfolio. */
+	role: CapitalAccessRole;
+	totals: CapitalInvestorTotals | null;
+	lots: CapitalLotView[];
+	payouts: CapitalPayoutView[];
+	withdrawals: CapitalWithdrawalView[];
+	warnings: string[];
+}
+
 export interface CapitalInvestorPortfolio {
 	success: boolean;
 	investor: CapitalInvestorView | null;
@@ -476,6 +524,12 @@ export interface CapitalInvestorPortfolio {
 	withdrawals: CapitalWithdrawalView[];
 	performance: CapitalPerformancePoint[];
 	warnings: string[];
+	/**
+	 * Every portfolio linked to the signed-in account, personal first. The
+	 * top-level fields mirror the first entry so single-portfolio clients and
+	 * the live stream keep working unchanged.
+	 */
+	portfolios: CapitalPortfolioEntry[];
 }
 
 export interface CapitalWithdrawalQuote {
@@ -663,10 +717,6 @@ export function isCapitalSignalMode(
 
 export interface CapitalSettings {
 	book: CapitalBook;
-	publicShowAum: boolean;
-	publicShowTrades: boolean;
-	publicShowHoldings: boolean;
-	publicShowFees: boolean;
 	feeRateDailyBps: number;
 	feeRateWeeklyBps: number;
 	feeRateMonthlyBps: number;

@@ -8,7 +8,6 @@
  * leak a figure the page keeps private (AUM is passed through `showAum`).
  */
 import { Resvg } from "@resvg/resvg-js";
-import { getCapitalConfig } from "@sentinel/database";
 import {
 	CAPITAL_SHORT_TRACK_DAYS,
 	type CapitalSummary,
@@ -23,6 +22,8 @@ export interface CapitalStatsCardInput {
 	summary: CapitalSummary;
 	/** False renders AUM as "Private", matching the public page. */
 	showAum?: boolean;
+	/** False renders cash figures (distributions) as "Private". */
+	showDollars?: boolean;
 	theme?: CapitalCardTheme;
 }
 
@@ -111,7 +112,7 @@ function asOf(iso: string): string {
 
 /** Renders the public fund summary as a standalone SVG document. */
 export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
-	const { summary, showAum = true, theme = "dark" } = input;
+	const { summary, showAum = true, showDollars = true, theme = "dark" } = input;
 	const palette = THEMES[theme];
 	const days = summary.daysRunning;
 	const shortTrack = days !== null && days < CAPITAL_SHORT_TRACK_DAYS;
@@ -145,7 +146,9 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 		{ label: "CALMAR", value: ratio(summary.calmarSinceInception) },
 		{
 			label: "DISTRIBUTIONS",
-			value: formatCompactMoney(parseMoney(summary.cumulativePayouts)),
+			value: showDollars
+				? formatCompactMoney(parseMoney(summary.cumulativePayouts))
+				: "Private",
 		},
 		{ label: "INVESTORS", value: String(summary.investorCount) },
 		{
@@ -190,24 +193,27 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 }
 
 /**
- * The card for the live public book, with the same privacy flags as the
- * public page. Calls the summary directly: a card needs no holdings, trades
- * or position history.
+ * The card for the live public book, following the same fixed disclosure
+ * policy as the public page: rates and percentages only, never cash figures.
+ * Calls the summary directly: a card needs no holdings, trades or position
+ * history.
  */
 export async function renderPublicCardSvg(
 	theme: CapitalCardTheme = "dark",
 ): Promise<string> {
-	const config = await getCapitalConfig("live");
 	const { summary } = await getCapitalSummary("live");
 	return renderCapitalStatsCard({
 		summary: {
 			...summary,
-			aum: config.publicShowAum ? summary.aum : "0",
-			positionsValue: config.publicShowAum ? summary.positionsValue : "0",
-			cash: config.publicShowAum ? summary.cash : "0",
-			cumulativeFees: config.publicShowFees ? summary.cumulativeFees : "0",
+			aum: "0",
+			positionsValue: "0",
+			cash: "0",
+			cumulativePayouts: "0",
+			unitsOutstanding: "0",
+			cumulativeFees: "0",
 		},
-		showAum: config.publicShowAum,
+		showAum: false,
+		showDollars: false,
 		theme,
 	});
 }

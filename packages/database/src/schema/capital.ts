@@ -67,10 +67,6 @@ export const capitalBookConfigs = pgTable("capital_book_configs", {
 	book: text("book")
 		.primaryKey()
 		.references(() => capitalBooks.book, { onDelete: "cascade" }),
-	publicShowAum: boolean("public_show_aum").default(true).notNull(),
-	publicShowTrades: boolean("public_show_trades").default(true).notNull(),
-	publicShowHoldings: boolean("public_show_holdings").default(true).notNull(),
-	publicShowFees: boolean("public_show_fees").default(true).notNull(),
 
 	feeRateDailyBps: integer("fee_rate_daily_bps").default(2500).notNull(),
 	feeRateWeeklyBps: integer("fee_rate_weekly_bps").default(1500).notNull(),
@@ -244,7 +240,10 @@ export const capitalInvestorContacts = pgTable(
 		tornId: integer("torn_id"),
 		discordId: text("discord_id"),
 		name: text("name"),
-		/** `primary` receives notifications; `viewer` gets read access only. */
+		/**
+		 * `primary` receives notifications and manages the portfolio; `admin`
+		 * manages it too; `viewer` gets read access only.
+		 */
 		role: text("role").default("viewer").notNull(),
 		createdAt,
 	},

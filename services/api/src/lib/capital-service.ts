@@ -27,16 +27,19 @@ import {
 	getCapitalState,
 	gte,
 	inArray,
+	lte,
 	recordCapitalDeposit,
 	sql,
 	tornStocks,
 	withCapitalTransaction,
 } from "@sentinel/database";
 import type {
+	CapitalAccessRole,
 	CapitalAccessRow,
 	CapitalAdminFillsPage,
 	CapitalAdminOverview,
 	CapitalBook,
+	CapitalContactRole,
 	CapitalContactView,
 	CapitalEngineStatus,
 	CapitalFillView,
@@ -50,9 +53,11 @@ import type {
 	CapitalPayoutView,
 	CapitalPerformanceGranularity,
 	CapitalPerformancePoint,
+	CapitalPortfolioEntry,
 	CapitalPositionPnlHistory,
 	CapitalPositionPnlPoint,
 	CapitalPositionView,
+	CapitalPublicClosedPosition,
 	CapitalPublicHolding,
 	CapitalPublicInvestor,
 	CapitalPublicOverview,
@@ -303,10 +308,217 @@ async function loadPerformance(
 	}));
 }
 
+/**
+ * Public disclosure policy. It is deliberately a fixed policy, not a setting:
+ * the public book proves skill with rates and percentages while the owner's
+ * balance sheet, sizes and exit levels stay private, and positions/trades are
+ * held back a full day so the live order flow cannot be copied. Paper is an
+ * internal test fixture with no public UI, so it keeps full disclosure for
+ * tests and backtests.
+ */
+const PUBLIC_SHOW_DOLLARS = false;
+const PUBLIC_POSITION_DELAY_HOURS = 24;
+
+interface PublicDisclosure {
+	/** Cash amounts, position sizes and fill notionals may be shown. */
+	showDollars: boolean;
+	/** Only positions/fills at or before this instant are disclosed. Null = no lag. */
+	cutoff: Date | null;
+	delayHours: number;
+}
+
+async function getPublicDisclosure(
+	book: CapitalBook,
+): Promise<PublicDisclosure> {
+	if (book !== "live") {
+		return { showDollars: true, cutoff: null, delayHours: 0 };
+	}
+	return {
+		showDollars: PUBLIC_SHOW_DOLLARS,
+		cutoff: new Date(Date.now() - PUBLIC_POSITION_DELAY_HOURS * 3_600_000),
+		delayHours: PUBLIC_POSITION_DELAY_HOURS,
+	};
+}
+
+/** Latest fill per stock, used to hold back a whole position after an add/trim. */
+async function loadLatestFillTimes(
+	book: CapitalBook,
+): Promise<Map<number, Date>> {
+	const rows = await db
+		.select({
+			stockId: capitalFills.stockId,
+			occurredAt: capitalFills.occurredAt,
+		})
+		.from(capitalFills)
+		.where(eq(capitalFills.book, book));
+	const latest = new Map<number, Date>();
+	for (const row of rows) {
+		const current = latest.get(row.stockId);
+		if (!current || row.occurredAt > current) {
+			latest.set(row.stockId, row.occurredAt);
+		}
+	}
+	return latest;
+}
+
+function isDisclosable(
+	stockId: number,
+	latestFills: Map<number, Date> | null,
+	cutoff: Date | null,
+): boolean {
+	if (!cutoff) return true;
+	const last = latestFills?.get(stockId);
+	return !last || last.getTime() <= cutoff.getTime();
+}
+
+/**
+ * A completed trade term, replayed from the fill ledger. `capital_positions`
+ * keeps a row after a full close (shares 0, realized P/L accumulated), but it
+ * clears entry/stop/target and cannot attribute that P/L to one term when the
+ * stock has been traded more than once, so fills are the source of truth.
+ */
+interface ClosedTerm {
+	stockId: number;
+	openedAt: Date;
+	closedAt: Date;
+	realized: bigint;
+	totalBuy: bigint;
+	exitReason: string | null;
+	closingFillId: string;
+}
+
+async function loadClosedTerms(book: CapitalBook): Promise<ClosedTerm[]> {
+	const fills = await db
+		.select({
+			id: capitalFills.id,
+			stockId: capitalFills.stockId,
+			side: capitalFills.side,
+			shares: capitalFills.shares,
+			notional: capitalFills.notional,
+			fees: capitalFills.fees,
+			exitReason: capitalFills.exitReason,
+			occurredAt: capitalFills.occurredAt,
+		})
+		.from(capitalFills)
+		.where(eq(capitalFills.book, book))
+		.orderBy(capitalFills.occurredAt, capitalFills.recordedAt);
+	const terms: ClosedTerm[] = [];
+	const open = new Map<
+		number,
+		{
+			openedAt: Date;
+			shares: number;
+			cost: bigint;
+			totalBuy: bigint;
+			realized: bigint;
+		}
+	>();
+	for (const fill of fills) {
+		if (fill.side === "buy") {
+			let state = open.get(fill.stockId);
+			if (!state || state.shares <= 0) {
+				state = {
+					openedAt: fill.occurredAt,
+					shares: 0,
+					cost: 0n,
+					totalBuy: 0n,
+					realized: 0n,
+				};
+			}
+			const cost = parseMoney(fill.notional) + parseMoney(fill.fees);
+			state.shares += fill.shares;
+			state.cost += cost;
+			state.totalBuy += cost;
+			open.set(fill.stockId, state);
+			continue;
+		}
+		const state = open.get(fill.stockId);
+		if (!state || state.shares <= 0) continue;
+		const sold = Math.min(fill.shares, state.shares);
+		const removed =
+			sold >= state.shares
+				? state.cost
+				: (state.cost * BigInt(sold)) / BigInt(state.shares);
+		state.realized +=
+			parseMoney(fill.notional) - parseMoney(fill.fees) - removed;
+		state.shares -= sold;
+		state.cost -= removed;
+		if (state.shares > 0) {
+			open.set(fill.stockId, state);
+			continue;
+		}
+		terms.push({
+			stockId: fill.stockId,
+			openedAt: state.openedAt,
+			closedAt: fill.occurredAt,
+			realized: state.realized,
+			totalBuy: state.totalBuy,
+			exitReason: fill.exitReason,
+			closingFillId: fill.id,
+		});
+		open.delete(fill.stockId);
+	}
+	return terms;
+}
+
+/** Only closed trades are public: no entries or live positions are exposed. */
+async function loadPublicClosedBook(
+	book: CapitalBook,
+	stockMap: Map<number, { name: string; acronym: string }>,
+	cutoff: Date | null,
+	showDollars: boolean,
+): Promise<{
+	closedPositions: CapitalPublicClosedPosition[];
+	trades: CapitalPublicTrade[];
+	tradesTotal: number;
+}> {
+	const terms = (await loadClosedTerms(book)).filter(
+		(term) => !cutoff || term.closedAt.getTime() <= cutoff.getTime(),
+	);
+	const closedPositions = terms
+		.map((term) => {
+			const stock = stockMap.get(term.stockId);
+			return {
+				stockId: term.stockId,
+				name: stock?.name ?? `Stock #${term.stockId}`,
+				acronym: stock?.acronym ?? `#${term.stockId}`,
+				openedAtIso: term.openedAt.toISOString(),
+				closedAtIso: term.closedAt.toISOString(),
+				holdingDays: daysBetween(term.openedAt, term.closedAt),
+				realizedPnl: showDollars ? formatMoney(term.realized) : "0",
+				realizedPct:
+					term.totalBuy > 0n
+						? (moneyToNumber(term.realized) / moneyToNumber(term.totalBuy)) *
+							100
+						: null,
+				exitReason: term.exitReason,
+			};
+		})
+		.sort((a, b) => b.closedAtIso.localeCompare(a.closedAtIso));
+
+	const closingIds = terms.map((term) => term.closingFillId);
+	const fillRows = closingIds.length
+		? await db
+				.select()
+				.from(capitalFills)
+				.where(inArray(capitalFills.id, closingIds))
+		: [];
+	const fillById = new Map(fillRows.map((fill) => [fill.id, fill]));
+	const trades = closingIds
+		.map((id) => fillById.get(id))
+		.filter((fill): fill is NonNullable<typeof fill> => Boolean(fill))
+		.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
+		.map((fill) => toPublicTrade(fill, stockMap, showDollars));
+	return { closedPositions, trades, tradesTotal: trades.length };
+}
+
 async function loadHoldings(
 	book: CapitalBook,
 	stockMap: Map<number, { name: string; acronym: string }>,
+	cutoff: Date | null = null,
+	showDollars = true,
 ): Promise<CapitalPublicHolding[]> {
+	const latestFills = cutoff ? await loadLatestFillTimes(book) : null;
 	const positions = await db
 		.select({
 			stockId: capitalPositions.stockId,
@@ -321,12 +533,14 @@ async function loadHoldings(
 		.where(eq(capitalPositions.book, book));
 
 	let total = 0;
-	const valued = positions.map((position) => {
-		const price = parseMoney(asString(position.price));
-		const value = price * BigInt(position.shares);
-		total += Number(value);
-		return { ...position, price: asString(position.price), value };
-	});
+	const valued = positions
+		.filter((position) => isDisclosable(position.stockId, latestFills, cutoff))
+		.map((position) => {
+			const price = parseMoney(asString(position.price));
+			const value = price * BigInt(position.shares);
+			total += Number(value);
+			return { ...position, price: asString(position.price), value };
+		});
 
 	return valued
 		.filter((position) => position.shares > 0)
@@ -336,9 +550,10 @@ async function loadHoldings(
 				stockId: position.stockId,
 				name: stock?.name ?? `Stock #${position.stockId}`,
 				acronym: stock?.acronym ?? `#${position.stockId}`,
-				shares: position.shares,
+				shares: showDollars ? position.shares : 0,
 				price: position.price,
-				value: formatMoney(position.value),
+				value: showDollars ? formatMoney(position.value) : "0",
+				// Percentage weights stay accurate even when sizes are hidden.
 				weightPct: total > 0 ? (Number(position.value) / total) * 100 : 0,
 			};
 		})
@@ -349,7 +564,10 @@ async function loadPositions(
 	book: CapitalBook,
 	stockMap: Map<number, { name: string; acronym: string }>,
 	navTotalValue: bigint,
+	cutoff: Date | null = null,
+	showDollars = true,
 ): Promise<CapitalPositionView[]> {
+	const latestFills = cutoff ? await loadLatestFillTimes(book) : null;
 	const rows = await db
 		.select({
 			stockId: capitalPositions.stockId,
@@ -370,7 +588,10 @@ async function loadPositions(
 		.where(eq(capitalPositions.book, book));
 
 	return rows
-		.filter((row) => row.shares > 0)
+		.filter(
+			(row) =>
+				row.shares > 0 && isDisclosable(row.stockId, latestFills, cutoff),
+		)
 		.map((row) => {
 			const stock = stockMap.get(row.stockId);
 			const price = parseMoney(asString(row.price));
@@ -385,24 +606,26 @@ async function loadPositions(
 				stockId: row.stockId,
 				stockName: stock?.name ?? `Stock #${row.stockId}`,
 				acronym: stock?.acronym ?? `#${row.stockId}`,
-				shares: row.shares,
-				averageCost: formatMoney(averageCost),
+				shares: showDollars ? row.shares : 0,
+				averageCost: showDollars ? formatMoney(averageCost) : "0",
+				// The live market price is public data and stays visible.
 				price: formatMoney(price),
-				costBasis: formatMoney(costBasis),
-				marketValue: formatMoney(marketValue),
-				unrealizedPnl: formatMoney(unrealized),
+				costBasis: showDollars ? formatMoney(costBasis) : "0",
+				marketValue: showDollars ? formatMoney(marketValue) : "0",
+				unrealizedPnl: showDollars ? formatMoney(unrealized) : "0",
 				unrealizedPnlPct:
 					costBasis > 0n
 						? (moneyToNumber(unrealized) / moneyToNumber(costBasis)) * 100
 						: null,
-				realizedPnl: formatMoney(realized),
+				realizedPnl: showDollars ? formatMoney(realized) : "0",
 				weightPct:
 					navTotalValue > 0n
 						? (moneyToNumber(marketValue) / moneyToNumber(navTotalValue)) * 100
 						: 0,
-				stopPrice: row.stopPrice,
-				targetPrice: row.targetPrice,
-				peakPrice: row.peakPrice,
+				// Exit levels are actionable order-flow detail, not a rate.
+				stopPrice: showDollars ? row.stopPrice : null,
+				targetPrice: showDollars ? row.targetPrice : null,
+				peakPrice: showDollars ? row.peakPrice : null,
 				openedAtIso: iso(row.openedAt),
 			};
 		})
@@ -454,6 +677,7 @@ async function loadLotXirrFlows(
 async function loadPublicInvestors(
 	book: CapitalBook,
 	navPerUnit: bigint,
+	showDollars = true,
 ): Promise<CapitalPublicInvestor[]> {
 	// Public rows carry metrics only (no name), so they are anonymous by
 	// construction. Paper lists its seeded test investors; live lists only
@@ -484,6 +708,14 @@ async function loadPublicInvestors(
 	);
 
 	return investors
+		.filter((investor) =>
+			lots.some(
+				(lot) =>
+					lot.investorId === investor.id &&
+					lot.status === "active" &&
+					parseMoney(lot.principal) > 0n,
+			),
+		)
 		.map((investor) => {
 			const investorLots = lots.filter(
 				(lot) => lot.investorId === investor.id && lot.status === "active",
@@ -517,9 +749,9 @@ async function loadPublicInvestors(
 					: null;
 			const days = earliest ? daysBetween(earliest, now) : null;
 			return {
-				principal: formatMoney(principal),
-				currentValue: formatMoney(currentValue),
-				totalProfit: formatMoney(totalProfit),
+				principal: showDollars ? formatMoney(principal) : "0",
+				currentValue: showDollars ? formatMoney(currentValue) : "0",
+				totalProfit: showDollars ? formatMoney(totalProfit) : "0",
 				totalReturnPct,
 				simpleAnnualizedPct:
 					totalReturnPct !== null && days && days >= 1
@@ -528,11 +760,11 @@ async function loadPublicInvestors(
 				xirrPct: computeXirr(flows),
 			};
 		})
-		.filter((row) => parseMoney(row.principal) > 0n)
-		.sort(
-			(a, b) =>
-				moneyToNumber(parseMoney(b.currentValue)) -
-				moneyToNumber(parseMoney(a.currentValue)),
+		.sort((a, b) =>
+			showDollars
+				? moneyToNumber(parseMoney(b.currentValue)) -
+					moneyToNumber(parseMoney(a.currentValue))
+				: (b.totalReturnPct ?? -Infinity) - (a.totalReturnPct ?? -Infinity),
 		);
 }
 
@@ -569,17 +801,25 @@ function buildPagination(input: {
 	};
 }
 
-async function countCapitalFills(book: CapitalBook): Promise<number> {
+async function countCapitalFills(
+	book: CapitalBook,
+	cutoff: Date | null = null,
+): Promise<number> {
 	const [row] = await db
 		.select({ total: sql<number>`COUNT(*)` })
 		.from(capitalFills)
-		.where(eq(capitalFills.book, book));
+		.where(
+			cutoff
+				? and(eq(capitalFills.book, book), lte(capitalFills.occurredAt, cutoff))
+				: eq(capitalFills.book, book),
+		);
 	return Number(row?.total ?? 0);
 }
 
 function toPublicTrade(
 	fill: typeof capitalFills.$inferSelect,
 	stockMap: Map<number, { name: string; acronym: string }>,
+	showDollars = true,
 ): CapitalPublicTrade {
 	const stock = stockMap.get(fill.stockId);
 	return {
@@ -588,29 +828,14 @@ function toPublicTrade(
 		name: stock?.name ?? `Stock #${fill.stockId}`,
 		acronym: stock?.acronym ?? `#${fill.stockId}`,
 		side: fill.side === "sell" ? "sell" : "buy",
-		shares: fill.shares,
+		// Side/price/time remain as proof of execution; size is the signal.
+		shares: showDollars ? fill.shares : 0,
 		price: fill.price,
-		notional: fill.notional,
+		notional: showDollars ? fill.notional : "0",
 		exitReason: fill.exitReason,
-		fees: fill.fees,
+		fees: showDollars ? fill.fees : "0",
 		occurredAtIso: fill.occurredAt.toISOString(),
 	};
-}
-
-async function loadPublicTrades(
-	book: CapitalBook,
-	stockMap: Map<number, { name: string; acronym: string }>,
-	limit = CAPITAL_TRADES_PAGE_SIZE,
-	offset = 0,
-): Promise<CapitalPublicTrade[]> {
-	const fills = await db
-		.select()
-		.from(capitalFills)
-		.where(eq(capitalFills.book, book))
-		.orderBy(desc(capitalFills.occurredAt))
-		.limit(limit)
-		.offset(offset);
-	return fills.map((fill) => toPublicTrade(fill, stockMap));
 }
 
 function toCapitalFillView(
@@ -654,21 +879,24 @@ function toCapitalFillView(
 	};
 }
 
-/** One page of a book's public fill history, newest first. */
+/** One page of a book's public *closing* fills, newest first. */
 export async function getCapitalPublicTrades(
 	book: CapitalBook,
 	input: { page?: number; pageSize?: number } = {},
 ): Promise<CapitalPublicTradesPage> {
 	const { page, pageSize, offset } = normalizePage(input);
 	const stockMap = await loadStockNameMap();
-	const [trades, total] = await Promise.all([
-		loadPublicTrades(book, stockMap, pageSize, offset),
-		countCapitalFills(book),
-	]);
+	const disclosure = await getPublicDisclosure(book);
+	const { trades, tradesTotal } = await loadPublicClosedBook(
+		book,
+		stockMap,
+		disclosure.cutoff,
+		disclosure.showDollars,
+	);
 	return {
 		success: true,
-		trades,
-		pagination: buildPagination({ page, pageSize, total }),
+		trades: trades.slice(offset, offset + pageSize),
+		pagination: buildPagination({ page, pageSize, total: tradesTotal }),
 	};
 }
 
@@ -676,8 +904,38 @@ export async function getCapitalPublicTrades(
  * positions are sampled evenly down to this many minute marks. */
 const POSITION_PNL_MAX_POINTS = 1440;
 
+/** One position term for a stock, replayed from its fills. */
+interface StockTerm {
+	openedAt: Date;
+	/** Null for the term that is still open. */
+	closedAt: Date | null;
+}
+
+/** Splits one stock's fills (oldest first) into flat-to-flat position terms. */
+function stockTerms(
+	fills: ReadonlyArray<{ side: string; shares: number; occurredAt: Date }>,
+): StockTerm[] {
+	const terms: StockTerm[] = [];
+	let held = 0;
+	let openedAt: Date | null = null;
+	for (const fill of fills) {
+		if (fill.side === "buy") {
+			if (held === 0) openedAt = fill.occurredAt;
+			held += fill.shares;
+		} else if (held > 0 && openedAt) {
+			held = Math.max(0, held - fill.shares);
+			if (held === 0) {
+				terms.push({ openedAt, closedAt: fill.occurredAt });
+				openedAt = null;
+			}
+		}
+	}
+	if (openedAt && held > 0) terms.push({ openedAt, closedAt: null });
+	return terms;
+}
+
 /**
- * Minute-by-minute unrealized P/L for one open position since it opened.
+ * Minute-by-minute unrealized P/L for one position term.
  *
  * There is no per-position snapshot series to read, so the marks are rebuilt
  * from the stock's 1-minute candle closes: fills since the position opened
@@ -685,10 +943,15 @@ const POSITION_PNL_MAX_POINTS = 1440;
  * `applyCapitalFill` maintains them (buys add notional + fees, sells remove
  * cost at the average), and each minute's unrealized P/L is
  * `held shares × close − cost basis` at that point in the replay.
+ *
+ * The public view serves closed terms only, after the disclosure delay and
+ * only when dollar figures are public. The desk view serves the open term
+ * (falling back to the last closed one) with no filtering.
  */
-export async function getCapitalPublicPositionPnlHistory(
+async function buildPositionPnlHistory(
 	book: CapitalBook,
 	stockId: number,
+	mode: "public" | "admin",
 ): Promise<CapitalPositionPnlHistory> {
 	const stockMap = await loadStockNameMap();
 	const stock = stockMap.get(stockId);
@@ -698,31 +961,19 @@ export async function getCapitalPublicPositionPnlHistory(
 		stockName: stock?.name ?? `Stock #${stockId}`,
 		acronym: stock?.acronym ?? `#${stockId}`,
 	};
-	const [position] = await db
-		.select({
-			shares: capitalPositions.shares,
-			openedAt: capitalPositions.openedAt,
-			entryPrice: capitalPositions.entryPrice,
-		})
-		.from(capitalPositions)
-		.where(
-			and(
-				eq(capitalPositions.book, book),
-				eq(capitalPositions.stockId, stockId),
-			),
-		)
-		.limit(1);
-	if (!position || position.shares <= 0) {
-		return {
-			...identity,
-			success: false,
-			openedAtIso: iso(position?.openedAt),
-			entryPrice: position?.entryPrice ?? null,
-			currentPrice: null,
-			sampled: false,
-			points: [],
-			warnings: ["No open position for this stock."],
-		};
+	const deny = (warning: string): CapitalPositionPnlHistory => ({
+		...identity,
+		success: false,
+		openedAtIso: null,
+		entryPrice: null,
+		currentPrice: null,
+		sampled: false,
+		points: [],
+		warnings: [warning],
+	});
+	const disclosure = mode === "public" ? await getPublicDisclosure(book) : null;
+	if (disclosure && !disclosure.showDollars) {
+		return deny("Detailed position P/L history is private.");
 	}
 
 	const fills = await db
@@ -730,36 +981,37 @@ export async function getCapitalPublicPositionPnlHistory(
 		.from(capitalFills)
 		.where(and(eq(capitalFills.book, book), eq(capitalFills.stockId, stockId)))
 		.orderBy(capitalFills.occurredAt, capitalFills.recordedAt);
-
-	// The current term starts at the first buy after the stock was last flat.
-	// `capital_positions.opened_at` records the same instant; the replay only
-	// fills in for older rows where it was never stamped.
-	let held = 0;
-	let termOpenedAt: Date | null = null;
-	for (const fill of fills) {
-		if (fill.side === "buy") {
-			if (held === 0) termOpenedAt = fill.occurredAt;
-			held += fill.shares;
-		} else {
-			held = Math.max(0, held - fill.shares);
-		}
+	const terms = stockTerms(fills);
+	const eligible = disclosure
+		? terms.filter(
+				(term) =>
+					term.closedAt !== null &&
+					(!disclosure.cutoff ||
+						term.closedAt.getTime() <= disclosure.cutoff.getTime()),
+			)
+		: terms;
+	const term =
+		mode === "admin" && eligible[eligible.length - 1]?.closedAt === null
+			? eligible[eligible.length - 1]
+			: [...eligible]
+					.reverse()
+					.find((candidate) => candidate.closedAt !== null);
+	if (!term) {
+		return deny(
+			mode === "public"
+				? "This position is still open — history is published after it closes."
+				: "No position for this stock.",
+		);
 	}
-	const openedAt = position.openedAt ?? termOpenedAt;
-	if (!openedAt) {
-		return {
-			...identity,
-			success: false,
-			openedAtIso: null,
-			entryPrice: position.entryPrice ?? null,
-			currentPrice: null,
-			sampled: false,
-			points: [],
-			warnings: ["The opening fill for this position could not be found."],
-		};
-	}
+	const openedAt = term.openedAt;
+	const closedAt = term.closedAt ?? new Date();
 	const termFills = fills.filter(
-		(fill) => fill.occurredAt.getTime() >= openedAt.getTime(),
+		(fill) =>
+			fill.occurredAt.getTime() >= openedAt.getTime() &&
+			fill.occurredAt.getTime() <= closedAt.getTime(),
 	);
+	const entryPrice =
+		termFills.find((fill) => fill.side === "buy")?.price ?? null;
 
 	const candles = await db
 		.select({
@@ -772,6 +1024,7 @@ export async function getCapitalPublicPositionPnlHistory(
 				eq(capitalMarketCandles.stockId, stockId),
 				eq(capitalMarketCandles.intervalMinutes, 1),
 				gte(capitalMarketCandles.bucketStart, floorToUtcBucket(openedAt, 1)),
+				lte(capitalMarketCandles.bucketStart, closedAt),
 			),
 		)
 		.orderBy(capitalMarketCandles.bucketStart);
@@ -845,7 +1098,7 @@ export async function getCapitalPublicPositionPnlHistory(
 		...identity,
 		success: true,
 		openedAtIso: openedAt.toISOString(),
-		entryPrice: position.entryPrice ?? null,
+		entryPrice,
 		currentPrice: displayPoints[displayPoints.length - 1]?.price ?? null,
 		sampled,
 		points: displayPoints,
@@ -853,11 +1106,36 @@ export async function getCapitalPublicPositionPnlHistory(
 	};
 }
 
+export function getCapitalPublicPositionPnlHistory(
+	book: CapitalBook,
+	stockId: number,
+): Promise<CapitalPositionPnlHistory> {
+	return buildPositionPnlHistory(book, stockId, "public");
+}
+
+export function getCapitalAdminPositionPnlHistory(
+	book: CapitalBook,
+	stockId: number,
+): Promise<CapitalPositionPnlHistory> {
+	return buildPositionPnlHistory(book, stockId, "admin");
+}
+
+/** NAV-per-unit series for the desk chart, at one granularity. */
+export function getCapitalAdminPerformance(
+	book: CapitalBook,
+	granularity: CapitalPerformanceGranularity = "hourly",
+): Promise<CapitalPerformancePoint[]> {
+	return loadPerformance(
+		book,
+		granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
+		granularity,
+	);
+}
+
 export async function getCapitalSummary(book: CapitalBook): Promise<{
 	summary: CapitalSummary;
 	stockMap: Map<number, { name: string; acronym: string }>;
 }> {
-	const config = await getCapitalConfig(book);
 	const bookRow = await db
 		.select()
 		.from(capitalBooks)
@@ -920,7 +1198,7 @@ export async function getCapitalSummary(book: CapitalBook): Promise<{
 			asOfIso: new Date().toISOString(),
 			inceptionIso: iso(start),
 			daysRunning: days,
-			aum: config.publicShowAum ? formatMoney(nav.totalValue) : "0",
+			aum: formatMoney(nav.totalValue),
 			positionsValue: formatMoney(nav.positionsValue),
 			navPerUnit: formatMoney(nav.navPerUnit),
 			unitsOutstanding: formatUnits(nav.units),
@@ -946,48 +1224,53 @@ export async function getCapitalPublicOverview(
 	granularity: CapitalPerformanceGranularity = "daily",
 ): Promise<CapitalPublicOverview> {
 	const config = await getCapitalConfig(book);
+	const disclosure = await getPublicDisclosure(book);
+	const showDollars = disclosure.showDollars;
 	const { summary, stockMap } = await getCapitalSummary(book);
 	const { nav } = await loadNav(book);
-	const [performance, holdings, trades, tradesTotal, positions, investors] =
-		await Promise.all([
-			loadPerformance(
-				book,
-				granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
-				granularity,
-			),
-			config.publicShowHoldings
-				? loadHoldings(book, stockMap)
-				: Promise.resolve([] as CapitalPublicHolding[]),
-			config.publicShowTrades
-				? loadPublicTrades(book, stockMap)
-				: Promise.resolve([] as CapitalPublicTrade[]),
-			config.publicShowTrades ? countCapitalFills(book) : Promise.resolve(0),
-			loadPositions(book, stockMap, nav.totalValue),
-			loadPublicInvestors(book, nav.navPerUnit),
-		]);
+	const [performance, closedBook, investors] = await Promise.all([
+		loadPerformance(
+			book,
+			granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
+			granularity,
+		),
+		loadPublicClosedBook(book, stockMap, disclosure.cutoff, showDollars),
+		loadPublicInvestors(book, nav.navPerUnit, showDollars),
+	]);
 
 	return {
 		success: true,
 		summary: {
 			...summary,
-			aum: config.publicShowAum ? summary.aum : "0",
-			// Cash and deployed capital are components of AUM; hide them with AUM.
-			positionsValue: config.publicShowAum ? summary.positionsValue : "0",
-			cash: config.publicShowAum ? summary.cash : "0",
-			cumulativeFees: config.publicShowFees ? summary.cumulativeFees : "0",
+			aum: showDollars ? summary.aum : "0",
+			// Cash and deployed capital are components of AUM; hide them with it.
+			positionsValue: showDollars ? summary.positionsValue : "0",
+			cash: showDollars ? summary.cash : "0",
+			investedCapital: showDollars ? summary.investedCapital : "0",
+			// Units × unit price would reconstruct AUM, so hide the unit count too.
+			unitsOutstanding: showDollars ? summary.unitsOutstanding : "0",
+			cumulativePayouts: showDollars ? summary.cumulativePayouts : "0",
+			cumulativeFees: showDollars ? summary.cumulativeFees : "0",
 		},
 		flags: {
-			showAum: config.publicShowAum,
-			showTrades: config.publicShowTrades,
-			showHoldings: config.publicShowHoldings,
-			showFees: config.publicShowFees,
+			showAum: showDollars,
+			showTrades: true,
+			// Open positions are never public: only completed trades are listed.
+			showHoldings: false,
+			showFees: showDollars,
+			showDollarFigures: showDollars,
+			positionDelayHours: disclosure.delayHours,
 		},
-		performance,
-		holdings,
-		positions,
+		// NAV history is a rate series; its AUM column is not.
+		performance: showDollars
+			? performance
+			: performance.map((point) => ({ ...point, aum: null })),
+		// Open positions are never public: only completed trades are listed.
+		holdings: [] as CapitalPublicHolding[],
+		closedPositions: closedBook.closedPositions,
 		investors,
-		trades,
-		tradesTotal,
+		trades: closedBook.trades.slice(0, CAPITAL_TRADES_PAGE_SIZE),
+		tradesTotal: closedBook.tradesTotal,
 		feeSchedule: [
 			{ frequency: "daily", label: "Daily", feeBps: config.feeRateDailyBps },
 			{ frequency: "weekly", label: "Weekly", feeBps: config.feeRateWeeklyBps },
@@ -1014,7 +1297,10 @@ function toContactView(
 		tornId: contact.tornId,
 		discordId: contact.discordId,
 		name: contact.name,
-		role: contact.role === "primary" ? "primary" : "viewer",
+		role:
+			contact.role === "primary" || contact.role === "admin"
+				? contact.role
+				: "viewer",
 	};
 }
 
@@ -1049,6 +1335,10 @@ function toInvestorView(
 export async function getInvestorPortfolio(
 	book: CapitalBook,
 	investorId: string,
+	shared?: {
+		navPerUnit: bigint;
+		performance: CapitalPerformancePoint[];
+	},
 ): Promise<CapitalInvestorPortfolio> {
 	const [investor] = await db
 		.select()
@@ -1067,6 +1357,7 @@ export async function getInvestorPortfolio(
 			withdrawals: [],
 			performance: [],
 			warnings: ["Investor not found."],
+			portfolios: [],
 		};
 	}
 
@@ -1105,7 +1396,9 @@ export async function getInvestorPortfolio(
 		)
 		.orderBy(desc(capitalWithdrawalRequests.requestedAt));
 
-	const { nav } = await loadNav(book);
+	const { nav } = shared
+		? { nav: { navPerUnit: shared.navPerUnit } }
+		: await loadNav(book);
 	const now = new Date();
 	const flowsByLot = await loadLotXirrFlows(lots, nav.navPerUnit, now);
 	const investorView = toInvestorView(investor, contacts);
@@ -1275,8 +1568,71 @@ export async function getInvestorPortfolio(
 		lots: lotViews,
 		payouts: payoutViews,
 		withdrawals: withdrawalViews,
-		performance: await loadPerformance(book, 90),
+		performance: shared?.performance ?? (await loadPerformance(book, 90)),
 		warnings: [],
+		portfolios: [],
+	};
+}
+
+/**
+ * Builds the multi-portfolio view: every investor linked to the signed-in
+ * account, personal first. NAV and the fund performance line are fund-wide,
+ * so they are loaded once and shared across the entries.
+ */
+export async function getInvestorPortfolios(
+	book: CapitalBook,
+	linked: Array<{ investorId: string; role: CapitalAccessRole }>,
+): Promise<CapitalInvestorPortfolio> {
+	if (linked.length === 0) {
+		return {
+			success: true,
+			investor: null,
+			totals: null,
+			lots: [],
+			payouts: [],
+			withdrawals: [],
+			performance: await loadPerformance(book, 90),
+			warnings: ["No active investment is linked to this account."],
+			portfolios: [],
+		};
+	}
+
+	const { nav } = await loadNav(book);
+	const performance = await loadPerformance(book, 90);
+	const shared = { navPerUnit: nav.navPerUnit, performance };
+	const results = await Promise.all(
+		linked.map(async (entry) => ({
+			role: entry.role,
+			portfolio: await getInvestorPortfolio(book, entry.investorId, shared),
+		})),
+	);
+	const entries: CapitalPortfolioEntry[] = [];
+	for (const result of results) {
+		if (!result.portfolio.investor) continue;
+		entries.push({
+			investor: result.portfolio.investor,
+			role: result.role,
+			totals: result.portfolio.totals,
+			lots: result.portfolio.lots,
+			payouts: result.portfolio.payouts,
+			withdrawals: result.portfolio.withdrawals,
+			warnings: result.portfolio.warnings,
+		});
+	}
+	const primary = results[0]?.portfolio;
+	const warnings = entries.length
+		? (primary?.warnings ?? [])
+		: ["No active investment is linked to this account."];
+	return {
+		success: true,
+		investor: primary?.investor ?? null,
+		totals: primary?.totals ?? null,
+		lots: primary?.lots ?? [],
+		payouts: primary?.payouts ?? [],
+		withdrawals: primary?.withdrawals ?? [],
+		performance,
+		warnings,
+		portfolios: entries,
 	};
 }
 
@@ -1414,7 +1770,7 @@ export async function addInvestorContact(input: {
 	tornId?: number | null;
 	discordId?: string | null;
 	name?: string | null;
-	role: "primary" | "viewer";
+	role: CapitalContactRole;
 }): Promise<CapitalContactView> {
 	const [contact] = await db
 		.insert(capitalInvestorContacts)
@@ -2091,10 +2447,6 @@ export function toCapitalSettings(
 ): CapitalSettings {
 	return {
 		book: config.book as CapitalBook,
-		publicShowAum: config.publicShowAum,
-		publicShowTrades: config.publicShowTrades,
-		publicShowHoldings: config.publicShowHoldings,
-		publicShowFees: config.publicShowFees,
 		feeRateDailyBps: config.feeRateDailyBps,
 		feeRateWeeklyBps: config.feeRateWeeklyBps,
 		feeRateMonthlyBps: config.feeRateMonthlyBps,

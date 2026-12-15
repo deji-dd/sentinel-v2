@@ -10,12 +10,15 @@ import type {
 import { Elysia, t } from "elysia";
 
 import { env } from "../config/env";
-import { canReadCapital, resolveCapitalAccess } from "../lib/capital-access";
 import {
-	findInvestorByTornId,
+	canReadCapital,
+	type CapitalPortfolioAccess,
+	resolveCapitalAccess,
+} from "../lib/capital-access";
+import {
 	getCapitalAdminOverview,
 	getCapitalPublicOverview,
-	getInvestorPortfolio,
+	getInvestorPortfolios,
 } from "../lib/capital-service";
 import { type AuthUser, resolveAuthSession } from "../middleware/auth";
 
@@ -42,7 +45,7 @@ interface CapitalSocketClient {
 	view: CapitalLiveView;
 	book: CapitalBook;
 	granularity: CapitalPerformanceGranularity;
-	investorId: string | null;
+	portfolios: CapitalPortfolioAccess[];
 	sessionToken: string | undefined;
 	authCheckedAt: number;
 }
@@ -114,15 +117,8 @@ function emptyPortfolio(message: string): CapitalInvestorPortfolio {
 		withdrawals: [],
 		performance: [],
 		warnings: [message],
+		portfolios: [],
 	};
-}
-
-async function resolveInvestorId(user: AuthUser): Promise<string | null> {
-	const access = await resolveCapitalAccess(user, "live", env.DISCORD_USER_ID);
-	if (!canReadCapital(access)) return null;
-	if (access.investorId) return access.investorId;
-	if (access.tornId) return findInvestorByTornId("live", access.tornId);
-	return null;
 }
 
 /**
@@ -142,7 +138,7 @@ async function revalidate(client: CapitalSocketClient): Promise<boolean> {
 
 	const access = await resolveCapitalAccess(user, "live", env.DISCORD_USER_ID);
 	if (!canReadCapital(access)) return false;
-	client.investorId = access.investorId ?? (await resolveInvestorId(user));
+	client.portfolios = access.portfolios;
 	return true;
 }
 
@@ -153,8 +149,8 @@ async function buildSnapshot(
 		case "admin":
 			return getCapitalAdminOverview(client.book);
 		case "portfolio":
-			return client.investorId
-				? getInvestorPortfolio("live", client.investorId)
+			return client.portfolios.length > 0
+				? getInvestorPortfolios("live", client.portfolios)
 				: emptyPortfolio("No active investment is linked to this account.");
 		default:
 			return getCapitalPublicOverview(client.book, client.granularity);
@@ -163,7 +159,9 @@ async function buildSnapshot(
 
 function cacheKey(client: CapitalSocketClient): string {
 	return client.view === "portfolio"
-		? `portfolio:${client.investorId ?? ""}`
+		? `portfolio:${client.portfolios
+				.map((portfolio) => portfolio.investorId)
+				.join(",")}`
 		: `${client.view}:${client.book}:${client.granularity}`;
 }
 
@@ -246,7 +244,7 @@ export const wsCapitalRoutes = new Elysia().ws("/api/ws/capital", {
 			const sessionToken = sessionTokenFromRequest(ws.data.request);
 			const resolved = await resolveAuthSession(sessionToken);
 			const user = resolved.user;
-			let investorId: string | null = null;
+			let portfolios: CapitalPortfolioAccess[] = [];
 
 			if (view === "admin") {
 				if (!isOwner(user)) {
@@ -267,7 +265,7 @@ export const wsCapitalRoutes = new Elysia().ws("/api/ws/capital", {
 					ws.close(1008, "Capital access denied");
 					return;
 				}
-				investorId = await resolveInvestorId(user);
+				portfolios = access.portfolios;
 			}
 
 			const client: CapitalSocketClient = {
@@ -275,7 +273,7 @@ export const wsCapitalRoutes = new Elysia().ws("/api/ws/capital", {
 				view,
 				book,
 				granularity,
-				investorId,
+				portfolios,
 				sessionToken,
 				authCheckedAt: Date.now(),
 			};

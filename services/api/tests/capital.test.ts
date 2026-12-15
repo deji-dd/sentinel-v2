@@ -8,6 +8,7 @@ import {
 	capitalDepositStateId,
 	capitalFills,
 	capitalInvestments,
+	capitalInvestorContacts,
 	capitalInvestors,
 	capitalMarketCandles,
 	capitalNavSnapshots,
@@ -64,7 +65,9 @@ afterAll(async () => {
 	}
 	await updateCapitalConfig(
 		"paper",
-		{ publicShowHoldings: true, minEntryScore: 65 },
+		{
+			minEntryScore: 65,
+		},
 		null,
 	);
 	await resetCapitalPaperBook("150000000000", null);
@@ -127,7 +130,7 @@ describe("capital API", () => {
 			warnings: string[];
 			trades: unknown[];
 			holdings: unknown[];
-			positions: unknown[];
+			closedPositions: unknown[];
 			investors: unknown[];
 		};
 		expect(body.success).toBe(true);
@@ -137,7 +140,7 @@ describe("capital API", () => {
 		);
 		expect(Array.isArray(body.trades)).toBe(true);
 		expect(Array.isArray(body.holdings)).toBe(true);
-		expect(Array.isArray(body.positions)).toBe(true);
+		expect(Array.isArray(body.closedPositions)).toBe(true);
 		expect(Array.isArray(body.investors)).toBe(true);
 		for (const investor of body.investors) {
 			expect((investor as Record<string, unknown>).displayName).toBeUndefined();
@@ -195,10 +198,17 @@ describe("capital API", () => {
 			expect(response.status).toBe(200);
 			const body = (await response.json()) as {
 				investors: Array<Record<string, unknown>>;
+				flags: { showDollarFigures: boolean; positionDelayHours: number };
 			};
-			const row = body.investors.find((i) => Number(i.principal) === 2_000_000);
-			expect(row).toBeDefined();
-			expect(row?.displayName).toBeUndefined();
+			// The funded operator is listed anonymously; with rates-only
+			// disclosure its dollars are zeroed while its rate remains public.
+			expect(body.flags.showDollarFigures).toBe(false);
+			expect(body.flags.positionDelayHours).toBe(24);
+			expect(body.investors.length).toBeGreaterThan(0);
+			for (const row of body.investors) {
+				expect(row.displayName).toBeUndefined();
+				expect(row.principal).toBe("0");
+			}
 		} finally {
 			if (lotId) {
 				await db
@@ -210,6 +220,62 @@ describe("capital API", () => {
 					.delete(capitalInvestors)
 					.where(eq(capitalInvestors.id, operatorId));
 			}
+		}
+	});
+
+	test("live public disclosure is rates-only and delayed", async () => {
+		const response = await app.handle(
+			new Request("http://localhost/v2/capital/public?book=live"),
+		);
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as {
+			flags: { showDollarFigures: boolean; positionDelayHours: number };
+			summary: {
+				investedCapital: string;
+				cumulativePayouts: string;
+			};
+			closedPositions: Array<{
+				realizedPnl: string;
+				realizedPct: number | null;
+			}>;
+			trades: Array<{ shares: number; notional: string }>;
+		};
+		expect(body.flags.showDollarFigures).toBe(false);
+		expect(body.flags.positionDelayHours).toBe(24);
+		expect(body.summary.investedCapital).toBe("0");
+		expect(body.summary.cumulativePayouts).toBe("0");
+		for (const position of body.closedPositions) {
+			expect(position.realizedPnl).toBe("0");
+		}
+		for (const trade of body.trades) {
+			expect(trade.shares).toBe(0);
+			expect(trade.notional).toBe("0");
+		}
+
+		const history = await app.handle(
+			new Request(
+				"http://localhost/v2/capital/public/positions/1/pnl-history?book=live",
+			),
+		);
+		expect(history.status).toBe(200);
+		const historyBody = (await history.json()) as {
+			success: boolean;
+			warnings: string[];
+		};
+		expect(historyBody.success).toBe(false);
+		expect(historyBody.warnings.join(" ")).toContain("private");
+
+		const trades = await app.handle(
+			new Request("http://localhost/v2/capital/public/trades?book=live&page=1"),
+		);
+		expect(trades.status).toBe(200);
+		const tradesBody = (await trades.json()) as {
+			trades: Array<{ shares: number; notional: string }>;
+		};
+		expect(Array.isArray(tradesBody.trades)).toBe(true);
+		for (const trade of tradesBody.trades) {
+			expect(trade.shares).toBe(0);
+			expect(trade.notional).toBe("0");
 		}
 	});
 
@@ -286,6 +352,501 @@ describe("capital API", () => {
 		}
 	});
 
+	test("a user linked to several investors sees every portfolio on /me", async () => {
+		const suffix = crypto.randomUUID().slice(0, 8);
+		const tornId = 8_000_000 + Math.floor(Math.random() * 900_000);
+		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
+		let personalId: string | null = null;
+		let factionInvestorId: string | null = null;
+		let contactId: string | null = null;
+		let createdUserId: number | null = null;
+		let createdSessionId: string | null = null;
+		try {
+			const [createdUser] = await db
+				.insert(users)
+				.values({
+					discordId: `multi-${suffix}`,
+					username: `multi-${suffix}`,
+					role: "user",
+					tornId,
+				})
+				.returning();
+			if (!createdUser) throw new Error("user fixture failed");
+			createdUserId = createdUser.id;
+			const [session] = await db
+				.insert(userSessions)
+				.values({
+					userId: createdUser.id,
+					expiresAt: new Date(Date.now() + 86_400_000),
+				})
+				.returning();
+			if (!session) throw new Error("session fixture failed");
+			createdSessionId = session.id;
+
+			const [personal] = await db
+				.insert(capitalInvestors)
+				.values({
+					book: "live",
+					kind: "user",
+					displayName: `Personal ${suffix}`,
+					tornId,
+				})
+				.returning();
+			const [faction] = await db
+				.insert(capitalInvestors)
+				.values({
+					book: "live",
+					kind: "faction",
+					displayName: `Faction ${suffix}`,
+					factionId,
+				})
+				.returning();
+			if (!personal || !faction) throw new Error("investor fixture failed");
+			personalId = personal.id;
+			factionInvestorId = faction.id;
+			const [contact] = await db
+				.insert(capitalInvestorContacts)
+				.values({
+					book: "live",
+					investorId: faction.id,
+					tornId,
+					role: "admin",
+				})
+				.returning();
+			contactId = contact?.id ?? null;
+
+			const response = await app.handle(
+				new Request("http://localhost/v2/capital/me", {
+					headers: cookieFor(session.id),
+				}),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				portfolios: Array<{
+					investor: { id: string; kind: string };
+					role: string;
+				}>;
+			};
+			expect(body.portfolios.map((entry) => entry.investor.id)).toEqual([
+				personal.id,
+				faction.id,
+			]);
+			expect(body.portfolios[0]?.role).toBe("investor");
+			expect(body.portfolios[1]?.role).toBe("admin");
+
+			const scoped = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/me/alerts?investorId=${faction.id}`,
+					{ headers: cookieFor(session.id) },
+				),
+			);
+			expect(scoped.status).toBe(200);
+			const scopedBody = (await scoped.json()) as {
+				investorId?: string;
+				preferences: { payoutsEnabled: boolean } | null;
+			};
+			expect(scopedBody.investorId).toBe(faction.id);
+			expect(scopedBody.preferences).not.toBeNull();
+
+			const unrelated = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/me/alerts?investorId=${crypto.randomUUID()}`,
+					{ headers: cookieFor(session.id) },
+				),
+			);
+			expect(unrelated.status).toBe(200);
+			const unrelatedBody = (await unrelated.json()) as {
+				preferences: unknown;
+			};
+			expect(unrelatedBody.preferences).toBeNull();
+		} finally {
+			if (personalId || factionInvestorId) {
+				const ids = [personalId, factionInvestorId].filter((id): id is string =>
+					Boolean(id),
+				);
+				await db
+					.delete(capitalAccess)
+					.where(inArray(capitalAccess.investorId, ids));
+				await db
+					.delete(capitalAlertPreferences)
+					.where(inArray(capitalAlertPreferences.investorId, ids));
+			}
+			if (contactId) {
+				await db
+					.delete(capitalInvestorContacts)
+					.where(eq(capitalInvestorContacts.id, contactId));
+			}
+			if (personalId) {
+				await db
+					.delete(capitalInvestors)
+					.where(eq(capitalInvestors.id, personalId));
+			}
+			if (factionInvestorId) {
+				await db
+					.delete(capitalInvestors)
+					.where(eq(capitalInvestors.id, factionInvestorId));
+			}
+			if (createdSessionId) {
+				await db
+					.delete(userSessions)
+					.where(eq(userSessions.id, createdSessionId));
+			}
+			if (createdUserId !== null) {
+				await db.delete(users).where(eq(users.id, createdUserId));
+			}
+		}
+	});
+
+	test("a faction admin can withdraw from faction lots but a viewer cannot", async () => {
+		const suffix = crypto.randomUUID().slice(0, 8);
+		const tornId = 8_000_000 + Math.floor(Math.random() * 900_000);
+		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
+		let factionInvestorId: string | null = null;
+		let contactId: string | null = null;
+		let lotId: string | null = null;
+		let createdUserId: number | null = null;
+		let createdSessionId: string | null = null;
+		try {
+			const [createdUser] = await db
+				.insert(users)
+				.values({
+					discordId: `faction-${suffix}`,
+					username: `faction-${suffix}`,
+					role: "user",
+					tornId,
+				})
+				.returning();
+			if (!createdUser) throw new Error("user fixture failed");
+			createdUserId = createdUser.id;
+			const [session] = await db
+				.insert(userSessions)
+				.values({
+					userId: createdUser.id,
+					expiresAt: new Date(Date.now() + 86_400_000),
+				})
+				.returning();
+			if (!session) throw new Error("session fixture failed");
+			createdSessionId = session.id;
+
+			const [faction] = await db
+				.insert(capitalInvestors)
+				.values({
+					book: "live",
+					kind: "faction",
+					displayName: `Faction ${suffix}`,
+					factionId,
+				})
+				.returning();
+			if (!faction) throw new Error("investor fixture failed");
+			factionInvestorId = faction.id;
+			const [contact] = await db
+				.insert(capitalInvestorContacts)
+				.values({
+					book: "live",
+					investorId: faction.id,
+					tornId,
+					role: "admin",
+				})
+				.returning();
+			contactId = contact?.id ?? null;
+			const [lot] = await db
+				.insert(capitalInvestments)
+				.values({
+					book: "live",
+					investorId: faction.id,
+					frequency: "weekly",
+					payoutMode: "cash",
+					principal: "5000000",
+					units: "5000000",
+					navAtDeposit: "1",
+					highWaterNav: "1",
+				})
+				.returning();
+			lotId = lot?.id ?? null;
+
+			const asAdmin = await app.handle(
+				new Request("http://localhost/v2/capital/me/withdrawals/quote", {
+					method: "POST",
+					headers: {
+						...cookieFor(session.id),
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ investmentId: lotId }),
+				}),
+			);
+			expect(asAdmin.status).toBe(200);
+
+			if (contactId) {
+				await db
+					.update(capitalInvestorContacts)
+					.set({ role: "viewer" })
+					.where(eq(capitalInvestorContacts.id, contactId));
+			}
+			const asViewer = await app.handle(
+				new Request("http://localhost/v2/capital/me/withdrawals/quote", {
+					method: "POST",
+					headers: {
+						...cookieFor(session.id),
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ investmentId: lotId }),
+				}),
+			);
+			expect(asViewer.status).toBe(403);
+		} finally {
+			if (lotId) {
+				await db
+					.delete(capitalInvestments)
+					.where(eq(capitalInvestments.id, lotId));
+			}
+			if (contactId) {
+				await db
+					.delete(capitalInvestorContacts)
+					.where(eq(capitalInvestorContacts.id, contactId));
+			}
+			if (factionInvestorId) {
+				await db
+					.delete(capitalAccess)
+					.where(eq(capitalAccess.investorId, factionInvestorId));
+				await db
+					.delete(capitalInvestors)
+					.where(eq(capitalInvestors.id, factionInvestorId));
+			}
+			if (createdSessionId) {
+				await db
+					.delete(userSessions)
+					.where(eq(userSessions.id, createdSessionId));
+			}
+			if (createdUserId !== null) {
+				await db.delete(users).where(eq(users.id, createdUserId));
+			}
+		}
+	});
+
+	test("a viewer cannot act on a portfolio using a role from another", async () => {
+		const suffix = crypto.randomUUID().slice(0, 8);
+		const tornId = 8_000_000 + Math.floor(Math.random() * 900_000);
+		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
+		let personalInvestorId: string | null = null;
+		let factionInvestorId: string | null = null;
+		let contactId: string | null = null;
+		let personalLotId: string | null = null;
+		let factionLotId: string | null = null;
+		let createdUserId: number | null = null;
+		let createdSessionId: string | null = null;
+		try {
+			const [createdUser] = await db
+				.insert(users)
+				.values({
+					discordId: `mixed-${suffix}`,
+					username: `mixed-${suffix}`,
+					role: "user",
+					tornId,
+				})
+				.returning();
+			if (!createdUser) throw new Error("user fixture failed");
+			createdUserId = createdUser.id;
+			const [session] = await db
+				.insert(userSessions)
+				.values({
+					userId: createdUser.id,
+					expiresAt: new Date(Date.now() + 86_400_000),
+				})
+				.returning();
+			if (!session) throw new Error("session fixture failed");
+			createdSessionId = session.id;
+
+			// The account owns a personal investor (role investor) and is only a
+			// viewer on the faction portfolio.
+			const [personal] = await db
+				.insert(capitalInvestors)
+				.values({
+					book: "live",
+					kind: "user",
+					displayName: `Personal ${suffix}`,
+					tornId,
+				})
+				.returning();
+			const [faction] = await db
+				.insert(capitalInvestors)
+				.values({
+					book: "live",
+					kind: "faction",
+					displayName: `Faction ${suffix}`,
+					factionId,
+				})
+				.returning();
+			if (!personal || !faction) throw new Error("investor fixture failed");
+			personalInvestorId = personal.id;
+			factionInvestorId = faction.id;
+			const [contact] = await db
+				.insert(capitalInvestorContacts)
+				.values({
+					book: "live",
+					investorId: faction.id,
+					tornId,
+					role: "viewer",
+				})
+				.returning();
+			contactId = contact?.id ?? null;
+			const lotValues = (investorId: string) => ({
+				book: "live" as const,
+				investorId,
+				frequency: "weekly" as const,
+				payoutMode: "cash" as const,
+				principal: "1000000",
+				units: "1000000",
+				navAtDeposit: "1",
+				highWaterNav: "1",
+			});
+			const [personalLot] = await db
+				.insert(capitalInvestments)
+				.values(lotValues(personal.id))
+				.returning();
+			const [factionLot] = await db
+				.insert(capitalInvestments)
+				.values(lotValues(faction.id))
+				.returning();
+			personalLotId = personalLot?.id ?? null;
+			factionLotId = factionLot?.id ?? null;
+
+			const quote = (investmentId: string) =>
+				app.handle(
+					new Request("http://localhost/v2/capital/me/withdrawals/quote", {
+						method: "POST",
+						headers: {
+							...cookieFor(session.id),
+							"content-type": "application/json",
+						},
+						body: JSON.stringify({ investmentId }),
+					}),
+				);
+
+			// The personal lot proves the account's overall role is "investor"…
+			expect((await quote(personalLotId ?? "")).status).toBe(200);
+			// …but it must not carry over to the portfolio where it is a viewer.
+			expect((await quote(factionLotId ?? "")).status).toBe(403);
+
+			const read = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/me/alerts?investorId=${faction.id}`,
+					{ headers: cookieFor(session.id) },
+				),
+			);
+			expect(read.status).toBe(200);
+			const write = await app.handle(
+				new Request("http://localhost/v2/capital/me/alerts", {
+					method: "PUT",
+					headers: {
+						...cookieFor(session.id),
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({
+						investorId: faction.id,
+						payoutsEnabled: false,
+					}),
+				}),
+			);
+			expect(write.status).toBe(403);
+		} finally {
+			if (personalLotId) {
+				await db
+					.delete(capitalInvestments)
+					.where(eq(capitalInvestments.id, personalLotId));
+			}
+			if (factionLotId) {
+				await db
+					.delete(capitalInvestments)
+					.where(eq(capitalInvestments.id, factionLotId));
+			}
+			if (contactId) {
+				await db
+					.delete(capitalInvestorContacts)
+					.where(eq(capitalInvestorContacts.id, contactId));
+			}
+			const investorIds = [personalInvestorId, factionInvestorId].filter(
+				(id): id is string => Boolean(id),
+			);
+			if (investorIds.length > 0) {
+				await db
+					.delete(capitalAlertPreferences)
+					.where(inArray(capitalAlertPreferences.investorId, investorIds));
+				await db
+					.delete(capitalAccess)
+					.where(inArray(capitalAccess.investorId, investorIds));
+				await db
+					.delete(capitalInvestors)
+					.where(inArray(capitalInvestors.id, investorIds));
+			}
+			if (createdSessionId) {
+				await db
+					.delete(userSessions)
+					.where(eq(userSessions.id, createdSessionId));
+			}
+			if (createdUserId !== null) {
+				await db.delete(users).where(eq(users.id, createdUserId));
+			}
+		}
+	});
+
+	test("creating a faction investor records multiple admin contacts", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const suffix = crypto.randomUUID().slice(0, 8);
+		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
+		const adminTornId = 8_000_000 + Math.floor(Math.random() * 900_000);
+		const viewerTornId = adminTornId + 1;
+		let investorId: string | null = null;
+		try {
+			const response = await app.handle(
+				new Request("http://localhost/v2/capital/admin/live/investors", {
+					method: "POST",
+					headers: {
+						...cookieFor(sessionId),
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({
+						kind: "faction",
+						displayName: `Faction investor ${suffix}`,
+						factionId,
+						contacts: [
+							{ tornId: adminTornId, name: "Admin One", role: "admin" },
+							{
+								tornId: viewerTornId,
+								discordId: `viewer-${suffix}`,
+								role: "viewer",
+							},
+						],
+					}),
+				}),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				investor: { id: string; kind: string; factionId: number | null };
+			};
+			investorId = body.investor.id;
+			expect(body.investor.kind).toBe("faction");
+			expect(body.investor.factionId).toBe(factionId);
+
+			const contacts = await db
+				.select({ role: capitalInvestorContacts.role })
+				.from(capitalInvestorContacts)
+				.where(eq(capitalInvestorContacts.investorId, body.investor.id));
+			expect(contacts.map((contact) => contact.role).sort()).toEqual([
+				"admin",
+				"viewer",
+			]);
+		} finally {
+			if (investorId) {
+				await db
+					.delete(capitalAccess)
+					.where(eq(capitalAccess.investorId, investorId));
+				await db
+					.delete(capitalInvestors)
+					.where(eq(capitalInvestors.id, investorId));
+			}
+		}
+	});
+
 	test("capital rejects another dashboard origin", async () => {
 		const blocked = await app.handle(
 			new Request("http://localhost/v2/capital/public", {
@@ -335,7 +896,6 @@ describe("capital API", () => {
 					"content-type": "application/json",
 				},
 				body: JSON.stringify({
-					publicShowHoldings: true,
 					minEntryScore: 70,
 					// Sizing is hardcoded policy now; the API must ignore this.
 					maxPositions: 8,
@@ -345,12 +905,10 @@ describe("capital API", () => {
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as {
 			settings: {
-				publicShowHoldings: boolean;
 				maxPositions: number;
 				minEntryScore: number;
 			};
 		};
-		expect(body.settings.publicShowHoldings).toBe(true);
 		expect(body.settings.minEntryScore).toBe(70);
 		expect(body.settings.maxPositions).toBe(12);
 	});
@@ -960,8 +1518,43 @@ describe("capital API", () => {
 				})),
 			)
 			.returning();
-		const ids = created.map((row) => row.id);
+		const buyIds = created.map((row) => row.id);
+		let sellIds: string[] = [];
 		try {
+			// The desk sees all fills, including entries.
+			const admin = await app.handle(
+				new Request(
+					"http://localhost/v2/capital/admin/paper/fills?page=2&pageSize=2",
+					{ headers: cookieFor(sessionId) },
+				),
+			);
+			expect(admin.status).toBe(200);
+			const adminBody = (await admin.json()) as {
+				fills: Array<{ id: string }>;
+				pagination: { total: number; hasPrevPage: boolean };
+			};
+			expect(adminBody.fills).toHaveLength(1);
+			expect(adminBody.fills[0]?.id).toBe(buyIds[0]);
+			expect(adminBody.pagination.total).toBe(3);
+			expect(adminBody.pagination.hasPrevPage).toBe(true);
+
+			// The public feed only sees fills that closed a position.
+			const sells = await db
+				.insert(capitalFills)
+				.values(
+					[1, 2, 3].map((offset) => ({
+						book: "paper" as const,
+						stockId: 9_000_100 + offset,
+						side: "sell" as const,
+						shares: 10 * offset,
+						price: "11.000000",
+						notional: `${110 * offset}.000000`,
+						source: "manual" as const,
+						occurredAt: new Date(base + offset * 1_000 + 500),
+					})),
+				)
+				.returning();
+			sellIds = sells.map((row) => row.id);
 			const first = await app.handle(
 				new Request(
 					"http://localhost/v2/capital/public/trades?book=paper&page=1&pageSize=2",
@@ -980,7 +1573,7 @@ describe("capital API", () => {
 				};
 			};
 			expect(firstBody.trades).toHaveLength(2);
-			expect(firstBody.trades[0]?.id).toBe(ids[2]);
+			expect(firstBody.trades[0]?.id).toBe(sellIds[2]);
 			expect(firstBody.pagination).toEqual({
 				page: 1,
 				pageSize: 2,
@@ -1000,25 +1593,11 @@ describe("capital API", () => {
 				trades: Array<{ id: string }>;
 			};
 			expect(secondBody.trades).toHaveLength(1);
-			expect(secondBody.trades[0]?.id).toBe(ids[0]);
-
-			const admin = await app.handle(
-				new Request(
-					"http://localhost/v2/capital/admin/paper/fills?page=2&pageSize=2",
-					{ headers: cookieFor(sessionId) },
-				),
-			);
-			expect(admin.status).toBe(200);
-			const adminBody = (await admin.json()) as {
-				fills: Array<{ id: string }>;
-				pagination: { total: number; hasPrevPage: boolean };
-			};
-			expect(adminBody.fills).toHaveLength(1);
-			expect(adminBody.fills[0]?.id).toBe(ids[0]);
-			expect(adminBody.pagination.total).toBe(3);
-			expect(adminBody.pagination.hasPrevPage).toBe(true);
+			expect(secondBody.trades[0]?.id).toBe(sellIds[0]);
 		} finally {
-			await db.delete(capitalFills).where(inArray(capitalFills.id, ids));
+			await db
+				.delete(capitalFills)
+				.where(inArray(capitalFills.id, [...buyIds, ...sellIds]));
 		}
 	});
 
@@ -1237,6 +1816,18 @@ describe("capital API", () => {
 					source: "manual",
 					occurredAt: at(2, 30_000),
 				},
+				// Closes the term: only completed trades have public history.
+				{
+					book: "paper",
+					stockId,
+					side: "sell",
+					shares: 50,
+					price: "9.000000",
+					notional: "450.000000",
+					fees: "0.500000",
+					source: "manual",
+					occurredAt: at(3, 30_000),
+				},
 			]);
 			const candle = (offsetMinutes: number, close: string) => ({
 				stockId,
@@ -1278,19 +1869,128 @@ describe("capital API", () => {
 			expect(body.success).toBe(true);
 			expect(body.stockId).toBe(stockId);
 			expect(body.sampled).toBe(false);
-			expect(body.points).toHaveLength(4);
+			// The closing minute has nothing left open, so the term ends at minute 2.
+			expect(body.points).toHaveLength(3);
 			// Minute 0: 100 × $10.50 − ($1,000 + $1) = $49.
 			expect(Number(body.points[0]?.unrealizedPnl)).toBeCloseTo(49, 4);
 			expect(body.points[0]?.shares).toBe(100);
 			// Minute 2: the 50-share sale lands first — 50 × $12 − $500.50.
 			expect(Number(body.points[2]?.unrealizedPnl)).toBeCloseTo(99.5, 4);
 			expect(body.points[2]?.shares).toBe(50);
-			// Minute 3: 50 × $9 − $500.50 = −$50.50 (below break-even).
-			expect(Number(body.points[3]?.unrealizedPnl)).toBeCloseTo(-50.5, 4);
-			expect(body.points[3]?.unrealizedPnlPct).toBeCloseTo(
-				(-50.5 / 500.5) * 100,
+			expect(body.points[2]?.unrealizedPnlPct).toBeCloseTo(
+				(99.5 / 500.5) * 100,
 				4,
 			);
+		} finally {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
+		}
+	});
+
+	test("an open position's history is desk-only", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const stockId = 9_000_303;
+		const minute = 60_000;
+		const base = Math.floor((Date.now() - 3 * minute) / minute) * minute;
+		const at = (offsetMinutes: number, extraMs = 0) =>
+			new Date(base + offsetMinutes * minute + extraMs);
+		try {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
+			await db.insert(capitalFills).values({
+				book: "paper",
+				stockId,
+				side: "buy",
+				shares: 10,
+				price: "10.000000",
+				notional: "100.000000",
+				fees: "0.000000",
+				source: "manual",
+				occurredAt: at(0, 30_000),
+			});
+			await db.insert(capitalMarketCandles).values([
+				{
+					stockId,
+					intervalMinutes: 1,
+					bucketStart: at(0),
+					open: "10.000000",
+					high: "10.000000",
+					low: "10.000000",
+					close: "10.000000",
+					shares: 1000,
+					investors: 10,
+				},
+				{
+					stockId,
+					intervalMinutes: 1,
+					bucketStart: at(1),
+					open: "11.000000",
+					high: "11.000000",
+					low: "11.000000",
+					close: "11.000000",
+					shares: 1000,
+					investors: 10,
+				},
+			]);
+
+			const publicResponse = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/public/positions/${stockId}/pnl-history?book=paper`,
+				),
+			);
+			expect(publicResponse.status).toBe(200);
+			const publicBody = (await publicResponse.json()) as {
+				success: boolean;
+				warnings: string[];
+			};
+			expect(publicBody.success).toBe(false);
+			expect(publicBody.warnings.join(" ")).toContain("still open");
+
+			const adminResponse = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/admin/paper/positions/${stockId}/pnl-history`,
+					{ headers: cookieFor(sessionId) },
+				),
+			);
+			expect(adminResponse.status).toBe(200);
+			const adminBody = (await adminResponse.json()) as {
+				success: boolean;
+				points: Array<{ shares: number }>;
+			};
+			expect(adminBody.success).toBe(true);
+			expect(adminBody.points.length).toBeGreaterThan(0);
+			expect(adminBody.points[0]?.shares).toBe(10);
+
+			const denied = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/admin/paper/positions/${stockId}/pnl-history`,
+				),
+			);
+			expect(denied.status).toBe(403);
+
+			const performance = await app.handle(
+				new Request(
+					"http://localhost/v2/capital/admin/paper/performance?granularity=hourly",
+					{ headers: cookieFor(sessionId) },
+				),
+			);
+			expect(performance.status).toBe(200);
+			const performanceBody = (await performance.json()) as {
+				success: boolean;
+				performance: unknown[];
+			};
+			expect(performanceBody.success).toBe(true);
+			expect(Array.isArray(performanceBody.performance)).toBe(true);
 		} finally {
 			await db
 				.delete(capitalMarketCandles)

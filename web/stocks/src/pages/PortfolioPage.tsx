@@ -68,6 +68,22 @@ export function PortfolioPage() {
 	const [botUserId, setBotUserId] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [testAlertSent, setTestAlertSent] = useState(false);
+	const [selectedInvestorId, setSelectedInvestorId] = useState("");
+
+	const portfolios = portfolio?.portfolios ?? [];
+	const selected =
+		portfolios.find((entry) => entry.investor.id === selectedInvestorId) ??
+		portfolios[0] ??
+		null;
+	const investor = selected?.investor ?? portfolio?.investor ?? null;
+	const totals = selected?.totals ?? portfolio?.totals;
+	const lots = selected?.lots ?? portfolio?.lots ?? [];
+	const payouts = selected?.payouts ?? portfolio?.payouts ?? [];
+	const withdrawals = selected?.withdrawals ?? portfolio?.withdrawals ?? [];
+	const selectedInvestorKey = selected?.investor.id ?? "";
+	// A viewer has read-only access to that portfolio: no withdrawals or
+	// alert-preference changes.
+	const canManage = !selected || selected.role !== "viewer";
 
 	const { markUpdated } = useCapitalLive<CapitalInvestorPortfolio>({
 		view: "portfolio",
@@ -84,7 +100,8 @@ export function PortfolioPage() {
 		try {
 			const data = await apiFetch<CapitalInvestorPortfolio>("/v2/capital/me");
 			setPortfolio(data);
-			const firstActive = data.lots.find((lot) => lot.status === "active");
+			const primary = data.portfolios[0] ?? data;
+			const firstActive = primary.lots.find((lot) => lot.status === "active");
 			if (firstActive) setLotId((current) => current || firstActive.id);
 			markUpdated();
 		} catch (err) {
@@ -103,22 +120,46 @@ export function PortfolioPage() {
 
 	useEffect(() => {
 		if (authLoading || !authenticated) return;
+		let cancelled = false;
+		const query = selectedInvestorKey
+			? `?investorId=${encodeURIComponent(selectedInvestorKey)}`
+			: "";
 		apiFetch<{
 			success: boolean;
 			preferences: CapitalAlertPreferences | null;
 			delivery: CapitalAlertDeliveryStatus | null;
 			botUserId: string;
-		}>("/v2/capital/me/alerts")
+		}>(`/v2/capital/me/alerts${query}`)
 			.then((data) => {
+				if (cancelled) return;
 				setPreferences(data.preferences);
 				setDelivery(data.delivery);
 				setBotUserId(data.botUserId ?? "");
 			})
 			.catch(() => {
+				if (cancelled) return;
 				setPreferences(null);
 				setDelivery(null);
 			});
-	}, [authLoading, authenticated]);
+		return () => {
+			cancelled = true;
+		};
+	}, [authLoading, authenticated, selectedInvestorKey]);
+
+	// Switching portfolio must not leave a lot (or quote) from the previous one
+	// selected in the withdrawal form.
+	useEffect(() => {
+		const active = lots.filter((lot) => lot.status === "active");
+		setLotId((current) =>
+			active.some((lot) => lot.id === current)
+				? current
+				: (active[0]?.id ?? ""),
+		);
+		setQuote(null);
+		setAmount("");
+		// Only the selected portfolio drives the reset; `lots` is derived from it.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [selectedInvestorKey]);
 
 	const toggleAlertPreference = async (
 		key: "payoutsEnabled" | "returnEnabled" | "digestEnabled",
@@ -132,7 +173,10 @@ export function PortfolioPage() {
 				preferences: CapitalAlertPreferences;
 			}>("/v2/capital/me/alerts", {
 				method: "PUT",
-				body: JSON.stringify({ [key]: value }),
+				body: JSON.stringify({
+					[key]: value,
+					...(selectedInvestorKey ? { investorId: selectedInvestorKey } : {}),
+				}),
 			});
 			setPreferences(data.preferences);
 		} catch (err) {
@@ -184,9 +228,7 @@ export function PortfolioPage() {
 		);
 	}
 
-	const totals = portfolio?.totals;
-	const activeLots =
-		portfolio?.lots.filter((lot) => lot.status === "active") ?? [];
+	const activeLots = lots.filter((lot) => lot.status === "active");
 
 	const requestQuote = async () => {
 		if (!lotId || !amount) return;
@@ -236,15 +278,64 @@ export function PortfolioPage() {
 
 			{error ? <ErrorBanner message={error} /> : null}
 
-			{portfolio?.investor ? (
-				<p className="mb-4 text-sm text-muted-foreground">
-					Signed in as{" "}
-					<span className="font-semibold text-foreground">
-						{portfolio.investor.displayName}
+			{portfolios.length > 1 ? (
+				<div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
+					<Label
+						htmlFor="portfolio-select"
+						className="text-xs text-muted-foreground"
+					>
+						Portfolio
+					</Label>
+					<Select
+						value={selected?.investor.id ?? ""}
+						onValueChange={setSelectedInvestorId}
+					>
+						<SelectTrigger id="portfolio-select" className="w-full sm:max-w-sm">
+							<SelectValue placeholder="Select a portfolio" />
+						</SelectTrigger>
+						<SelectContent>
+							{portfolios.map((entry) => (
+								<SelectItem key={entry.investor.id} value={entry.investor.id}>
+									{entry.investor.displayName} ·{" "}
+									{entry.investor.kind === "faction"
+										? "Faction"
+										: entry.investor.kind === "operator"
+											? "Operator"
+											: entry.investor.kind === "test"
+												? "Test"
+												: "Personal"}
+								</SelectItem>
+							))}
+						</SelectContent>
+					</Select>
+				</div>
+			) : null}
+
+			{investor ? (
+				<p className="mb-4 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+					<span>
+						Signed in as{" "}
+						<span className="font-semibold text-foreground">
+							{investor.displayName}
+						</span>
+						{investor.tornId ? ` · Torn #${investor.tornId}` : ""}
+						{investor.kind === "faction" && investor.factionId
+							? ` · Faction #${investor.factionId}`
+							: ""}
 					</span>
-					{portfolio.investor.tornId
-						? ` · Torn #${portfolio.investor.tornId}`
-						: ""}
+					{selected ? (
+						<StatusBadge
+							tone={
+								selected.role === "admin"
+									? "primary"
+									: selected.role === "investor"
+										? "success"
+										: "neutral"
+							}
+						>
+							{selected.role}
+						</StatusBadge>
+					) : null}
 				</p>
 			) : null}
 
@@ -297,29 +388,40 @@ export function PortfolioPage() {
 					description="Personal updates are sent to your linked Discord account. Each alert links back here so you can change these any time."
 				>
 					{preferences ? (
-						<div className="flex flex-wrap gap-6">
-							<CheckboxField
-								label="Payout alerts — due and paid, including reinvestments"
-								checked={preferences.payoutsEnabled}
-								onCheckedChange={(checked) =>
-									void toggleAlertPreference("payoutsEnabled", checked)
-								}
-							/>
-							<CheckboxField
-								label="Return alerts — total-return milestone crossings"
-								checked={preferences.returnEnabled}
-								onCheckedChange={(checked) =>
-									void toggleAlertPreference("returnEnabled", checked)
-								}
-							/>
-							<CheckboxField
-								label="Daily digest — a morning summary of your position"
-								checked={preferences.digestEnabled}
-								onCheckedChange={(checked) =>
-									void toggleAlertPreference("digestEnabled", checked)
-								}
-							/>
-						</div>
+						<>
+							{canManage ? null : (
+								<p className="mb-2 text-xs text-muted-foreground">
+									Your access to this portfolio is read-only. An admin can
+									change its alert settings.
+								</p>
+							)}
+							<div className="flex flex-wrap gap-6">
+								<CheckboxField
+									label="Payout alerts — due and paid, including reinvestments"
+									checked={preferences.payoutsEnabled}
+									disabled={!canManage}
+									onCheckedChange={(checked) =>
+										void toggleAlertPreference("payoutsEnabled", checked)
+									}
+								/>
+								<CheckboxField
+									label="Return alerts — total-return milestone crossings"
+									checked={preferences.returnEnabled}
+									disabled={!canManage}
+									onCheckedChange={(checked) =>
+										void toggleAlertPreference("returnEnabled", checked)
+									}
+								/>
+								<CheckboxField
+									label="Daily digest — a morning summary of your position"
+									checked={preferences.digestEnabled}
+									disabled={!canManage}
+									onCheckedChange={(checked) =>
+										void toggleAlertPreference("digestEnabled", checked)
+									}
+								/>
+							</div>
+						</>
 					) : (
 						<p className="text-sm text-muted-foreground">
 							Link an investment to this Discord account to receive personal
@@ -471,13 +573,13 @@ export function PortfolioPage() {
 					</SectionCard>
 
 					<SectionCard title="Payout history">
-						{portfolio?.payouts.length ? (
+						{payouts.length ? (
 							<>
 								{/* Mobile (kobosol-style): two-line list rows
 								    that fit the viewport instead of a
 								    horizontally scrolling table. */}
 								<ul className="divide-y divide-border/30 sm:hidden">
-									{portfolio.payouts.map((payout) => (
+									{payouts.map((payout) => (
 										<li
 											key={payout.id}
 											className="flex flex-col gap-2 px-2 py-3"
@@ -514,7 +616,7 @@ export function PortfolioPage() {
 											</TableRow>
 										</TableHeader>
 										<TableBody>
-											{portfolio.payouts.map((payout) => (
+											{payouts.map((payout) => (
 												<TableRow key={payout.id}>
 													<TableCell className="text-xs text-muted-foreground">
 														{isoDate(payout.dueAtIso)}
@@ -546,103 +648,114 @@ export function PortfolioPage() {
 				</div>
 
 				<div className="space-y-4">
-					<SectionCard
-						title="Request a withdrawal"
-						description="A quote shows the performance fee and any loss before anything is paid."
-					>
-						<div className="space-y-3">
-							<div className="space-y-1">
-								<Label className="text-xs text-muted-foreground">Lot</Label>
-								<Select
-									value={lotId}
-									onValueChange={(value) => {
-										setLotId(value);
-										setQuote(null);
-									}}
-								>
-									<SelectTrigger className="w-full">
-										<SelectValue placeholder="Select a lot" />
-									</SelectTrigger>
-									<SelectContent>
-										{activeLots.map((lot) => (
-											<SelectItem key={lot.id} value={lot.id}>
-												{lot.frequency} · {compactMoney(lot.principal)}{" "}
-												principal
-											</SelectItem>
-										))}
-									</SelectContent>
-								</Select>
-							</div>
-							<div className="space-y-1">
-								<Label className="text-xs text-muted-foreground">
-									Amount (USD)
-								</Label>
-								<NumberInput
-									decimals={2}
-									placeholder="1,000,000"
-									value={amount}
-									onValueChange={(value) => {
-										setAmount(value);
-										setQuote(null);
-									}}
-								/>
-							</div>
-							<div className="flex flex-col gap-2 sm:flex-row">
-								<Button
-									variant="secondary"
-									onClick={requestQuote}
-									disabled={busy || !lotId || !amount}
-								>
-									{busy ? <Loader2 className="size-4 animate-spin" /> : null}
-									Get quote
-								</Button>
-								<Button onClick={submitWithdrawal} disabled={busy || !quote}>
-									<Wallet className="size-4" /> Request
-								</Button>
-							</div>
-
-							{quote ? (
-								<div className="space-y-1 rounded-lg border border-border/60 p-3 text-sm">
-									<div className="flex justify-between gap-2">
-										<span className="text-muted-foreground">Gross</span>
-										<span className="tabular">{money(quote.grossValue)}</span>
-									</div>
-									<div className="flex justify-between gap-2">
-										<span className="text-muted-foreground">
-											Performance fee
-										</span>
-										<span className="tabular">
-											{money(quote.performanceFee)}
-										</span>
-									</div>
-									<div className="flex justify-between gap-2">
-										<span className="text-muted-foreground">Exit fee</span>
-										<span className="tabular">{money(quote.exitFee)}</span>
-									</div>
-									{Number(quote.lossAmount) > 0 ? (
-										<div className="flex justify-between gap-2 text-warning">
-											<span>Realised loss</span>
-											<span className="tabular">{money(quote.lossAmount)}</span>
-										</div>
-									) : null}
-									<div className="flex justify-between gap-2 border-t border-border/60 pt-1 font-semibold">
-										<span>Net to you</span>
-										<span className="tabular">{money(quote.netAmount)}</span>
-									</div>
-									{quote.liquidityWarning ? (
-										<p className="text-xs text-warning">
-											{quote.liquidityWarning}
-										</p>
-									) : null}
+					{canManage ? (
+						<SectionCard
+							title="Request a withdrawal"
+							description="A quote shows the performance fee and any loss before anything is paid."
+						>
+							<div className="space-y-3">
+								<div className="space-y-1">
+									<Label className="text-xs text-muted-foreground">Lot</Label>
+									<Select
+										value={lotId}
+										onValueChange={(value) => {
+											setLotId(value);
+											setQuote(null);
+										}}
+									>
+										<SelectTrigger className="w-full">
+											<SelectValue placeholder="Select a lot" />
+										</SelectTrigger>
+										<SelectContent>
+											{activeLots.map((lot) => (
+												<SelectItem key={lot.id} value={lot.id}>
+													{lot.frequency} · {compactMoney(lot.principal)}{" "}
+													principal
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
 								</div>
-							) : null}
-						</div>
-					</SectionCard>
+								<div className="space-y-1">
+									<Label className="text-xs text-muted-foreground">
+										Amount (USD)
+									</Label>
+									<NumberInput
+										decimals={2}
+										placeholder="1,000,000"
+										value={amount}
+										onValueChange={(value) => {
+											setAmount(value);
+											setQuote(null);
+										}}
+									/>
+								</div>
+								<div className="flex flex-col gap-2 sm:flex-row">
+									<Button
+										variant="secondary"
+										onClick={requestQuote}
+										disabled={busy || !lotId || !amount}
+									>
+										{busy ? <Loader2 className="size-4 animate-spin" /> : null}
+										Get quote
+									</Button>
+									<Button onClick={submitWithdrawal} disabled={busy || !quote}>
+										<Wallet className="size-4" /> Request
+									</Button>
+								</div>
+
+								{quote ? (
+									<div className="space-y-1 rounded-lg border border-border/60 p-3 text-sm">
+										<div className="flex justify-between gap-2">
+											<span className="text-muted-foreground">Gross</span>
+											<span className="tabular">{money(quote.grossValue)}</span>
+										</div>
+										<div className="flex justify-between gap-2">
+											<span className="text-muted-foreground">
+												Performance fee
+											</span>
+											<span className="tabular">
+												{money(quote.performanceFee)}
+											</span>
+										</div>
+										<div className="flex justify-between gap-2">
+											<span className="text-muted-foreground">Exit fee</span>
+											<span className="tabular">{money(quote.exitFee)}</span>
+										</div>
+										{Number(quote.lossAmount) > 0 ? (
+											<div className="flex justify-between gap-2 text-warning">
+												<span>Realised loss</span>
+												<span className="tabular">
+													{money(quote.lossAmount)}
+												</span>
+											</div>
+										) : null}
+										<div className="flex justify-between gap-2 border-t border-border/60 pt-1 font-semibold">
+											<span>Net to you</span>
+											<span className="tabular">{money(quote.netAmount)}</span>
+										</div>
+										{quote.liquidityWarning ? (
+											<p className="text-xs text-warning">
+												{quote.liquidityWarning}
+											</p>
+										) : null}
+									</div>
+								) : null}
+							</div>
+						</SectionCard>
+					) : (
+						<SectionCard title="Request a withdrawal">
+							<p className="text-sm text-muted-foreground">
+								Your access to this portfolio is read-only. Ask an admin of this
+								investor to request a withdrawal.
+							</p>
+						</SectionCard>
+					)}
 
 					<SectionCard title="Withdrawal requests">
-						{portfolio?.withdrawals.length ? (
+						{withdrawals.length ? (
 							<ul className="space-y-2 text-sm">
-								{portfolio.withdrawals.map((request) => (
+								{withdrawals.map((request) => (
 									<li
 										key={request.id}
 										className="flex items-center justify-between gap-2"

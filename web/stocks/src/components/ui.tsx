@@ -241,10 +241,12 @@ export function CheckboxField({
 	label,
 	checked,
 	onCheckedChange,
+	disabled = false,
 }: {
 	label: string;
 	checked: boolean;
 	onCheckedChange: (checked: boolean) => void;
+	disabled?: boolean;
 }) {
 	const id = useId();
 	return (
@@ -252,6 +254,7 @@ export function CheckboxField({
 			<Checkbox
 				id={id}
 				checked={checked}
+				disabled={disabled}
 				onCheckedChange={(value) => onCheckedChange(value === true)}
 			/>
 			<span className="text-muted-foreground">{label}</span>
