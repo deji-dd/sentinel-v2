@@ -2,29 +2,17 @@ import {
 	CAPITAL_SHORT_TRACK_DAYS,
 	CAPITAL_TRADES_PAGE_SIZE,
 	type CapitalPerformanceGranularity,
-	type CapitalPositionPnlHistory,
-	type CapitalPositionView,
 	type CapitalPublicOverview,
 	type CapitalPublicTrade,
 	type CapitalPublicTradesPage,
 } from "@sentinel/schemas";
-import {
-	ArrowUpRight,
-	ChevronDown,
-	ChevronRight,
-	TrendingUp,
-} from "lucide-react";
-import { Fragment, lazy, Suspense, useEffect, useState } from "react";
+import { ArrowUpRight, TrendingUp } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
 // Lazy: pull in recharts; keep it out of the initial bundle.
 const PerformanceChart = lazy(() =>
 	import("../components/PerformanceChart").then((m) => ({
 		default: m.PerformanceChart,
-	})),
-);
-const PositionPnlChart = lazy(() =>
-	import("../components/PositionPnlChart").then((m) => ({
-		default: m.PositionPnlChart,
 	})),
 );
 import {
@@ -88,7 +76,6 @@ function BookOverview({ book }: { book: Book }) {
 	const [loading, setLoading] = useState(true);
 	const [granularity, setGranularity] =
 		useState<CapitalPerformanceGranularity>("hourly");
-	const [expandedStockId, setExpandedStockId] = useState<number | null>(null);
 	const [tradesPage, setTradesPage] = useState(1);
 	const [pagedTrades, setPagedTrades] = useState<CapitalPublicTrade[] | null>(
 		null,
@@ -134,7 +121,6 @@ function BookOverview({ book }: { book: Book }) {
 	useEffect(() => {
 		setTradesPage(1);
 		setPagedTrades(null);
-		setExpandedStockId(null);
 	}, [book]);
 
 	useEffect(() => {
@@ -165,12 +151,13 @@ function BookOverview({ book }: { book: Book }) {
 		};
 	}, [book, tradesPage]);
 
-	const togglePosition = (stockId: number) =>
-		setExpandedStockId((current) => (current === stockId ? null : stockId));
-
 	if (loading) return <Spinner label="Loading the fund…" />;
 
 	const summary = data?.summary;
+	const showDollars = data?.flags.showDollarFigures ?? false;
+	const delayHours = data?.flags.positionDelayHours ?? 0;
+	/** Cash figures render as a placeholder while disclosure is rate-only. */
+	const fig = (value: string) => (showDollars ? compactMoney(value) : "—");
 	const shortTrackRecord =
 		summary?.daysRunning !== null &&
 		summary?.daysRunning !== undefined &&
@@ -202,16 +189,20 @@ function BookOverview({ book }: { book: Book }) {
 				</div>
 			) : null}
 
+			{data && book === "live" ? (
+				<p className="mb-4 text-xs text-muted-foreground">
+					{showDollars
+						? `Closed trades and their fills are published after the position closes and a ${delayHours}-hour delay, so open positions cannot be copied in real time.`
+						: `Disclosure is rates-only: performance percentages are public, while cash amounts, position sizes and trade sizes stay private. Only closed trades are shown, after a ${delayHours}-hour delay.`}
+				</p>
+			) : null}
+
 			{summary ? (
 				<>
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 						<StatCard
 							label={data?.flags.showAum ? "Amount Invested" : "AUM (private)"}
-							value={
-								data?.flags.showAum
-									? compactMoney(summary.investedCapital)
-									: "—"
-							}
+							value={data?.flags.showAum ? fig(summary.investedCapital) : "—"}
 							hint="Capital deployed"
 							help="Total capital put in by investors: all deposits minus withdrawals. It is not what the fund is worth today — for that, multiply units by unit price."
 						/>
@@ -283,7 +274,7 @@ function BookOverview({ book }: { book: Book }) {
 						/>
 						<StatCard
 							label="Distributions"
-							value={compactMoney(summary.cumulativePayouts)}
+							value={fig(summary.cumulativePayouts)}
 							hint={
 								data?.flags.showFees
 									? `${compactMoney(summary.cumulativeFees)} performance fees`
@@ -365,176 +356,97 @@ function BookOverview({ book }: { book: Book }) {
 
 					<div className="mt-4">
 						<SectionCard
-							title="Current positions"
-							description="Open fund positions and marked-to-market profit/loss. Select a position to see its unrealized P/L since it opened."
+							title="Closed positions"
+							description={`Completed trades, published after each position closes and a ${delayHours}-hour delay. Return is realized P/L as a percentage of the total buy cost.`}
 						>
-							{data?.positions.length ? (
+							{data?.closedPositions.length ? (
 								<>
-									{/* Mobile (kobosol-style): two-line list rows
-									    that fit the viewport — tag first, name
-									    truncates, no horizontal scrolling. */}
 									<ul className="divide-y divide-border/30 sm:hidden">
-										{data.positions.map((position) => {
-											const expanded = expandedStockId === position.stockId;
-											return (
-												<li key={`${book}:${position.stockId}`}>
-													<button
-														type="button"
-														aria-expanded={expanded}
-														onClick={() => togglePosition(position.stockId)}
-														className="flex w-full flex-col gap-2 px-2 py-3 text-left transition hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+										{data.closedPositions.map((position) => (
+											<li
+												key={`${book}:${position.stockId}:${position.closedAtIso}`}
+												className="flex flex-col gap-2 px-2 py-3"
+											>
+												<div className="flex items-start justify-between gap-3">
+													<div className="flex min-w-0 items-center gap-2">
+														<span className="tabular shrink-0 text-xs font-medium">
+															{position.acronym}
+														</span>
+														<span className="truncate text-xs text-muted-foreground">
+															{position.name}
+														</span>
+													</div>
+													<span
+														className={`tabular shrink-0 text-xs ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
 													>
-														<div className="flex items-start justify-between gap-3">
-															<div className="flex min-w-0 items-center gap-2">
-																{expanded ? (
-																	<ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-																) : (
-																	<ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-																)}
-																<span className="tabular shrink-0 text-xs font-medium">
-																	{position.acronym}
-																</span>
-																<span className="truncate text-xs text-muted-foreground">
-																	{position.stockName}
-																</span>
-															</div>
-															<span className="tabular shrink-0 text-xs">
-																{money(position.price)}
-															</span>
-														</div>
-														<div className="flex items-center justify-between gap-3 text-[11px]">
-															<span className="tabular text-muted-foreground">
-																{position.shares.toLocaleString()} @{" "}
-																{money(position.averageCost)} ·{" "}
-																{compactMoney(position.marketValue)}
-															</span>
-															<span
-																className={
-																	Number(position.unrealizedPnl) >= 0
-																		? "tabular shrink-0 text-success"
-																		: "tabular shrink-0 text-destructive"
-																}
-															>
-																{compactMoney(position.unrealizedPnl)}
-																{position.unrealizedPnlPct !== null
-																	? ` (${pct(position.unrealizedPnlPct)})`
-																	: ""}
-															</span>
-														</div>
-													</button>
-													{expanded ? (
-														<div className="border-t border-border/40 px-2 pb-3">
-															<PositionPnlDetail
-																book={book}
-																position={position}
-															/>
-														</div>
-													) : null}
-												</li>
-											);
-										})}
+														{pct(position.realizedPct)}
+													</span>
+												</div>
+												<div className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+													<span>
+														{tctDate(position.openedAtIso)} →{" "}
+														{tctDate(position.closedAtIso)} ·{" "}
+														{position.holdingDays}d
+													</span>
+													<span className="truncate">
+														{position.exitReason ?? "exit"}
+													</span>
+												</div>
+											</li>
+										))}
 									</ul>
 									<div className="hidden sm:block">
 										<Table>
 											<TableHeader>
 												<TableRow>
 													<TableHead>Stock</TableHead>
-													<TableHead>Shares</TableHead>
-													<TableHead>Avg cost</TableHead>
-													<TableHead>Price</TableHead>
-													<TableHead>Value</TableHead>
-													<TableHead>Unrealized P/L</TableHead>
-													<TableHead>Realized P/L</TableHead>
+													<TableHead>Opened</TableHead>
+													<TableHead>Closed</TableHead>
+													<TableHead>Days</TableHead>
+													<TableHead>Return</TableHead>
+													{showDollars ? (
+														<TableHead>Realized P/L</TableHead>
+													) : null}
 												</TableRow>
 											</TableHeader>
 											<TableBody>
-												{data.positions.map((position) => {
-													const expanded = expandedStockId === position.stockId;
-													return (
-														<Fragment key={`${book}:${position.stockId}`}>
-															<TableRow
-																onClick={() => togglePosition(position.stockId)}
-																onKeyDown={(event) => {
-																	if (
-																		event.key === "Enter" ||
-																		event.key === " "
-																	) {
-																		event.preventDefault();
-																		togglePosition(position.stockId);
-																	}
-																}}
-																aria-expanded={expanded}
-																tabIndex={0}
-																className="cursor-pointer"
-															>
-																<TableCell>
-																	{expanded ? (
-																		<ChevronDown className="mr-1 inline size-4 text-muted-foreground" />
-																	) : (
-																		<ChevronRight className="mr-1 inline size-4 text-muted-foreground" />
-																	)}
-																	<span className="tabular text-[11px] text-muted-foreground">
-																		{position.acronym}
-																	</span>{" "}
-																	{position.stockName}
-																</TableCell>
-																<TableCell className="tabular text-[11px]">
-																	{position.shares.toLocaleString()}
-																</TableCell>
-																<TableCell className="tabular text-[11px]">
-																	{money(position.averageCost)}
-																</TableCell>
-																<TableCell className="tabular text-[11px]">
-																	{money(position.price)}
-																</TableCell>
-																<TableCell className="tabular text-[11px]">
-																	{compactMoney(position.marketValue)}
-																</TableCell>
-																<TableCell
-																	className={
-																		Number(position.unrealizedPnl) >= 0
-																			? "tabular text-[11px] text-success"
-																			: "tabular text-[11px] text-destructive"
-																	}
-																>
-																	<span className="block">
-																		{compactMoney(position.unrealizedPnl)}
-																	</span>
-																	{position.unrealizedPnlPct !== null ? (
-																		<span className="block text-[11px]">
-																			{pct(position.unrealizedPnlPct)}
-																		</span>
-																	) : null}
-																</TableCell>
-																<TableCell
-																	className={
-																		Number(position.realizedPnl) >= 0
-																			? "tabular text-[11px] text-success"
-																			: "tabular text-[11px] text-destructive"
-																	}
-																>
-																	{compactMoney(position.realizedPnl)}
-																</TableCell>
-															</TableRow>
-															{expanded ? (
-																<TableRow>
-																	<TableCell colSpan={7}>
-																		<PositionPnlDetail
-																			book={book}
-																			position={position}
-																		/>
-																	</TableCell>
-																</TableRow>
-															) : null}
-														</Fragment>
-													);
-												})}
+												{data.closedPositions.map((position) => (
+													<TableRow
+														key={`${book}:${position.stockId}:${position.closedAtIso}`}
+													>
+														<TableCell className="truncate">
+															<span className="tabular text-[11px] text-muted-foreground">
+																{position.acronym}
+															</span>{" "}
+															{position.name}
+														</TableCell>
+														<TableCell className="tabular text-[11px] text-muted-foreground">
+															{tctDate(position.openedAtIso)}
+														</TableCell>
+														<TableCell className="tabular text-[11px] text-muted-foreground">
+															{tctDate(position.closedAtIso)}
+														</TableCell>
+														<TableCell className="tabular text-[11px]">
+															{position.holdingDays}
+														</TableCell>
+														<TableCell
+															className={`tabular text-[11px] ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
+														>
+															{pct(position.realizedPct)}
+														</TableCell>
+														{showDollars ? (
+															<TableCell className="tabular text-[11px]">
+																{compactMoney(position.realizedPnl)}
+															</TableCell>
+														) : null}
+													</TableRow>
+												))}
 											</TableBody>
 										</Table>
 									</div>
 								</>
 							) : (
-								<EmptyState title="No open positions" />
+								<EmptyState title="No closed positions yet" />
 							)}
 						</SectionCard>
 					</div>
@@ -543,7 +455,7 @@ function BookOverview({ book }: { book: Book }) {
 						<div className="mt-4">
 							<SectionCard
 								title="Investors"
-								description="Investor results. Cadence and payout settings are not shown."
+								description={`Investor return rates. Cash amounts, cadence and payout settings are not shown.`}
 							>
 								<ul className="divide-y divide-border/30 sm:hidden">
 									{data.investors.map((investor, index) => (
@@ -559,8 +471,9 @@ function BookOverview({ book }: { book: Book }) {
 											</div>
 											<div className="flex items-center justify-between gap-3 text-[11px]">
 												<span className="tabular text-muted-foreground">
-													{compactMoney(investor.principal)} →{" "}
-													{compactMoney(investor.currentValue)}
+													{showDollars
+														? `${compactMoney(investor.principal)} → ${compactMoney(investor.currentValue)}`
+														: "Cash amounts private"}
 												</span>
 												<span
 													className={
@@ -569,7 +482,9 @@ function BookOverview({ book }: { book: Book }) {
 															: "tabular shrink-0 text-destructive"
 													}
 												>
-													{compactMoney(investor.totalProfit)} profit
+													{showDollars
+														? `${compactMoney(investor.totalProfit)} profit`
+														: "Return shown above"}
 												</span>
 											</div>
 										</li>
@@ -593,10 +508,14 @@ function BookOverview({ book }: { book: Book }) {
 														Investor {index + 1}
 													</TableCell>
 													<TableCell className="tabular text-[11px]">
-														{compactMoney(investor.principal)}
+														{showDollars
+															? compactMoney(investor.principal)
+															: "—"}
 													</TableCell>
 													<TableCell className="tabular text-[11px]">
-														{compactMoney(investor.currentValue)}
+														{showDollars
+															? compactMoney(investor.currentValue)
+															: "—"}
 													</TableCell>
 													<TableCell
 														className={
@@ -605,7 +524,9 @@ function BookOverview({ book }: { book: Book }) {
 																: "tabular text-[11px] text-destructive"
 														}
 													>
-														{compactMoney(investor.totalProfit)}
+														{showDollars
+															? compactMoney(investor.totalProfit)
+															: "—"}
 													</TableCell>
 													<TableCell className="tabular text-[11px]">
 														{pct(
@@ -624,7 +545,7 @@ function BookOverview({ book }: { book: Book }) {
 					<div className="mt-4">
 						<SectionCard
 							title="Recent trades"
-							description="Confirmed live fills."
+							description={`Confirmed closing fills, published after a ${delayHours}-hour delay.`}
 						>
 							{trades.length ? (
 								<>
@@ -654,9 +575,15 @@ function BookOverview({ book }: { book: Book }) {
 												</div>
 												<div className="flex items-center justify-between gap-3 text-[11px]">
 													<span className="tabular text-muted-foreground">
-														{trade.shares.toLocaleString()} @{" "}
-														{money(trade.price)} ·{" "}
-														{compactMoney(trade.notional)}
+														{showDollars ? (
+															<>
+																{trade.shares.toLocaleString()} @{" "}
+																{money(trade.price)} ·{" "}
+																{compactMoney(trade.notional)}
+															</>
+														) : (
+															<>Price {money(trade.price)}</>
+														)}
 													</span>
 													<span className="tabular shrink-0 text-muted-foreground">
 														{tctTime(trade.occurredAtIso)}
@@ -696,13 +623,15 @@ function BookOverview({ book }: { book: Book }) {
 															</StatusBadge>
 														</TableCell>
 														<TableCell className="tabular text-[11px]">
-															{trade.shares.toLocaleString()}
+															{showDollars
+																? trade.shares.toLocaleString()
+																: "—"}
 														</TableCell>
 														<TableCell className="tabular text-[11px]">
 															{money(trade.price)}
 														</TableCell>
 														<TableCell className="tabular text-[11px]">
-															{compactMoney(trade.notional)}
+															{showDollars ? compactMoney(trade.notional) : "—"}
 														</TableCell>
 														<TableCell className="text-xs text-muted-foreground">
 															<span className="block">
@@ -773,114 +702,5 @@ function BookOverview({ book }: { book: Book }) {
 				for details.
 			</div>
 		</>
-	);
-}
-
-/**
- * Expanded position detail: unrealized P/L marked to market each minute
- * since the position opened, against a highlighted break-even line.
- * Fetched on expand only — the overview snapshot stays lean.
- */
-function PositionPnlDetail({
-	book,
-	position,
-}: {
-	book: Book;
-	position: CapitalPositionView;
-}) {
-	const [history, setHistory] = useState<CapitalPositionPnlHistory | null>(
-		null,
-	);
-	const [error, setError] = useState<string | null>(null);
-
-	useEffect(() => {
-		let cancelled = false;
-		apiFetch<CapitalPositionPnlHistory>(
-			`/v2/capital/public/positions/${position.stockId}/pnl-history?book=${book}`,
-		)
-			.then((next) => {
-				if (!cancelled) setHistory(next);
-			})
-			.catch((err: unknown) => {
-				if (!cancelled) {
-					setError(
-						err instanceof Error
-							? err.message
-							: "Failed to load position history.",
-					);
-				}
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [book, position.stockId]);
-
-	if (error) {
-		return <p className="py-3 text-xs text-destructive">{error}</p>;
-	}
-	if (!history) {
-		return <Spinner label="Loading unrealized P/L history…" />;
-	}
-	const positive = Number(position.unrealizedPnl) >= 0;
-	return (
-		<div className="py-2">
-			<div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
-				<p className="text-sm font-medium">
-					{position.acronym} unrealized P/L since opened
-				</p>
-				<p className="text-xs text-muted-foreground">
-					Opened {tctDate(history.openedAtIso)} {tctTime(history.openedAtIso)}
-				</p>
-				<p className="tabular text-xs text-muted-foreground">
-					Entry{" "}
-					<span className="text-foreground">{money(history.entryPrice)}</span>
-				</p>
-				<p className="tabular text-xs text-muted-foreground">
-					Price{" "}
-					<span className="text-foreground">
-						{money(history.currentPrice ?? position.price)}
-					</span>
-				</p>
-				<p className="tabular text-xs text-muted-foreground">
-					<span className="text-foreground">
-						{position.shares.toLocaleString()}
-					</span>{" "}
-					shares
-				</p>
-				<p className="tabular text-xs text-muted-foreground">
-					Realized{" "}
-					<span className="text-foreground">
-						{compactMoney(position.realizedPnl)}
-					</span>
-				</p>
-				<p
-					className={`tabular text-xs font-medium ${positive ? "text-success" : "text-destructive"}`}
-				>
-					{compactMoney(position.unrealizedPnl)}
-					{position.unrealizedPnlPct !== null
-						? ` (${pct(position.unrealizedPnlPct)})`
-						: ""}
-				</p>
-			</div>
-			{history.warnings.length ? (
-				<p className="mt-2 text-xs text-warning">
-					{history.warnings.join(" ")}
-				</p>
-			) : null}
-			<div className="mt-3">
-				<Suspense
-					fallback={
-						<div className="h-56 w-full animate-pulse rounded bg-muted" />
-					}
-				>
-					<PositionPnlChart points={history.points} />
-				</Suspense>
-			</div>
-			<p className="mt-2 text-[11px] text-muted-foreground">
-				{history.sampled
-					? "Marked to market from the stock's 1-minute closes and the position's fills (average cost), sampled evenly so long-lived positions stay light. The dashed line is break-even ($0)."
-					: "Marked to market each minute from the stock's 1-minute closes and the position's fills (average cost). The dashed line is break-even ($0)."}
-			</p>
-		</div>
 	);
 }

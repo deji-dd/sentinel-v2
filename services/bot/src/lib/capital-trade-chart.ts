@@ -17,14 +17,26 @@ import { renderChartPng } from "./chart-render";
  * series the reversal signal is computed from. Chart.js supplies the scales,
  * axes and legend; this module supplies the trading-specific overlays: the
  * SMA20 ±1σ band, the frozen stop/target and the entry/exit markers.
+ *
+ * The chart deliberately has ONE price axis. The z-score the signal fires on is
+ * (price − SMA20) / σ, which the band already draws in price terms; plotting it
+ * again on a second, normalised axis made the two lines look comparable when
+ * their crossings meant nothing. The signal's z-score stays in the subtitle.
  */
 
 const WIDTH = 1200;
 const HEIGHT = 660;
+const DAY_MS = 86_400_000;
 
 export interface ChartCandle {
 	bucketStart: Date;
 	close: number;
+}
+
+/** A dataset point: a timestamp on the x axis and a price (or a gap). */
+interface PricePoint {
+	x: number;
+	y: number | null;
 }
 
 function mean(values: number[]): number {
@@ -32,12 +44,18 @@ function mean(values: number[]): number {
 	return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
+/**
+ * Sample standard deviation (n − 1), matching `capital-signals`' sd20 so the
+ * band and the engine's z-score describe the same spread. A population
+ * deviation here would understate it and make the band disagree with the
+ * signal that fired.
+ */
 function standardDeviation(values: number[]): number {
 	if (values.length < 2) return 0;
 	const average = mean(values);
 	const variance =
 		values.reduce((sum, value) => sum + (value - average) ** 2, 0) /
-		values.length;
+		(values.length - 1);
 	return Math.sqrt(Math.max(0, variance));
 }
 
@@ -56,26 +74,22 @@ function fmtDate(date: Date): string {
 	});
 }
 
-/** Closest candle index to an ISO timestamp, or -1 when it cannot be matched. */
-function indexForTime(
+/**
+ * Timestamp to mark on the x axis, or null when the event falls outside the
+ * plotted window. An entry older than the window has no honest position on the
+ * chart, and pinning it to the first candle would claim it happened there. The
+ * right edge is clamped because "now" can be later than the last stored candle.
+ */
+function markerTime(
 	time: string | null | undefined,
-	candles: ChartCandle[],
-): number {
-	if (!time) return -1;
+	min: number,
+	max: number,
+): number | null {
+	if (!time) return null;
 	const target = Date.parse(time);
-	if (!Number.isFinite(target)) return -1;
-	let best = Number.POSITIVE_INFINITY;
-	let index = -1;
-	for (let i = 0; i < candles.length; i++) {
-		const distance = Math.abs(
-			(candles[i]?.bucketStart.getTime() ?? target) - target,
-		);
-		if (distance < best) {
-			best = distance;
-			index = i;
-		}
-	}
-	return index;
+	if (!Number.isFinite(target)) return null;
+	if (target < min || target > max + DAY_MS) return null;
+	return Math.min(target, max);
 }
 
 /**
@@ -86,37 +100,41 @@ export function buildCapitalTradeChartConfig(input: {
 	title: string;
 	candles: ChartCandle[];
 	trade: CapitalTradeContext;
-}): ChartConfiguration<"line", (number | null)[], string> | null {
+}): ChartConfiguration<"line", PricePoint[], string> | null {
 	const candles = [...input.candles]
 		.sort((a, b) => a.bucketStart.getTime() - b.bucketStart.getTime())
 		.slice(-90);
 	if (candles.length < 10) return null;
 
 	const closes = candles.map((candle) => candle.close);
-	const sma: (number | null)[] = candles.map((_, index) =>
+	const smaValues: (number | null)[] = closes.map((_, index) =>
 		index < 19 ? null : mean(closes.slice(index - 19, index + 1)),
 	);
-	const sd: (number | null)[] = candles.map((_, index) =>
+	const sdValues: (number | null)[] = closes.map((_, index) =>
 		index < 19 ? null : standardDeviation(closes.slice(index - 19, index + 1)),
 	);
-	const bandUpper = sma.map((value, index) =>
-		value !== null && sd[index] != null ? value + (sd[index] ?? 0) : null,
+	const bandUpperValues = smaValues.map((value, index) =>
+		value !== null && sdValues[index] != null
+			? value + (sdValues[index] ?? 0)
+			: null,
 	);
-	const bandLower = sma.map((value, index) =>
-		value !== null && sd[index] != null ? value - (sd[index] ?? 0) : null,
+	const bandLowerValues = smaValues.map((value, index) =>
+		value !== null && sdValues[index] != null
+			? value - (sdValues[index] ?? 0)
+			: null,
 	);
-	const zscores = candles.map((candle, index) => {
-		const average = sma[index];
-		const deviation = sd[index];
-		return average != null && deviation != null && deviation > 0
-			? (candle.close - average) / deviation
-			: null;
-	});
+
+	const toPoints = (values: (number | null)[]): PricePoint[] =>
+		candles.map((candle, index) => ({
+			x: candle.bucketStart.getTime(),
+			y: values[index] ?? null,
+		}));
+
+	const points = toPoints(closes);
+	const firstX = points[0]?.x ?? 0;
+	const lastX = points[points.length - 1]?.x ?? 0;
 
 	const trade = input.trade;
-	const labels = candles.map((candle) => fmtDate(candle.bucketStart));
-	const entryIndex = indexForTime(trade.entryAt, candles);
-	const exitIndex = indexForTime(trade.exitAt, candles);
 
 	const subtitle =
 		trade.side === "buy"
@@ -185,60 +203,34 @@ export function buildCapitalTradeChartConfig(input: {
 			},
 		};
 	}
-	annotations.entryThreshold = {
-		type: "line",
-		scaleID: "y1",
-		value: -1.25,
-		borderColor: "#f59e0b",
-		borderDash: [6, 5],
-		borderWidth: 1.2,
-		label: {
-			display: true,
-			content: "entry −1.25σ",
-			position: "end",
-			color: "#f59e0b",
-			backgroundColor: "transparent",
-		},
-	};
-	annotations.exitThreshold = {
-		type: "line",
-		scaleID: "y1",
-		value: 1,
-		borderColor: "#34d399",
-		borderDash: [6, 5],
-		borderWidth: 1.2,
-		label: {
-			display: true,
-			content: "exit +1σ",
-			position: "start",
-			color: "#34d399",
-			backgroundColor: "transparent",
-		},
-	};
-	const entryLabel = labels[entryIndex];
-	if (entryLabel && trade.side === "sell") {
+
+	// A sell closes a position, so its open is worth marking. A buy IS the
+	// open: its single marker below already says BUY at the fill.
+	const entryX =
+		trade.side === "sell" ? markerTime(trade.entryAt, firstX, lastX) : null;
+	if (entryX !== null && trade.entryPrice != null) {
 		annotations.entry = {
 			type: "line",
-			xMin: entryLabel,
-			xMax: entryLabel,
+			scaleID: "x",
+			value: entryX,
 			borderColor: "#60a5fa",
 			borderDash: [3, 6],
 			borderWidth: 1,
 			label: {
 				display: true,
-				content: `BUY ${fmtPrice(trade.entryPrice ?? 0)}`,
+				content: `BUY ${fmtPrice(trade.entryPrice)}`,
 				position: "end",
 				color: "#60a5fa",
 				backgroundColor: "transparent",
 			},
 		};
 	}
-	const exitLabel = labels[exitIndex];
-	if (exitLabel) {
+	const exitX = markerTime(trade.exitAt, firstX, lastX);
+	if (exitX !== null) {
 		annotations.exit = {
 			type: "line",
-			xMin: exitLabel,
-			xMax: exitLabel,
+			scaleID: "x",
+			value: exitX,
 			borderColor: "#475569",
 			borderDash: [3, 6],
 			borderWidth: 1,
@@ -252,62 +244,49 @@ export function buildCapitalTradeChartConfig(input: {
 		};
 	}
 
+	const lowerBandLabel = "−1σ";
+
 	return {
 		type: "line",
 		data: {
-			labels,
 			datasets: [
 				{
 					label: `Close · ${trade.side === "buy" ? "buy signal" : "sell result"}`,
-					data: closes,
+					data: points,
 					borderColor: "#38bdf8",
 					borderWidth: 2.6,
 					pointRadius: 0,
 					tension: 0.08,
-					yAxisID: "y",
 					order: 1,
 				},
 				{
 					label: "SMA20",
-					data: sma,
+					data: toPoints(smaValues),
 					borderColor: "#a78bfa",
 					borderDash: [7, 4],
 					borderWidth: 1.6,
 					pointRadius: 0,
-					yAxisID: "y",
 					order: 2,
 				},
 				{
-					label: "±1σ band",
-					data: bandUpper,
+					label: "SMA20 ±1σ",
+					data: toPoints(bandUpperValues),
 					borderColor: "rgba(56, 189, 248, 0.45)",
 					borderDash: [4, 5],
 					borderWidth: 1,
 					backgroundColor: "rgba(56, 189, 248, 0.10)",
 					fill: "+1",
 					pointRadius: 0,
-					yAxisID: "y",
 					order: 4,
 				},
 				{
-					label: "−1σ band",
-					data: bandLower,
+					label: lowerBandLabel,
+					data: toPoints(bandLowerValues),
 					borderColor: "rgba(56, 189, 248, 0.45)",
 					borderDash: [4, 5],
 					borderWidth: 1,
 					pointRadius: 0,
-					yAxisID: "y",
 					order: 4,
-				},
-				{
-					label: "20-day z-score",
-					data: zscores,
-					borderColor: "#fbbf24",
-					borderWidth: 2,
-					pointRadius: 0,
-					tension: 0.08,
-					yAxisID: "y1",
-					order: 3,
 				},
 			],
 		},
@@ -327,13 +306,25 @@ export function buildCapitalTradeChartConfig(input: {
 				legend: {
 					display: true,
 					position: "bottom",
-					labels: { boxWidth: 12, color: "#94a3b8" },
+					labels: {
+						boxWidth: 12,
+						color: "#94a3b8",
+						// The lower edge is part of the filled band, not a
+						// separate series; one legend entry avoids reading it as two.
+						filter: (item) => item.text !== lowerBandLabel,
+					},
 				},
 				annotation: { annotations },
 			},
 			scales: {
 				x: {
-					ticks: { color: "#94a3b8", maxTicksLimit: 8, maxRotation: 0 },
+					type: "linear",
+					ticks: {
+						color: "#94a3b8",
+						maxTicksLimit: 8,
+						maxRotation: 0,
+						callback: (value) => fmtDate(new Date(Number(value))),
+					},
 					grid: { color: "rgba(51, 65, 85, 0.4)" },
 				},
 				y: {
@@ -344,18 +335,6 @@ export function buildCapitalTradeChartConfig(input: {
 						callback: (value) => fmtPrice(Number(value)),
 					},
 					grid: { color: "rgba(51, 65, 85, 0.5)" },
-				},
-				y1: {
-					type: "linear",
-					position: "right",
-					min: -3,
-					max: 3,
-					ticks: {
-						color: "#fbbf24",
-						callback: (value) =>
-							`${Number(value) > 0 ? "+" : ""}${Number(value).toFixed(1)}σ`,
-					},
-					grid: { drawOnChartArea: false },
 				},
 			},
 		},

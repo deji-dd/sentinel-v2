@@ -1,0 +1,2 @@
+ALTER TABLE "capital_book_configs" ADD COLUMN "public_show_dollar_figures" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "capital_book_configs" ADD COLUMN "public_position_delay_hours" integer DEFAULT 24 NOT NULL;

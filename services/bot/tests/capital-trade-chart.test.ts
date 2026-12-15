@@ -59,16 +59,34 @@ function sellTrade(): CapitalTradeContext {
 }
 
 type TradeConfig = NonNullable<ReturnType<typeof buildCapitalTradeChartConfig>>;
+type Point = { x: number; y: number | null };
+
+function annotation(
+	config: TradeConfig,
+	key: string,
+): Record<string, unknown> | undefined {
+	const annotations = config.options?.plugins?.annotation?.annotations as
+		Record<string, Record<string, unknown>> | undefined;
+	return annotations?.[key];
+}
 
 function annotationContent(config: TradeConfig, key: string): string {
-	const annotations = config.options?.plugins?.annotation?.annotations as
-		Record<string, { label?: { content?: string } }> | undefined;
-	const label = annotations?.[key]?.label;
+	const label = annotation(config, key)?.label as
+		{ content?: unknown } | undefined;
 	return typeof label?.content === "string" ? label.content : "";
 }
 
+function annotationValue(config: TradeConfig, key: string): unknown {
+	return annotation(config, key)?.value;
+}
+
+function series(config: TradeConfig, label: string): Point[] {
+	const dataset = config.data.datasets.find((set) => set.label === label);
+	return (dataset?.data ?? []) as Point[];
+}
+
 describe("Capital trade chart", () => {
-	it("renders the buy signal, SMA band and frozen risk levels", () => {
+	it("draws the buy signal against the SMA band and frozen risk levels", () => {
 		const config = buildCapitalTradeChartConfig({
 			title: "[TSB] Buy 1,000 shares",
 			candles: candles(),
@@ -76,33 +94,71 @@ describe("Capital trade chart", () => {
 		});
 
 		expect(config).not.toBeNull();
-		const title = config?.options?.plugins?.title?.text;
-		expect(JSON.stringify(title)).toContain("[TSB] Buy 1,000 shares");
-		expect(JSON.stringify(title)).toContain("Score 78");
-		expect(JSON.stringify(title)).toContain("z -1.62σ");
-		expect(JSON.stringify(title)).toContain("RSI 29");
+		const title = JSON.stringify(config?.options?.plugins?.title?.text);
+		expect(title).toContain("[TSB] Buy 1,000 shares");
+		expect(title).toContain("Score 78");
+		expect(title).toContain("z -1.62σ");
+		expect(title).toContain("RSI 29");
 		expect(annotationContent(config!, "stop")).toBe("Stop 95.55");
 		expect(annotationContent(config!, "target")).toBe("Target 101.40");
-		expect(annotationContent(config!, "entryThreshold")).toBe("entry −1.25σ");
 		expect(annotationContent(config!, "exit")).toBe("BUY 97.50");
-		expect(config?.data.datasets.some((set) => set.label === "SMA20")).toBe(
-			true,
-		);
+		expect(annotation(config!, "entry")).toBeUndefined();
+		expect(annotation(config!, "entryThreshold")).toBeUndefined();
+		expect(annotation(config!, "exitThreshold")).toBeUndefined();
+		expect(series(config!, "SMA20")).toHaveLength(80);
+		expect(series(config!, "SMA20 ±1σ")).toHaveLength(80);
+		expect(
+			config?.data.datasets.some((set) => set.label === "20-day z-score"),
+		).toBe(false);
 	});
 
-	it("marks both ends of a sell and states the position P/L", () => {
+	it("marks both ends of a sell at their timestamps and states the P/L", () => {
+		const trade = sellTrade();
 		const config = buildCapitalTradeChartConfig({
 			title: "[TSB] Sell 1,000 shares",
 			candles: candles(),
-			trade: sellTrade(),
+			trade,
 		});
 
 		expect(config).not.toBeNull();
 		expect(annotationContent(config!, "entry")).toBe("BUY 96.40");
 		expect(annotationContent(config!, "exit")).toBe("SELL 101.80");
+		expect(annotationValue(config!, "entry")).toBe(Date.parse(trade.entryAt!));
+		expect(annotationValue(config!, "exit")).toBe(Date.parse(trade.exitAt!));
 		expect(JSON.stringify(config?.options?.plugins?.title?.text)).toContain(
 			"P/L +1,250.50",
 		);
+	});
+
+	it("does not pin an entry marker to the edge when the position predates the window", () => {
+		const trade = sellTrade();
+		trade.entryAt = new Date(Date.UTC(2025, 5, 1)).toISOString();
+		const config = buildCapitalTradeChartConfig({
+			title: "[TSB] Sell 1,000 shares",
+			candles: candles(),
+			trade,
+		});
+
+		expect(config).not.toBeNull();
+		expect(annotation(config!, "entry")).toBeUndefined();
+	});
+
+	it("uses the engine's sample standard deviation for the band", () => {
+		const source = candles();
+		const config = buildCapitalTradeChartConfig({
+			title: "[TSB] Buy 1,000 shares",
+			candles: source,
+			trade: buyTrade(),
+		});
+
+		const last20 = source.slice(-20).map((candle) => candle.close);
+		const average = last20.reduce((sum, value) => sum + value, 0) / 20;
+		const variance =
+			last20.reduce((sum, value) => sum + (value - average) ** 2, 0) / 19;
+		const sd = Math.sqrt(variance);
+
+		expect(series(config!, "SMA20 ±1σ").at(-1)?.y).toBeCloseTo(average + sd, 6);
+		expect(series(config!, "−1σ").at(-1)?.y).toBeCloseTo(average - sd, 6);
 	});
 
 	it("declines to chart when there is no usable price history", () => {

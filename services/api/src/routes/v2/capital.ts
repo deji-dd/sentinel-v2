@@ -26,6 +26,7 @@ import {
 	getCapitalWithdrawals,
 	inArray,
 	isCapitalBook,
+	or,
 	recordCapitalAudit,
 	resolveCapitalIssue,
 	updateCapitalAlertPreferences,
@@ -36,6 +37,7 @@ import {
 	type CapitalBook as CapitalBookSchema,
 	type CapitalPayoutView,
 	type CapitalWithdrawalView,
+	isCapitalContactRole,
 	isCapitalPayoutFrequency,
 	isCapitalSignalMode,
 } from "@sentinel/schemas";
@@ -48,7 +50,13 @@ import {
 import { Elysia, t } from "elysia";
 
 import { env } from "../../config/env";
-import { canReadCapital, resolveCapitalAccess } from "../../lib/capital-access";
+import {
+	canInvestCapital,
+	canManageInvestor,
+	canReadCapital,
+	canReadInvestor,
+	resolveCapitalAccess,
+} from "../../lib/capital-access";
 import {
 	renderPublicCardPng,
 	renderPublicCardSvg,
@@ -64,10 +72,12 @@ import {
 	findInvestorByTornId,
 	getCapitalAdminFills,
 	getCapitalAdminOverview,
+	getCapitalAdminPerformance,
+	getCapitalAdminPositionPnlHistory,
 	getCapitalPublicOverview,
 	getCapitalPublicPositionPnlHistory,
 	getCapitalPublicTrades,
-	getInvestorPortfolio,
+	getInvestorPortfolios,
 	payPayout,
 	payWithdrawal,
 	recordManualFill,
@@ -81,10 +91,34 @@ import {
 } from "../../lib/service-client";
 import { authPlugin, type AuthUser } from "../../middleware/auth";
 
-/** Resolves the caller to a live-book investor, or null for admins/strangers. */
-async function investorIdFor(user: AuthUser): Promise<string | null> {
+/**
+ * Resolves the investor an alert request applies to. An explicit id must be
+ * one of the caller's linked portfolios (a platform admin may target any).
+ * Writes require a managing role on that specific portfolio: a `viewer`
+ * stays read-only even if another portfolio gives the account a stronger
+ * overall role.
+ */
+async function investorIdFor(
+	user: AuthUser,
+	requested?: string,
+	mode: "read" | "manage" = "read",
+): Promise<string | null> {
 	const access = await resolveCapitalAccess(user, "live", env.DISCORD_USER_ID);
 	if (!canReadCapital(access)) return null;
+	const canUse = mode === "manage" ? canManageInvestor : canReadInvestor;
+	if (requested) {
+		return canUse(access, requested) ? requested : null;
+	}
+	if (mode === "manage") {
+		const manageable = access.portfolios.find((portfolio) =>
+			canManageInvestor(access, portfolio.investorId),
+		);
+		if (manageable) return manageable.investorId;
+		const resolved = access.tornId
+			? await findInvestorByTornId("live", access.tornId)
+			: null;
+		return resolved && canManageInvestor(access, resolved) ? resolved : null;
+	}
 	if (access.investorId) return access.investorId;
 	return access.tornId ? findInvestorByTornId("live", access.tornId) : null;
 }
@@ -117,11 +151,11 @@ function asDate(value: unknown): Date {
 	return new Date();
 }
 
-async function ownsLot(
+/** The investor holding a lot, or null when the lot does not exist. */
+async function investorForLot(
 	book: CapitalBook,
-	investorId: string,
 	investmentId: string,
-): Promise<boolean> {
+): Promise<string | null> {
 	const [lot] = await db
 		.select({ investorId: capitalInvestments.investorId })
 		.from(capitalInvestments)
@@ -132,7 +166,7 @@ async function ownsLot(
 			),
 		)
 		.limit(1);
-	return lot?.investorId === investorId;
+	return lot?.investorId ?? null;
 }
 
 /** Short cache so an embedded card refreshes without hammering the book. */
@@ -260,47 +294,50 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			set.status = 403;
 			return { success: false, error: "Capital access denied." };
 		}
-		let investorId = access.investorId;
-		if (!investorId && access.tornId) {
-			investorId = await findInvestorByTornId("live", access.tornId);
+		const linked = [...access.portfolios];
+		if (linked.length === 0 && access.tornId) {
+			const fallbackId = await findInvestorByTornId("live", access.tornId);
+			if (fallbackId) {
+				linked.push({
+					investorId: fallbackId,
+					role: access.role === "admin" ? "admin" : "investor",
+				});
+			}
 		}
-		if (!investorId) {
-			return {
-				success: true,
-				investor: null,
-				totals: null,
-				lots: [],
-				payouts: [],
-				withdrawals: [],
-				performance: [],
-				warnings: ["No active investment is linked to this account."],
-			};
-		}
-		return getInvestorPortfolio("live", investorId);
+		return getInvestorPortfolios("live", linked);
 	})
-	.get("/me/alerts", async ({ user, set }) => {
-		if (!user) {
-			set.status = 401;
-			return { success: false, error: "Unauthorized" };
-		}
-		const investorId = await investorIdFor(user);
-		if (!investorId) {
+	.get(
+		"/me/alerts",
+		async ({ user, query, set }) => {
+			if (!user) {
+				set.status = 401;
+				return { success: false, error: "Unauthorized" };
+			}
+			const investorId = await investorIdFor(user, query.investorId);
+			if (!investorId) {
+				return {
+					success: true,
+					preferences: null,
+					delivery: null,
+					botUserId: env.DISCORD_CLIENT_ID,
+				};
+			}
 			return {
 				success: true,
-				preferences: null,
-				delivery: null,
+				investorId,
+				preferences: await getCapitalAlertPreferences(investorId),
+				delivery: user.discordId
+					? await getCapitalAlertDelivery(user.discordId)
+					: null,
 				botUserId: env.DISCORD_CLIENT_ID,
 			};
-		}
-		return {
-			success: true,
-			preferences: await getCapitalAlertPreferences(investorId),
-			delivery: user.discordId
-				? await getCapitalAlertDelivery(user.discordId)
-				: null,
-			botUserId: env.DISCORD_CLIENT_ID,
-		};
-	})
+		},
+		{
+			query: t.Object({
+				investorId: t.Optional(t.String()),
+			}),
+		},
+	)
 	.put(
 		"/me/alerts",
 		async ({ user, body, set }) => {
@@ -308,7 +345,13 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				set.status = 401;
 				return { success: false, error: "Unauthorized" };
 			}
-			const investorId = await investorIdFor(user);
+			const requestedInvestorId =
+				typeof body.investorId === "string" ? body.investorId : undefined;
+			const investorId = await investorIdFor(
+				user,
+				requestedInvestorId,
+				"manage",
+			);
 			if (!investorId) {
 				set.status = 403;
 				return { success: false, error: "No linked investment is available." };
@@ -329,6 +372,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			}
 			return {
 				success: true,
+				investorId,
 				preferences: await updateCapitalAlertPreferences(investorId, patch),
 			};
 		},
@@ -346,19 +390,13 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				"live",
 				env.DISCORD_USER_ID,
 			);
-			let investorId = access.investorId;
-			if (!investorId && access.tornId) {
-				investorId = await findInvestorByTornId("live", access.tornId);
-			}
-			if (!investorId && !access.isAdmin) {
+			if (!canInvestCapital(access)) {
 				set.status = 403;
 				return { success: false, error: "No capital access." };
 			}
 			const investmentId = body.investmentId;
-			if (
-				!access.isAdmin &&
-				(!investorId || !(await ownsLot("live", investorId, investmentId)))
-			) {
+			const lotInvestorId = await investorForLot("live", investmentId);
+			if (!canManageInvestor(access, lotInvestorId)) {
 				set.status = 403;
 				return { success: false, error: "That lot does not belong to you." };
 			}
@@ -389,15 +427,12 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				"live",
 				env.DISCORD_USER_ID,
 			);
-			let investorId = access.investorId;
-			if (!investorId && access.tornId) {
-				investorId = await findInvestorByTornId("live", access.tornId);
-			}
-			if (!investorId) {
+			if (!canInvestCapital(access)) {
 				set.status = 403;
-				return { success: false, error: "No active investment." };
+				return { success: false, error: "No capital access." };
 			}
-			if (!(await ownsLot("live", investorId, body.investmentId))) {
+			const investorId = await investorForLot("live", body.investmentId);
+			if (!investorId || !canManageInvestor(access, investorId)) {
 				set.status = 403;
 				return { success: false, error: "That lot does not belong to you." };
 			}
@@ -427,6 +462,52 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		if (!book) return { success: false, error: "Invalid book." };
 		return getCapitalAdminOverview(book);
 	})
+	.get(
+		"/admin/:book/performance",
+		async ({ params, query, user, set }) => {
+			if (!isOwner(user)) {
+				set.status = 403;
+				return { success: false, error: "Admin access required." };
+			}
+			const book = parseBook(params.book, set);
+			if (!book) return { success: false, error: "Invalid book." };
+			return {
+				success: true,
+				performance: await getCapitalAdminPerformance(
+					book,
+					query.granularity === "minute"
+						? "minute"
+						: query.granularity === "daily"
+							? "daily"
+							: "hourly",
+				),
+			};
+		},
+		{
+			query: t.Object({
+				granularity: t.Optional(
+					t.Union([
+						t.Literal("minute"),
+						t.Literal("hourly"),
+						t.Literal("daily"),
+					]),
+				),
+			}),
+		},
+	)
+	.get(
+		"/admin/:book/positions/:stockId/pnl-history",
+		async ({ params, user, set }) => {
+			if (!isOwner(user)) {
+				set.status = 403;
+				return { success: false, error: "Admin access required." };
+			}
+			const book = parseBook(params.book, set);
+			if (!book) return { success: false, error: "Invalid book." };
+			return getCapitalAdminPositionPnlHistory(book, params.stockId);
+		},
+		{ params: t.Object({ book: t.String(), stockId: t.Numeric() }) },
+	)
 	.get("/admin/:book/settings", async ({ params, user, set }) => {
 		if (!isOwner(user)) {
 			set.status = 403;
@@ -452,10 +533,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			const current = await getCapitalConfig(book);
 			const patch: Record<string, unknown> = {};
 			const booleanFields = [
-				"publicShowAum",
-				"publicShowTrades",
-				"publicShowHoldings",
-				"publicShowFees",
 				"withdrawalPerformanceFeeEnabled",
 				"notifyUnmatchedBuys",
 				"alertsEnabled",
@@ -590,7 +667,32 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 						};
 					}
 				}
-				if (!Number.isInteger(body.tornId) || (body.tornId ?? 0) <= 0) {
+				if (kind === "faction") {
+					if (!Number.isInteger(body.factionId) || (body.factionId ?? 0) <= 0) {
+						set.status = 400;
+						return {
+							success: false,
+							error: "A valid faction ID is required.",
+						};
+					}
+					const [existingFaction] = await db
+						.select({ id: capitalInvestors.id })
+						.from(capitalInvestors)
+						.where(
+							and(
+								eq(capitalInvestors.book, book),
+								eq(capitalInvestors.factionId, body.factionId ?? 0),
+							),
+						)
+						.limit(1);
+					if (existingFaction) {
+						set.status = 400;
+						return {
+							success: false,
+							error: "That faction already has an investor in this book.",
+						};
+					}
+				} else if (!Number.isInteger(body.tornId) || (body.tornId ?? 0) <= 0) {
 					set.status = 400;
 					return { success: false, error: "A valid Torn ID is required." };
 				}
@@ -602,9 +704,32 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				return { success: false, error: "Invalid Torn ID." };
 			}
 			const tornId =
-				Number.isInteger(body.tornId) && (body.tornId ?? 0) > 0
+				kind !== "faction" &&
+				Number.isInteger(body.tornId) &&
+				(body.tornId ?? 0) > 0
 					? body.tornId
 					: null;
+			const factionId =
+				Number.isInteger(body.factionId) && (body.factionId ?? 0) > 0
+					? body.factionId
+					: null;
+			const contacts = body.contacts ?? [];
+			for (const contact of contacts) {
+				const hasTornId =
+					Number.isInteger(contact.tornId) && (contact.tornId ?? 0) > 0;
+				const hasDiscordId = Boolean(contact.discordId?.trim());
+				if (!hasTornId && !hasDiscordId) {
+					set.status = 400;
+					return {
+						success: false,
+						error: "Each contact needs a Torn ID or a Discord ID.",
+					};
+				}
+				if (contact.role !== undefined && !isCapitalContactRole(contact.role)) {
+					set.status = 400;
+					return { success: false, error: "Invalid contact role." };
+				}
+			}
 			const frequency = isCapitalPayoutFrequency(body.frequency)
 				? body.frequency
 				: "weekly";
@@ -613,34 +738,27 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				book,
 				kind,
 				tornId,
-				factionId: body.factionId ?? null,
+				factionId,
 				displayName: body.displayName,
 				frequency,
 				payoutMode,
 				actor: user?.discordId ?? null,
 			});
-			for (const contact of body.contacts ?? []) {
-				const added = await addInvestorContact({
+			for (const contact of contacts) {
+				const role = isCapitalContactRole(contact.role)
+					? contact.role
+					: "viewer";
+				await addInvestorContact({
 					book,
 					investorId: investor.id,
-					tornId: contact.tornId ?? null,
-					discordId: contact.discordId ?? null,
-					name: contact.name ?? null,
-					role: contact.role === "primary" ? "primary" : "viewer",
+					tornId:
+						Number.isInteger(contact.tornId) && (contact.tornId ?? 0) > 0
+							? contact.tornId
+							: null,
+					discordId: contact.discordId?.trim() || null,
+					name: contact.name?.trim() || null,
+					role,
 				});
-				if (added.tornId || added.discordId) {
-					await db
-						.insert(capitalAccess)
-						.values({
-							book,
-							tornId: added.tornId,
-							discordId: added.discordId,
-							role: "viewer",
-							investorId: investor.id,
-							note: "Faction contact access.",
-						})
-						.onConflictDoNothing();
-				}
 			}
 			if (investor.tornId) {
 				await db
@@ -750,27 +868,33 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			}
 			const book = parseBook(params.book, set);
 			if (!book) return { success: false, error: "Invalid book." };
+			if (!body.tornId && !body.discordId?.trim()) {
+				set.status = 400;
+				return {
+					success: false,
+					error: "A Torn ID or Discord ID is required.",
+				};
+			}
+			if (
+				body.tornId !== undefined &&
+				(!Number.isInteger(body.tornId) || body.tornId <= 0)
+			) {
+				set.status = 400;
+				return { success: false, error: "Invalid Torn ID." };
+			}
+			if (body.role !== undefined && !isCapitalContactRole(body.role)) {
+				set.status = 400;
+				return { success: false, error: "Invalid contact role." };
+			}
+			const role = isCapitalContactRole(body.role) ? body.role : "viewer";
 			const contact = await addInvestorContact({
 				book,
 				investorId: params.id,
 				tornId: body.tornId ?? null,
-				discordId: body.discordId ?? null,
-				name: body.name ?? null,
-				role: body.role === "primary" ? "primary" : "viewer",
+				discordId: body.discordId?.trim() || null,
+				name: body.name?.trim() || null,
+				role,
 			});
-			if (contact.tornId || contact.discordId) {
-				await db
-					.insert(capitalAccess)
-					.values({
-						book,
-						tornId: contact.tornId,
-						discordId: contact.discordId,
-						role: "viewer",
-						investorId: params.id,
-						note: "Investor contact access.",
-					})
-					.onConflictDoNothing();
-			}
 			return { success: true, contact };
 		},
 		{
@@ -789,14 +913,41 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		}
 		const book = parseBook(params.book, set);
 		if (!book) return { success: false, error: "Invalid book." };
-		await db
-			.delete(capitalInvestorContacts)
+		const [contact] = await db
+			.select()
+			.from(capitalInvestorContacts)
 			.where(
 				and(
 					eq(capitalInvestorContacts.id, params.id),
 					eq(capitalInvestorContacts.book, book),
 				),
-			);
+			)
+			.limit(1);
+		if (!contact) {
+			set.status = 404;
+			return { success: false, error: "Contact not found." };
+		}
+		await db
+			.delete(capitalInvestorContacts)
+			.where(eq(capitalInvestorContacts.id, contact.id));
+		// Older rows created an access entry for every contact. Revoke the ones
+		// that match this contact so removing an admin really removes access.
+		const identity = [];
+		if (contact.tornId) identity.push(eq(capitalAccess.tornId, contact.tornId));
+		if (contact.discordId) {
+			identity.push(eq(capitalAccess.discordId, contact.discordId));
+		}
+		if (identity.length > 0) {
+			await db
+				.delete(capitalAccess)
+				.where(
+					and(
+						eq(capitalAccess.book, book),
+						eq(capitalAccess.investorId, contact.investorId),
+						or(...identity),
+					),
+				);
+		}
 		return { success: true };
 	})
 	.post(
