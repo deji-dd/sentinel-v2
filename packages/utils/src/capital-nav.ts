@@ -63,7 +63,7 @@ export interface CapitalNav {
 	navPerUnit: Money;
 }
 
-/** Marks the book to market and derives NAV per unit. */
+/** Marks the book to market and derives the unit price. */
 export function computeNav(input: CapitalNavInput): CapitalNav {
 	const cash = parseMoney(input.cash);
 	const units = parseUnits(input.units);

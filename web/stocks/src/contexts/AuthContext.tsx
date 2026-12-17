@@ -44,24 +44,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		try {
 			// Development cross-port login returns the session as a token in the
 			// URL because cookies are host-scoped locally. Consume it into a
-			// cookie and strip it before the API call.
-			const url = new URL(window.location.href);
-			let token =
-				url.searchParams.get("token") ?? url.searchParams.get("session");
-			if (!token && window.location.hash.includes("token=")) {
-				const hashParams = new URLSearchParams(
-					window.location.hash.split("?")[1] || "",
-				);
-				token = hashParams.get("token") ?? hashParams.get("session");
-			}
-			if (token) {
-				document.cookie = `session=${token}; path=/; max-age=${7 * 86400}; SameSite=Lax`;
-				const cleanHash = window.location.hash.split("?")[0] || "#/";
-				window.history.replaceState(
-					null,
-					"",
-					`${window.location.pathname}${cleanHash}`,
-				);
+			// cookie and strip it before the API call. Never in production: a
+			// crafted link could otherwise plant someone else's session.
+			if (import.meta.env.DEV) {
+				const url = new URL(window.location.href);
+				let token =
+					url.searchParams.get("token") ?? url.searchParams.get("session");
+				if (!token && window.location.hash.includes("token=")) {
+					const hashParams = new URLSearchParams(
+						window.location.hash.split("?")[1] || "",
+					);
+					token = hashParams.get("token") ?? hashParams.get("session");
+				}
+				if (token) {
+					document.cookie = `session=${token}; path=/; max-age=${7 * 86400}; SameSite=Lax`;
+					const cleanHash = window.location.hash.split("?")[0] || "#/";
+					window.history.replaceState(
+						null,
+						"",
+						`${window.location.pathname}${cleanHash}`,
+					);
+				}
 			}
 
 			const res = await api.v2.auth.me.get();

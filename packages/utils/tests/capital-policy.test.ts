@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+	advanceSellSoftInvalidation,
 	CAPITAL_BASE_WEIGHT_PCT,
 	CAPITAL_SIZING,
 	capitalExitReasonLabel,
@@ -13,6 +14,7 @@ import {
 	evaluateSellOrderValidity,
 	isPriceOutlier,
 	isStopCooldownActive,
+	SELL_SOFT_INVALID_CHECKS,
 	shouldRefreshBuyAlert,
 } from "../src/capital-policy";
 
@@ -210,6 +212,57 @@ describe("capital policy", () => {
 				pendingWithdrawals: false,
 			}),
 		).toEqual({ valid: true, reason: null });
+	});
+
+	test("soft sell invalidation needs three consecutive checks", () => {
+		let count = 0;
+		for (let check = 1; check < SELL_SOFT_INVALID_CHECKS; check++) {
+			const decision = advanceSellSoftInvalidation({
+				valid: false,
+				reason: "exit_no_longer_indicated",
+				priorCount: count,
+			});
+			expect(decision.expire).toBe(false);
+			count = decision.count;
+		}
+		expect(count).toBe(SELL_SOFT_INVALID_CHECKS - 1);
+		expect(
+			advanceSellSoftInvalidation({
+				valid: false,
+				reason: "exit_no_longer_indicated",
+				priorCount: count,
+			}),
+		).toEqual({ expire: true, count: 0 });
+	});
+
+	test("a valid recheck clears the soft-invalidation counter", () => {
+		expect(
+			advanceSellSoftInvalidation({
+				valid: true,
+				reason: null,
+				priorCount: 2,
+			}),
+		).toEqual({ expire: false, count: 0 });
+		// After the reset, the next soft miss starts again at one.
+		expect(
+			advanceSellSoftInvalidation({
+				valid: false,
+				reason: "exit_no_longer_indicated",
+				priorCount: 0,
+			}),
+		).toEqual({ expire: false, count: 1 });
+	});
+
+	test("hard sell invalidation expires immediately", () => {
+		for (const reason of ["position_closed", "withdrawal_covered"] as const) {
+			expect(
+				advanceSellSoftInvalidation({
+					valid: false,
+					reason,
+					priorCount: 0,
+				}),
+			).toEqual({ expire: true, count: 0 });
+		}
 	});
 
 	test("a liquidity sell is tied to the withdrawal it funds", () => {

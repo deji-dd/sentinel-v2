@@ -90,6 +90,18 @@ describe("capital personal alert delivery", () => {
 		expect(delivery?.lastSuccessAtIso).not.toBeNull();
 	});
 
+	test("does not add the removed Mode field to paper personal alerts", async () => {
+		const fake = fakeClient(async () => ({ id: "message-no-mode" }));
+		await handleCapitalPersonalAlert(fake.client, payload());
+		const message = fake.sent[0] as {
+			embeds?: Array<{
+				toJSON?: () => { fields?: Array<{ name: string }> };
+			}>;
+		};
+		const fields = message.embeds?.[0]?.toJSON?.().fields ?? [];
+		expect(fields.some((field) => field.name === "Mode")).toBe(false);
+	});
+
 	test("records a closed DM and clears the flag after a later success", async () => {
 		const closed = new Error("Cannot send messages to this user");
 		(closed as { code?: number }).code = 50007;

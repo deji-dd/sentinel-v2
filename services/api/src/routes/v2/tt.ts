@@ -4,6 +4,9 @@ import {
 	db,
 	desc,
 	eq,
+	factions,
+	inArray,
+	isNotNull,
 	POINTS_MARKET_PRICE_KEY,
 	territoryBlueprints,
 	territoryStates,
@@ -13,6 +16,7 @@ import {
 } from "@sentinel/database";
 import { Elysia, t } from "elysia";
 
+import { lookupFactionName } from "../../lib/torn-lookup";
 import { authPlugin } from "../../middleware/auth";
 
 export const ttRoutes = new Elysia({ prefix: "/tt" })
@@ -236,6 +240,84 @@ export const ttRoutes = new Elysia({ prefix: "/tt" })
 			detail: {
 				summary: "Get Territory Dynamic States",
 				description: "Returns lightweight territory states and racket info.",
+			},
+		},
+	)
+	// ─── GET /v2/tt/ownership ──────────────────────────────────────────────
+	.get(
+		"/ownership",
+		async () => {
+			// territory_states is the worker-maintained live ownership table;
+			// factions is the reference table that resolves ids to names. The
+			// faction id is the identity/key so duplicate faction names stay
+			// distinct.
+			const states = await db
+				.select({
+					id: territoryStates.id,
+					factionId: territoryStates.factionId,
+				})
+				.from(territoryStates)
+				.where(isNotNull(territoryStates.factionId));
+
+			const territoriesByFactionId = new Map<number, string[]>();
+			for (const state of states) {
+				const factionId = state.factionId;
+				if (typeof factionId !== "number" || factionId <= 0) continue;
+				const owned = territoriesByFactionId.get(factionId) ?? [];
+				owned.push(state.id);
+				territoriesByFactionId.set(factionId, owned);
+			}
+
+			const factionIds = Array.from(territoriesByFactionId.keys());
+			const factionRows =
+				factionIds.length > 0
+					? await db
+							.select({ id: factions.id, name: factions.name })
+							.from(factions)
+							.where(inArray(factions.id, factionIds))
+					: [];
+
+			const namesById = new Map(
+				factionRows
+					.map((f) => [f.id, f.name.trim()] as const)
+					.filter(([, name]) => name.length > 0),
+			);
+
+			// The tracker can lag behind a newly claimed territory. Retry the
+			// Torn lookup for missing names, then fall back to an id label; the
+			// id stays the key either way.
+			const missingIds = factionIds.filter((id) => !namesById.has(id));
+			if (missingIds.length > 0) {
+				const lookedUp = await Promise.all(
+					missingIds.map(
+						async (id) => [id, await lookupFactionName(id)] as const,
+					),
+				);
+				for (const [id, name] of lookedUp) {
+					if (name) namesById.set(id, name);
+				}
+			}
+
+			// Unclaimed territories have no faction_id and never make it this far.
+			const ownership = Array.from(
+				territoriesByFactionId,
+				([factionId, territoryIds]) => ({
+					id: factionId,
+					name: namesById.get(factionId) ?? `Faction #${factionId}`,
+					territoryIds: [...territoryIds].sort((a, b) => a.localeCompare(b)),
+				}),
+			).sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+
+			return {
+				factions: ownership,
+				updatedAt: new Date().toISOString(),
+			};
+		},
+		{
+			detail: {
+				summary: "Get Live Territory Ownership",
+				description:
+					"Current Torn territory ownership keyed by faction id with names resolved from the factions table (or Torn as a retrying fallback). Unclaimed territories are omitted.",
 			},
 		},
 	)

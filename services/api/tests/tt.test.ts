@@ -3,7 +3,10 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import {
 	db,
 	eq,
+	factions,
+	inArray,
 	territoryBlueprints,
+	territoryStates,
 	users,
 	userSessions,
 } from "@sentinel/database";
@@ -51,6 +54,74 @@ describe("Elysia API Server - TT-Selector Routes", () => {
 		expect(data).toHaveProperty("prices");
 		expect(data.prices).toHaveProperty("points");
 		expect(data).toHaveProperty("itemNames");
+	});
+
+	it("GET /v2/tt/ownership keys by faction id, preserves duplicate names and falls back to the id label", async () => {
+		const factionIds = [990001, 990002, 990003, 990004];
+		const territoryIds = [
+			"OWN_ALPHA_1",
+			"OWN_ALPHA_2",
+			"OWN_BRAVO_1",
+			"OWN_ALPHA_DUP_1",
+			"OWN_UNRESOLVED_1",
+			"OWN_NONE",
+		];
+		const previousKey = process.env.TORN_API_KEY;
+		process.env.TORN_API_KEY = "";
+
+		try {
+			await db
+				.insert(factions)
+				.values([
+					{ id: factionIds[0]!, name: "Ownership Alpha" },
+					{ id: factionIds[1]!, name: "Ownership Bravo" },
+					{ id: factionIds[2]!, name: "Ownership Alpha" },
+				])
+				.onConflictDoNothing();
+
+			await db.insert(territoryStates).values([
+				{ id: territoryIds[0]!, factionId: factionIds[0]! },
+				{ id: territoryIds[1]!, factionId: factionIds[0]! },
+				{ id: territoryIds[2]!, factionId: factionIds[1]! },
+				{ id: territoryIds[3]!, factionId: factionIds[2]! },
+				{ id: territoryIds[4]!, factionId: factionIds[3]! },
+				{ id: territoryIds[5]!, factionId: null },
+			]);
+
+			const res = await app.handle(
+				new Request("http://localhost:3000/v2/tt/ownership"),
+			);
+
+			expect(res.status).toBe(200);
+			const data = (await res.json()) as {
+				factions: Array<{
+					id: number;
+					name: string;
+					territoryIds: string[];
+				}>;
+			};
+			const alpha = data.factions.find((f) => f.id === factionIds[0]);
+			expect(alpha?.name).toBe("Ownership Alpha");
+			expect(alpha?.territoryIds).toEqual(["OWN_ALPHA_1", "OWN_ALPHA_2"]);
+			const alphaDup = data.factions.find((f) => f.id === factionIds[2]);
+			expect(alphaDup?.name).toBe("Ownership Alpha");
+			expect(alphaDup?.territoryIds).toEqual(["OWN_ALPHA_DUP_1"]);
+			const bravo = data.factions.find((f) => f.id === factionIds[1]);
+			expect(bravo?.name).toBe("Ownership Bravo");
+			expect(bravo?.territoryIds).toEqual(["OWN_BRAVO_1"]);
+			const unresolved = data.factions.find((f) => f.id === factionIds[3]);
+			expect(unresolved?.name).toBe(`Faction #${factionIds[3]}`);
+			expect(unresolved?.territoryIds).toEqual(["OWN_UNRESOLVED_1"]);
+			expect(JSON.stringify(data)).not.toContain("OWN_NONE");
+			expect(JSON.stringify(data)).not.toContain("factionId");
+		} finally {
+			if (previousKey === undefined) delete process.env.TORN_API_KEY;
+			else process.env.TORN_API_KEY = previousKey;
+			await db
+				.delete(territoryStates)
+				.where(inArray(territoryStates.id, territoryIds));
+			await db.delete(factions).where(inArray(factions.id, factionIds));
+		}
 	});
 
 	it("GET /v2/tt/maps returns 401 Unauthorized for unauthenticated requests", async () => {

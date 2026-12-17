@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import type { CapitalSummary } from "@sentinel/schemas";
+import type {
+	CapitalPerformancePoint,
+	CapitalSummary,
+} from "@sentinel/schemas";
 
 import { escapeXml, renderCapitalStatsCard } from "../src/lib/capital-card";
 
@@ -28,24 +31,60 @@ const summary: CapitalSummary = {
 	openIssueCount: 0,
 };
 
+const performance: CapitalPerformancePoint[] = [
+	{
+		capturedAtIso: "2026-12-13T00:00:00.000Z",
+		navPerUnit: "1.0300",
+		returnPct: 0.5,
+		aum: null,
+		investorCount: 12,
+	},
+	{
+		capturedAtIso: "2026-12-14T00:00:00.000Z",
+		navPerUnit: "1.0320",
+		returnPct: 0.19,
+		aum: null,
+		investorCount: 12,
+	},
+	{
+		capturedAtIso: "2026-12-15T00:00:00.000Z",
+		navPerUnit: "1.0342",
+		returnPct: 0.21,
+		aum: null,
+		investorCount: 12,
+	},
+];
+
 describe("capital stats card", () => {
 	test("escapes user text and renders every public metric", () => {
-		const svg = renderCapitalStatsCard({ summary });
+		const svg = renderCapitalStatsCard({ summary, performance });
 		expect(svg.startsWith("<svg")).toBe(true);
-		expect(svg).toContain("BLASTED &amp; STOCKS");
+		expect(svg).toContain('BLASTED &amp; <tspan fill="#3581f6">STOCKS</tspan>');
 		expect(svg).toContain("$1.0342");
 		expect(svg).toContain("+3.42%");
 		expect(svg).toContain("+3.59%");
 		expect(svg).toContain("1.05%");
 		expect(svg).toContain("5.60");
-		expect(svg).toContain("$123.46K");
 		expect(svg).toContain("12");
 	});
 
-	test("renders AUM as private when the flag is off", () => {
-		const svg = renderCapitalStatsCard({ summary, showAum: false });
-		expect(svg).toContain(">Private<");
+	test("never prints cash figures", () => {
+		const svg = renderCapitalStatsCard({ summary });
+		expect(svg).not.toContain("AUM");
+		expect(svg).not.toContain("DISTRIBUTIONS");
 		expect(svg).not.toContain("$5.00M");
+		expect(svg).not.toContain("$123.46K");
+	});
+
+	test("draws the unit-price sparkline only with enough history", () => {
+		expect(renderCapitalStatsCard({ summary })).not.toContain("<circle");
+		expect(
+			renderCapitalStatsCard({ summary, performance: performance.slice(0, 1) }),
+		).not.toContain("<circle");
+		const svg = renderCapitalStatsCard({ summary, performance });
+		expect(svg).toContain("<circle");
+		expect(svg).toContain("Dec 13");
+		expect(svg).toContain("Dec 15 · daily");
 	});
 
 	test("labels a short track record instead of hiding the figures", () => {
@@ -55,6 +94,25 @@ describe("capital stats card", () => {
 		expect(svg).toContain("CAGR · SHORT TRACK");
 		expect(svg).toContain("Short track record");
 		expect(svg).toContain("+3.59%");
+	});
+
+	test("colours the trailing wordmark word with the theme primary", () => {
+		const dark = renderCapitalStatsCard({ summary });
+		expect(dark).toContain(
+			'BLASTED &amp; <tspan fill="#3581f6">STOCKS</tspan>',
+		);
+
+		const light = renderCapitalStatsCard({ summary, theme: "light" });
+		expect(light).toContain(
+			'BLASTED &amp; <tspan fill="#146ae3">STOCKS</tspan>',
+		);
+
+		const singleWord = renderCapitalStatsCard({
+			summary: { ...summary, displayName: "Blasted" },
+		});
+		expect(singleWord).toContain(
+			'fill="#e5e7eb" font-size="24" font-weight="800" letter-spacing="2.5">BLASTED</text>',
+		);
 	});
 
 	test("escapeXml handles all five entities", () => {

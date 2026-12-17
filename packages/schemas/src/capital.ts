@@ -20,10 +20,10 @@ export function isCapitalBook(value: unknown): value is CapitalBook {
 }
 
 /**
- * Rows per page for the recent-trades tables.
+ * Rows per page for the desk's recent-trades table.
  *
- * The overview snapshot carries exactly one page so the live WebSocket can keep
- * page 1 current; older pages are fetched from the paginated endpoints.
+ * The overview snapshot carries one page; the desk fetches older pages from
+ * `/v2/capital/admin/:book/fills`.
  */
 export const CAPITAL_TRADES_PAGE_SIZE = 25;
 
@@ -35,6 +35,13 @@ export const CAPITAL_TRADES_PAGE_SIZE = 25;
  * the API, the UI and the bot's digest cannot disagree about what "short" means.
  */
 export const CAPITAL_SHORT_TRACK_DAYS = 30;
+
+/**
+ * Max drawdown below which a Calmar ratio is a division artefact, not a
+ * signal: CAGR over a 0.07% dip printed 349 on the live book. Shared by the
+ * web KPI cards and the stats card so both withhold it at the same point.
+ */
+export const CAPITAL_CALMAR_MIN_DRAWDOWN_PCT = 0.5;
 
 export interface CapitalPagination {
 	page: number;
@@ -252,7 +259,7 @@ export interface CapitalSummary {
 	totalReturnPct: number | null;
 	sinceInceptionReturnPct: number | null;
 	/**
-	 * Compound annual growth rate since inception, derived from NAV per unit
+	 * Compound annual growth rate since inception, derived from the unit price
 	 * (which is flow-insensitive). Null without a track record. Always shown:
 	 * below {@link CAPITAL_SHORT_TRACK_DAYS} the UI labels it as unreliable
 	 * instead of withholding it.
@@ -323,7 +330,7 @@ export interface CapitalPublicInvestor {
 }
 
 /** A completed trade: a position is only published once it has closed. */
-export interface CapitalPublicClosedPosition {
+export interface CapitalClosedPositionView {
 	stockId: number;
 	name: string;
 	acronym: string;
@@ -343,10 +350,10 @@ export interface CapitalPublicOverview {
 	flags: CapitalPublicFlags;
 	performance: CapitalPerformancePoint[];
 	holdings: CapitalPublicHolding[];
-	closedPositions: CapitalPublicClosedPosition[];
+	closedPositions: CapitalClosedPositionView[];
 	investors: CapitalPublicInvestor[];
+	/** Delayed closing fills only; the public page renders closed positions. */
 	trades: CapitalPublicTrade[];
-	/** Total fills in the book, so the table can paginate past the snapshot. */
 	tradesTotal: number;
 	feeSchedule: Array<{
 		frequency: CapitalPayoutFrequency;
@@ -354,12 +361,6 @@ export interface CapitalPublicOverview {
 		feeBps: number;
 	}>;
 	warnings: string[];
-}
-
-export interface CapitalPublicTradesPage {
-	success: boolean;
-	trades: CapitalPublicTrade[];
-	pagination: CapitalPagination;
 }
 
 /** One minute mark for an open position's unrealized profit/loss. */
@@ -790,6 +791,8 @@ export interface CapitalAdminOverview {
 	performance: CapitalPerformancePoint[];
 	holdings: CapitalPublicHolding[];
 	positions: CapitalPositionView[];
+	/** Completed trades, newest first; dollars are always shown on the desk. */
+	closedPositions: CapitalClosedPositionView[];
 	notifications: {
 		unfundedPayouts: number;
 		openIssues: number;
@@ -917,7 +920,7 @@ export interface CapitalTradeContext {
 /** A unit-price series sent to the bot so it can draw a contextual chart. */
 export interface CapitalAlertChartPoint {
 	capturedAtIso: string;
-	/** Unit price (NAV per unit) as a plain number, four decimals are enough. */
+	/** Unit price as a plain number, four decimals are enough. */
 	navPerUnit: number;
 }
 

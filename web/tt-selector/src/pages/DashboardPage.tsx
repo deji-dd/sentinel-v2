@@ -1,4 +1,4 @@
-import { FolderKanban, LogOut, User } from "lucide-react";
+import { FolderKanban, Globe2, Loader2, LogOut, User } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import logoImg from "../../public/logo.png";
@@ -16,6 +16,10 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { api } from "../lib/api";
 import type { RewardInfo } from "../lib/racket-utils";
+import {
+	buildLiveTornMap,
+	type LiveOwnershipResponse,
+} from "../lib/torn-map-import";
 
 const DEFAULT_LABELS: MapLabel[] = [
 	{
@@ -59,6 +63,7 @@ export function DashboardPage() {
 		DEFAULT_LABELS[0]?.id ?? null,
 	);
 	const [isSaving, setIsSaving] = useState(false);
+	const [isImportingLive, setIsImportingLive] = useState(false);
 	const [isMapManagerOpen, setIsMapManagerOpen] = useState(false);
 	const [isCanvasReady, setIsCanvasReady] = useState(false);
 	const [loadError, setLoadError] = useState<string | null>(null);
@@ -458,6 +463,45 @@ export function DashboardPage() {
 		toast(`Imported "${imported.name}" successfully!`, "success");
 	};
 
+	// Pull the worker-maintained live ownership table and lay it out as a fresh
+	// map. Factions become layers by name; unclaimed TTs stay unclaimed.
+	const handleImportLiveMap = async () => {
+		setIsImportingLive(true);
+		try {
+			const res = await api.v2.tt.ownership.get();
+			const ownership = res.data as unknown as
+				LiveOwnershipResponse | undefined;
+			if (!ownership || !Array.isArray(ownership.factions)) {
+				toast("Failed to load the live Torn map.", "error");
+				return;
+			}
+
+			const imported = buildLiveTornMap(ownership);
+			if (imported.labels.length === 0) {
+				toast("No live territory ownership is available yet.", "warning");
+				return;
+			}
+
+			setCurrentMap(imported);
+			// An imported snapshot has no id yet: leave it dirty so Save is
+			// enabled and the user can persist it as a new map.
+			setInitialMapState("");
+			setSelectedLabelId(imported.labels[0]?.id ?? null);
+			setIsMapManagerOpen(false);
+			toast(
+				`Imported live Torn map: ${imported.labels.length} factions, ${Object.keys(imported.assignments).length} claimed TTs. Save to keep it.`,
+				"success",
+			);
+		} catch {
+			toast(
+				"An unexpected error occurred while importing the live map.",
+				"error",
+			);
+		} finally {
+			setIsImportingLive(false);
+		}
+	};
+
 	return (
 		<div className="w-screen h-screen flex flex-col bg-[#07090e] text-zinc-100 overflow-hidden font-sans">
 			{/* Top Tactical Command Header */}
@@ -517,6 +561,24 @@ export function DashboardPage() {
 					>
 						<FolderKanban className="size-3.5 text-amber-400" />
 						<span className="hidden sm:inline">Maps</span>
+					</button>
+
+					{/* Import live Torn ownership */}
+					<button
+						type="button"
+						onClick={() => void handleImportLiveMap()}
+						disabled={isImportingLive}
+						title="Import current Torn territory ownership"
+						className="px-3 py-1.5 rounded-xl border border-border bg-zinc-900/90 hover:bg-zinc-800 text-zinc-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+					>
+						{isImportingLive ? (
+							<Loader2 className="size-3.5 text-emerald-400 animate-spin" />
+						) : (
+							<Globe2 className="size-3.5 text-emerald-400" />
+						)}
+						<span className="hidden sm:inline">
+							{isImportingLive ? "Importing..." : "Import Torn Map"}
+						</span>
 					</button>
 
 					{/* Logged in User Profile */}

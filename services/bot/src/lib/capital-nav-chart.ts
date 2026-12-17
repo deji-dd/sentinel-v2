@@ -70,6 +70,7 @@ export function buildCapitalNavChartConfig(
 		};
 	}
 	const eventLabel = labels[eventIndex];
+	const eventValue = eventIndex >= 0 ? values[eventIndex] : undefined;
 	if (eventLabel) {
 		annotations.event = {
 			type: "line",
@@ -86,6 +87,18 @@ export function buildCapitalNavChartConfig(
 				backgroundColor: "transparent",
 			},
 		};
+		// Crosshair, not just a vertical rule: the horizontal arm runs through
+		// the event's own unit price, so the marked dot reads on both axes.
+		if (eventValue !== undefined) {
+			annotations.eventValue = {
+				type: "line",
+				scaleID: "y",
+				value: eventValue,
+				borderColor: "#475569",
+				borderDash: [4, 4],
+				borderWidth: 1,
+			};
+		}
 	}
 
 	const titles = [input.title, input.subtitle].filter(
@@ -98,7 +111,7 @@ export function buildCapitalNavChartConfig(
 			labels,
 			datasets: [
 				{
-					label: "Unit price (NAV per unit)",
+					label: "Unit price",
 					data: values,
 					borderColor: "#60a5fa",
 					backgroundColor: "rgba(59, 130, 246, 0.22)",

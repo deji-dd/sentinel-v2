@@ -199,23 +199,23 @@ export function moneyFromPriceShares(
 	return (parseMoney(price) * BigInt(Math.trunc(shares))) as Money;
 }
 
-/** Market value of a unit balance at a NAV per unit. */
+/** Market value of a unit balance at a unit price. */
 export function valueOfUnits(navPerUnit: Money, units: Units): Money {
 	return divideRound(navPerUnit * units, UNIT_SCALE) as Money;
 }
 
-/** Units to issue for a cash amount at the given NAV per unit. */
+/** Units to issue for a cash amount at the given unit price. */
 export function unitsForAmount(amount: Money, navPerUnit: Money): Units {
 	if (navPerUnit <= 0n) return ZERO_UNITS;
 	return divideRound(amount * UNIT_SCALE, navPerUnit) as Units;
 }
 
-/** Units to redeem for a cash amount at the given NAV per unit. */
+/** Units to redeem for a cash amount at the given unit price. */
 export function unitsForRedemption(amount: Money, navPerUnit: Money): Units {
 	return unitsForAmount(amount, navPerUnit);
 }
 
-/** NAV per unit from total fund value and outstanding units. */
+/** Unit price from total fund value and outstanding units. */
 export function navFromValueUnits(totalValue: Money, units: Units): Money {
 	if (units <= 0n) return PAR_MONEY;
 	return divideRound(totalValue * UNIT_SCALE, units) as Money;

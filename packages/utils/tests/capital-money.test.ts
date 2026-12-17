@@ -51,7 +51,7 @@ describe("capital money", () => {
 		expect(formatMoney(valueOfUnits(oneDollar, units))).toBe("1");
 	});
 
-	test("derives NAV per unit", () => {
+	test("derives the unit price", () => {
 		const nav = navFromValueUnits(parseMoney("150.1"), 1_000_000n);
 		expect(formatMoney(nav)).toBe("150.1");
 	});

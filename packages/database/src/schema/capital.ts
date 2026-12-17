@@ -313,7 +313,7 @@ export const capitalInvestments = pgTable(
 		/** Units issued at `nav_at_deposit`. */
 		units: unit("units").notNull(),
 		navAtDeposit: money("nav_at_deposit").notNull(),
-		/** NAV per unit at the last fully settled payout. */
+		/** Unit price at the last fully settled payout. */
 		highWaterNav: money("high_water_nav").notNull(),
 		cumulativePayouts: money("cumulative_payouts").default("0").notNull(),
 		cumulativeFees: money("cumulative_fees").default("0").notNull(),

@@ -33,6 +33,7 @@ import {
 	Logger,
 	parseMoney,
 	parseUnits,
+	sameCapitalDay,
 	valueOfUnits,
 	xirrCashFlows,
 } from "@sentinel/utils";
@@ -66,16 +67,6 @@ const RETURN_STATE_ID = "capital:personal-alerts:return";
 
 function digestStateId(book: CapitalBook): string {
 	return `capital:personal-alerts:digest:${book}`;
-}
-
-/** Whether two epoch-ms instants fall on the same UTC calendar day. */
-function sameUtcDay(instantMs: number, now: Date): boolean {
-	const then = new Date(instantMs);
-	return (
-		then.getUTCFullYear() === now.getUTCFullYear() &&
-		then.getUTCMonth() === now.getUTCMonth() &&
-		then.getUTCDate() === now.getUTCDate()
-	);
 }
 
 function broadcast(payload: CapitalPersonalAlertPayload): void {
@@ -287,11 +278,6 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 			body,
 			fields: [
 				{
-					name: "Mode",
-					value: book === "paper" ? "Simulation" : "Live",
-					inline: true,
-				},
-				{
 					name: "Type",
 					value: reinvested ? "Reinvested" : "Cash",
 					inline: true,
@@ -436,11 +422,6 @@ async function runReturnAlerts(now: Date): Promise<void> {
 					body: `Your portfolio's total return has ${level > 0 ? "risen above" : "fallen below"} ${level}%.`,
 					fields: [
 						{
-							name: "Mode",
-							value: book === "paper" ? "Simulation" : "Live",
-							inline: true,
-						},
-						{
 							name: "Total return",
 							value: signedPct(currentReturn),
 							inline: true,
@@ -482,7 +463,7 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 	const previous = await getWorkerState(stateId);
 	if (
 		typeof previous?.cursor === "number" &&
-		sameUtcDay(previous.cursor, now)
+		sameCapitalDay(new Date(previous.cursor), now)
 	) {
 		return;
 	}
