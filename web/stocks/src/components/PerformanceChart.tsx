@@ -134,6 +134,46 @@ function movingAverage(data: ChartPoint[], window: number): (number | null)[] {
 	});
 }
 
+/**
+ * Log-linear trend line: least-squares fit of ln(unit price) against elapsed
+ * days, exponentiated back to price space. A straight line in log space is a
+ * constant compound growth rate, which suits a compounding unit price far
+ * better than a linear fit on price levels.
+ */
+function logTrendSeries(data: ChartPoint[]): (number | null)[] {
+	const origin = data[0]?.ts ?? 0;
+	const samples = data
+		.map((point) => ({
+			days: (point.ts - origin) / 86_400_000,
+			nav: point.nav,
+		}))
+		.filter((sample) => Number.isFinite(sample.nav) && sample.nav > 0);
+	if (samples.length < 2) return data.map(() => null);
+	let sumX = 0;
+	let sumY = 0;
+	let sumXY = 0;
+	let sumXX = 0;
+	for (const sample of samples) {
+		const y = Math.log(sample.nav);
+		sumX += sample.days;
+		sumY += y;
+		sumXY += sample.days * y;
+		sumXX += sample.days * sample.days;
+	}
+	const count = samples.length;
+	const denominator = count * sumXX - sumX * sumX;
+	if (!Number.isFinite(denominator) || denominator <= 0) {
+		return data.map(() => null);
+	}
+	const slope = (count * sumXY - sumX * sumY) / denominator;
+	const intercept = (sumY - slope * sumX) / count;
+	return data.map((point) => {
+		const days = (point.ts - origin) / 86_400_000;
+		const value = Math.exp(intercept + slope * days);
+		return Number.isFinite(value) ? value : null;
+	});
+}
+
 /** Percentage below the running peak, zero at a new high. */
 function drawdownSeries(data: ChartPoint[]): { ts: number; dd: number }[] {
 	let peak = Number.NEGATIVE_INFINITY;
@@ -141,6 +181,26 @@ function drawdownSeries(data: ChartPoint[]): { ts: number; dd: number }[] {
 		peak = Math.max(peak, point.nav);
 		return { ts: point.ts, dd: peak > 0 ? (point.nav / peak - 1) * 100 : 0 };
 	});
+}
+
+/**
+ * Compound daily growth rate (%) between the first and last positive unit
+ * price in view. Uses elapsed calendar time, so it is comparable across minute,
+ * hourly and daily granularities and over short intraday spans.
+ */
+function dailyGrowthPct(data: ChartPoint[]): number | null {
+	const valid = data.filter(
+		(point) => Number.isFinite(point.nav) && point.nav > 0,
+	);
+	const first = valid[0];
+	const last = valid[valid.length - 1];
+	if (!first || !last) return null;
+	const days = (last.ts - first.ts) / 86_400_000;
+	if (!Number.isFinite(days) || days <= 0) return null;
+	const factor = last.nav / first.nav;
+	if (!Number.isFinite(factor) || factor <= 0) return null;
+	const growth = (factor ** (1 / days) - 1) * 100;
+	return Number.isFinite(growth) ? growth : null;
 }
 
 export function PerformanceChart({
@@ -178,13 +238,16 @@ export function PerformanceChart({
 		Math.max(2, Math.floor(data.length / 4)),
 	);
 	const ma = showDetails ? movingAverage(data, maWindow) : null;
+	const logTrend = showDetails ? logTrendSeries(data) : null;
 	const drawdown = showDetails ? drawdownSeries(data) : null;
+	const dailyGrowth = showDetails ? dailyGrowthPct(data) : null;
 	const maxDrawdown = drawdown
 		? drawdown.reduce((worst, point) => Math.min(worst, point.dd), 0)
 		: 0;
 	const plotted = data.map((point, index) => ({
 		...point,
 		ma: ma?.[index] ?? null,
+		trend: logTrend?.[index] ?? null,
 	}));
 	const high = data.reduce((best, point) =>
 		point.nav > best.nav ? point : best,
@@ -316,6 +379,18 @@ export function PerformanceChart({
 										activeDot={false}
 									/>
 								) : null}
+								{logTrend ? (
+									<Line
+										type="monotone"
+										dataKey="trend"
+										name="Log trend"
+										stroke="var(--warning)"
+										strokeWidth={1.5}
+										strokeDasharray="4 4"
+										dot={false}
+										activeDot={false}
+									/>
+								) : null}
 								<ReferenceDot
 									x={high.ts}
 									y={high.nav}
@@ -401,6 +476,22 @@ export function PerformanceChart({
 			) : null}
 			{showDetails ? (
 				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground">
+					<span title="Compound daily growth rate from the first to the last unit price in view.">
+						Daily growth{" "}
+						<span
+							className={`tabular ${
+								dailyGrowth === null || dailyGrowth === 0
+									? "text-muted-foreground"
+									: dailyGrowth > 0
+										? "text-success"
+										: "text-destructive"
+							}`}
+						>
+							{dailyGrowth === null
+								? "—"
+								: `${dailyGrowth > 0 ? "+" : ""}${dailyGrowth.toFixed(3)}%/day`}
+						</span>
+					</span>
 					<span>
 						High{" "}
 						<span className="tabular text-primary">
