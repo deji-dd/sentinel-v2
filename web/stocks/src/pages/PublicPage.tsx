@@ -1,10 +1,7 @@
 import {
 	CAPITAL_SHORT_TRACK_DAYS,
-	CAPITAL_TRADES_PAGE_SIZE,
 	type CapitalPerformanceGranularity,
 	type CapitalPublicOverview,
-	type CapitalPublicTrade,
-	type CapitalPublicTradesPage,
 } from "@sentinel/schemas";
 import { ArrowUpRight, TrendingUp } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -21,11 +18,9 @@ import {
 	ErrorBanner,
 	PageHeader,
 	PageShell,
-	Pagination,
 	SectionCard,
 	Spinner,
 	StatCard,
-	StatusBadge,
 	Table,
 	TableBody,
 	TableCell,
@@ -45,14 +40,20 @@ import {
 	pct,
 	ratio,
 	tctDate,
-	tctTime,
 } from "../lib/api";
+import { calmarDisplay, riskRatioTone } from "../lib/kpi";
 import { useCapitalLive } from "../lib/live";
+import {
+	loadChartDetails,
+	loadChartGranularity,
+	saveChartDetails,
+	saveChartGranularity,
+} from "../lib/preferences";
 
 type Book = "live" | "paper";
 
 export function PublicPage() {
-	const { loginWithDiscord } = useAuth();
+	const { authenticated, loginWithDiscord } = useAuth();
 
 	return (
 		<PageShell>
@@ -60,9 +61,17 @@ export function PublicPage() {
 				title="Fund"
 				description="A managed, transparent Torn City stock trading fund."
 				actions={
-					<Button onClick={() => loginWithDiscord("/portfolio")}>
-						View my portfolio <ArrowUpRight className="size-4" />
-					</Button>
+					authenticated ? (
+						<Button asChild>
+							<a href="#/portfolio">
+								View my portfolio <ArrowUpRight className="size-4" />
+							</a>
+						</Button>
+					) : (
+						<Button onClick={() => loginWithDiscord("/portfolio")}>
+							View my portfolio <ArrowUpRight className="size-4" />
+						</Button>
+					)
 				}
 			/>
 			<BookOverview book="live" />
@@ -75,13 +84,19 @@ function BookOverview({ book }: { book: Book }) {
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [granularity, setGranularity] =
-		useState<CapitalPerformanceGranularity>("hourly");
-	const [tradesPage, setTradesPage] = useState(1);
-	const [pagedTrades, setPagedTrades] = useState<CapitalPublicTrade[] | null>(
-		null,
-	);
-	const [tradesLoading, setTradesLoading] = useState(false);
+		useState<CapitalPerformanceGranularity>(loadChartGranularity);
+	const [showDetails, setShowDetails] = useState<boolean>(loadChartDetails);
 
+	const changeGranularity = (value: CapitalPerformanceGranularity) => {
+		setGranularity(value);
+		saveChartGranularity(value);
+	};
+	const toggleDetails = () => {
+		setShowDetails((value) => {
+			saveChartDetails(!value);
+			return !value;
+		});
+	};
 	const { markUpdated } = useCapitalLive<CapitalPublicOverview>({
 		view: "public",
 		book,
@@ -118,39 +133,6 @@ function BookOverview({ book }: { book: Book }) {
 		};
 	}, [book, granularity, markUpdated]);
 
-	useEffect(() => {
-		setTradesPage(1);
-		setPagedTrades(null);
-	}, [book]);
-
-	useEffect(() => {
-		if (tradesPage <= 1) {
-			setPagedTrades(null);
-			return;
-		}
-		let cancelled = false;
-		setTradesLoading(true);
-		apiFetch<CapitalPublicTradesPage>(
-			`/v2/capital/public/trades?book=${book}&page=${tradesPage}&pageSize=${CAPITAL_TRADES_PAGE_SIZE}`,
-		)
-			.then((page) => {
-				if (!cancelled) setPagedTrades(page.trades);
-			})
-			.catch((err: unknown) => {
-				if (!cancelled) {
-					setError(
-						err instanceof Error ? err.message : "Failed to load trades.",
-					);
-				}
-			})
-			.finally(() => {
-				if (!cancelled) setTradesLoading(false);
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [book, tradesPage]);
-
 	if (loading) return <Spinner label="Loading the fund…" />;
 
 	const summary = data?.summary;
@@ -165,10 +147,15 @@ function BookOverview({ book }: { book: Book }) {
 	const cagrHint = shortTrackRecord
 		? `Short track record · ${summary?.daysRunning ?? "—"} days`
 		: `Indicative · ${summary?.daysRunning ?? "—"} days`;
+	const calmar = summary ? calmarDisplay(summary) : null;
+	const shortHint = `Short track record · ${summary?.daysRunning ?? "—"} days`;
+	const sharpeHint = shortTrackRecord ? shortHint : "Return per unit of risk";
+	const calmarHint = shortTrackRecord
+		? shortHint
+		: calmar === null
+			? "Awaiting a real drawdown"
+			: "CAGR ÷ max drawdown";
 	const performancePoints = data?.performance ?? [];
-	const tradesTotal = data?.tradesTotal ?? 0;
-	const tradesPageCount = Math.ceil(tradesTotal / CAPITAL_TRADES_PAGE_SIZE);
-	const trades = tradesPage === 1 ? (data?.trades ?? []) : (pagedTrades ?? []);
 	// In production the card lives on the stocks host (/card.png); only a local
 	// dev server needs to point at the API, which also serves the alias.
 	const isLocalHost =
@@ -201,7 +188,7 @@ function BookOverview({ book }: { book: Book }) {
 				<>
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 						<StatCard
-							label={data?.flags.showAum ? "Amount Invested" : "AUM (private)"}
+							label={`Amount Invested${data?.flags.showAum ? "" : " (private)"}`}
 							value={data?.flags.showAum ? fig(summary.investedCapital) : "—"}
 							hint="Capital deployed"
 							help="Total capital put in by investors: all deposits minus withdrawals. It is not what the fund is worth today — for that, multiply units by unit price."
@@ -210,7 +197,7 @@ function BookOverview({ book }: { book: Book }) {
 							label="Unit price"
 							value={money(summary.navPerUnit, 4)}
 							hint={`${summary.daysRunning ?? "—"} days running`}
-							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does. Also called NAV per unit."
+							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
 						/>
 						<StatCard
 							label="Unit price return"
@@ -245,32 +232,19 @@ function BookOverview({ book }: { book: Book }) {
 						<StatCard
 							label="Sharpe"
 							value={ratio(summary.sharpeSinceInception)}
-							hint="Return per unit of risk"
-							tone={
-								summary.sharpeSinceInception === null
-									? "default"
-									: summary.sharpeSinceInception >= 1
-										? "success"
-										: summary.sharpeSinceInception < 0
-											? "danger"
-											: "warning"
-							}
+							hint={sharpeHint}
+							tone={riskRatioTone(
+								summary.sharpeSinceInception,
+								shortTrackRecord,
+							)}
 							help="How much return the fund earned per unit of ups-and-downs (volatility), annualized with no risk-free rate. Higher is better. Rough bands: below 1 is weak, 1–2 is decent, 2–3 is good, above 3 is excellent. A short track record flatters it, so read it together with days running."
 						/>
 						<StatCard
 							label="Calmar"
-							value={ratio(summary.calmarSinceInception)}
-							hint="CAGR ÷ max drawdown"
-							tone={
-								summary.calmarSinceInception === null
-									? "default"
-									: summary.calmarSinceInception >= 1
-										? "success"
-										: summary.calmarSinceInception < 0
-											? "danger"
-											: "warning"
-							}
-							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Above 1 means the yearly return beats the worst fall; above 3 is strong. It jumps around when the drawdown is tiny, which a young fund's often is."
+							value={ratio(calmar)}
+							hint={calmarHint}
+							tone={riskRatioTone(calmar, shortTrackRecord)}
+							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Above 1 means the yearly return beats the worst fall; above 3 is strong. It jumps around when the drawdown is tiny, which a young fund's often is, so it is only shown once the drawdown is meaningful."
 						/>
 						<StatCard
 							label="Distributions"
@@ -314,30 +288,45 @@ function BookOverview({ book }: { book: Book }) {
 								title="Unit price history"
 								description={
 									granularity === "minute"
-										? "Unit price (NAV per unit) — minute snapshots (last 24 hours)."
+										? "Unit price — minute snapshots (last 24 hours)."
 										: granularity === "hourly"
-											? "Unit price (NAV per unit) — hourly snapshots (last 7 days)."
-											: "Unit price (net assets per unit) — indexed from the fund's daily snapshots."
+											? "Unit price — hourly snapshots (last 7 days)."
+											: "Unit price — indexed from the fund's daily snapshots."
 								}
 								actions={
-									<Tabs
-										value={granularity}
-										onValueChange={(value) =>
-											setGranularity(value as CapitalPerformanceGranularity)
-										}
-									>
-										<TabsList className="h-8">
-											<TabsTrigger value="minute" className="px-3 text-xs">
-												Minute (24h)
-											</TabsTrigger>
-											<TabsTrigger value="hourly" className="px-3 text-xs">
-												Hourly (7d)
-											</TabsTrigger>
-											<TabsTrigger value="daily" className="px-3 text-xs">
-												Daily
-											</TabsTrigger>
-										</TabsList>
-									</Tabs>
+									<div className="flex items-center gap-2">
+										<Tabs
+											value={granularity}
+											onValueChange={(value) =>
+												changeGranularity(
+													value as CapitalPerformanceGranularity,
+												)
+											}
+										>
+											<TabsList className="h-8">
+												<TabsTrigger value="minute" className="px-3 text-xs">
+													Minute (24h)
+												</TabsTrigger>
+												<TabsTrigger value="hourly" className="px-3 text-xs">
+													Hourly (7d)
+												</TabsTrigger>
+												<TabsTrigger value="daily" className="px-3 text-xs">
+													Daily
+												</TabsTrigger>
+											</TabsList>
+										</Tabs>
+										<Button
+											type="button"
+											variant={showDetails ? "secondary" : "outline"}
+											size="sm"
+											className="h-8 gap-1.5 px-2.5 text-xs"
+											aria-pressed={showDetails}
+											onClick={toggleDetails}
+										>
+											<TrendingUp className="size-3.5" />
+											Details
+										</Button>
+									</div>
 								}
 							>
 								<Suspense
@@ -348,13 +337,14 @@ function BookOverview({ book }: { book: Book }) {
 									<PerformanceChart
 										points={performancePoints}
 										granularity={granularity}
+										showDetails={showDetails}
 									/>
 								</Suspense>
 							</SectionCard>
 						</div>
 					</div>
 
-					<div className="mt-4">
+					<div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
 						<SectionCard
 							title="Closed positions"
 							description={`Completed trades, published after each position closes and a ${delayHours}-hour delay. Return is realized P/L as a percentage of the total buy cost.`}
@@ -400,9 +390,7 @@ function BookOverview({ book }: { book: Book }) {
 											<TableHeader>
 												<TableRow>
 													<TableHead>Stock</TableHead>
-													<TableHead>Opened</TableHead>
-													<TableHead>Closed</TableHead>
-													<TableHead>Days</TableHead>
+													<TableHead>Held</TableHead>
 													<TableHead>Return</TableHead>
 													{showDollars ? (
 														<TableHead>Realized P/L</TableHead>
@@ -421,13 +409,9 @@ function BookOverview({ book }: { book: Book }) {
 															{position.name}
 														</TableCell>
 														<TableCell className="tabular text-[11px] text-muted-foreground">
-															{tctDate(position.openedAtIso)}
-														</TableCell>
-														<TableCell className="tabular text-[11px] text-muted-foreground">
-															{tctDate(position.closedAtIso)}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{position.holdingDays}
+															{tctDate(position.openedAtIso)} →{" "}
+															{tctDate(position.closedAtIso)} ·{" "}
+															{position.holdingDays}d
 														</TableCell>
 														<TableCell
 															className={`tabular text-[11px] ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
@@ -449,13 +433,15 @@ function BookOverview({ book }: { book: Book }) {
 								<EmptyState title="No closed positions yet" />
 							)}
 						</SectionCard>
-					</div>
 
-					{data?.investors.length ? (
-						<div className="mt-4">
+						{data?.investors.length ? (
 							<SectionCard
 								title="Investors"
-								description={`Investor return rates. Cash amounts, cadence and payout settings are not shown.`}
+								description={
+									showDollars
+										? "Investor return rates and cash position. Cadence and payout settings are not shown."
+										: "Investor return rates. Cash amounts, cadence and payout settings are not shown."
+								}
 							>
 								<ul className="divide-y divide-border/30 sm:hidden">
 									{data.investors.map((investor, index) => (
@@ -469,24 +455,23 @@ function BookOverview({ book }: { book: Book }) {
 													{investor.xirrPct === null ? "simple ann." : "XIRR"}
 												</span>
 											</div>
-											<div className="flex items-center justify-between gap-3 text-[11px]">
-												<span className="tabular text-muted-foreground">
-													{showDollars
-														? `${compactMoney(investor.principal)} → ${compactMoney(investor.currentValue)}`
-														: "Cash amounts private"}
-												</span>
-												<span
-													className={
-														Number(investor.totalProfit) >= 0
-															? "tabular shrink-0 text-success"
-															: "tabular shrink-0 text-destructive"
-													}
-												>
-													{showDollars
-														? `${compactMoney(investor.totalProfit)} profit`
-														: "Return shown above"}
-												</span>
-											</div>
+											{showDollars ? (
+												<div className="flex items-center justify-between gap-3 text-[11px]">
+													<span className="tabular text-muted-foreground">
+														{compactMoney(investor.principal)} →{" "}
+														{compactMoney(investor.currentValue)}
+													</span>
+													<span
+														className={
+															Number(investor.totalProfit) >= 0
+																? "tabular shrink-0 text-success"
+																: "tabular shrink-0 text-destructive"
+														}
+													>
+														{compactMoney(investor.totalProfit)} profit
+													</span>
+												</div>
+											) : null}
 										</li>
 									))}
 								</ul>
@@ -495,9 +480,13 @@ function BookOverview({ book }: { book: Book }) {
 										<TableHeader>
 											<TableRow>
 												<TableHead>Investor</TableHead>
-												<TableHead>Principal</TableHead>
-												<TableHead>Value</TableHead>
-												<TableHead>Profit</TableHead>
+												{showDollars ? (
+													<>
+														<TableHead>Principal</TableHead>
+														<TableHead>Value</TableHead>
+														<TableHead>Profit</TableHead>
+													</>
+												) : null}
 												<TableHead>XIRR</TableHead>
 											</TableRow>
 										</TableHeader>
@@ -507,27 +496,25 @@ function BookOverview({ book }: { book: Book }) {
 													<TableCell className="truncate">
 														Investor {index + 1}
 													</TableCell>
-													<TableCell className="tabular text-[11px]">
-														{showDollars
-															? compactMoney(investor.principal)
-															: "—"}
-													</TableCell>
-													<TableCell className="tabular text-[11px]">
-														{showDollars
-															? compactMoney(investor.currentValue)
-															: "—"}
-													</TableCell>
-													<TableCell
-														className={
-															Number(investor.totalProfit) >= 0
-																? "tabular text-[11px] text-success"
-																: "tabular text-[11px] text-destructive"
-														}
-													>
-														{showDollars
-															? compactMoney(investor.totalProfit)
-															: "—"}
-													</TableCell>
+													{showDollars ? (
+														<>
+															<TableCell className="tabular text-[11px]">
+																{compactMoney(investor.principal)}
+															</TableCell>
+															<TableCell className="tabular text-[11px]">
+																{compactMoney(investor.currentValue)}
+															</TableCell>
+															<TableCell
+																className={
+																	Number(investor.totalProfit) >= 0
+																		? "tabular text-[11px] text-success"
+																		: "tabular text-[11px] text-destructive"
+																}
+															>
+																{compactMoney(investor.totalProfit)}
+															</TableCell>
+														</>
+													) : null}
 													<TableCell className="tabular text-[11px]">
 														{pct(
 															investor.xirrPct ?? investor.simpleAnnualizedPct,
@@ -539,153 +526,35 @@ function BookOverview({ book }: { book: Book }) {
 									</Table>
 								</div>
 							</SectionCard>
-						</div>
-					) : null}
+						) : null}
+					</div>
 
 					<div className="mt-4">
 						<SectionCard
-							title="Recent trades"
-							description={`Confirmed closing fills, published after a ${delayHours}-hour delay.`}
+							title="How the fund works"
+							description="Only profit that is paid out attracts a fee."
 						>
-							{trades.length ? (
-								<>
-									<ul className="divide-y divide-border/30 sm:hidden">
-										{trades.map((trade) => (
-											<li
-												key={trade.id}
-												className="flex flex-col gap-2 px-2 py-3"
-											>
-												<div className="flex items-start justify-between gap-3">
-													<div className="flex min-w-0 items-center gap-2">
-														<StatusBadge
-															tone={trade.side === "buy" ? "success" : "danger"}
-														>
-															{trade.side}
-														</StatusBadge>
-														<span className="tabular shrink-0 text-xs font-medium">
-															{trade.acronym}
-														</span>
-														<span className="truncate text-xs text-muted-foreground">
-															{trade.name}
-														</span>
-													</div>
-													<span className="shrink-0 text-[11px] text-muted-foreground">
-														{tctDate(trade.occurredAtIso)}
-													</span>
-												</div>
-												<div className="flex items-center justify-between gap-3 text-[11px]">
-													<span className="tabular text-muted-foreground">
-														{showDollars ? (
-															<>
-																{trade.shares.toLocaleString()} @{" "}
-																{money(trade.price)} ·{" "}
-																{compactMoney(trade.notional)}
-															</>
-														) : (
-															<>Price {money(trade.price)}</>
-														)}
-													</span>
-													<span className="tabular shrink-0 text-muted-foreground">
-														{tctTime(trade.occurredAtIso)}
-													</span>
-												</div>
-											</li>
-										))}
-									</ul>
-									<div className="hidden sm:block">
-										<Table>
-											<TableHeader>
-												<TableRow>
-													<TableHead>Stock</TableHead>
-													<TableHead>Side</TableHead>
-													<TableHead>Shares</TableHead>
-													<TableHead>Price</TableHead>
-													<TableHead>Value</TableHead>
-													<TableHead>Date</TableHead>
-												</TableRow>
-											</TableHeader>
-											<TableBody>
-												{trades.map((trade) => (
-													<TableRow key={trade.id}>
-														<TableCell>
-															<span className="tabular text-[11px] text-muted-foreground">
-																{trade.acronym}
-															</span>{" "}
-															{trade.name}
-														</TableCell>
-														<TableCell>
-															<StatusBadge
-																tone={
-																	trade.side === "buy" ? "success" : "danger"
-																}
-															>
-																{trade.side}
-															</StatusBadge>
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{showDollars
-																? trade.shares.toLocaleString()
-																: "—"}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{money(trade.price)}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{showDollars ? compactMoney(trade.notional) : "—"}
-														</TableCell>
-														<TableCell className="text-xs text-muted-foreground">
-															<span className="block">
-																{tctDate(trade.occurredAtIso)}
-															</span>
-															<span className="block tabular text-[11px]">
-																{tctTime(trade.occurredAtIso)}
-															</span>
-														</TableCell>
-													</TableRow>
-												))}
-											</TableBody>
-										</Table>
+							<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+								{data?.feeSchedule.map((fee) => (
+									<div
+										key={fee.frequency}
+										className="rounded-lg border border-border/60 px-3 py-2"
+									>
+										<p className="text-xs text-muted-foreground">
+											{fee.label} payout
+										</p>
+										<p className="tabular text-sm font-semibold">
+											{(fee.feeBps / 100).toFixed(0)}% of profit
+										</p>
 									</div>
-								</>
-							) : (
-								<EmptyState title="No public trades yet" />
-							)}
-							<Pagination
-								page={tradesPage}
-								pageCount={tradesPageCount}
-								onPageChange={setTradesPage}
-								disabled={tradesLoading}
-								label={`Page ${tradesPage} of ${tradesPageCount} · ${tradesTotal.toLocaleString()} fills`}
-							/>
+								))}
+							</div>
+							<p className="mt-3 text-xs text-muted-foreground">
+								Principal stays invested and withdrawals are quoted before
+								approval. Torn City is a game; this page is informational, not
+								financial advice.
+							</p>
 						</SectionCard>
-
-						<div className="mt-4">
-							<SectionCard
-								title="How the fund works"
-								description="Only profit that is paid out attracts a fee."
-							>
-								<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-									{data?.feeSchedule.map((fee) => (
-										<div
-											key={fee.frequency}
-											className="rounded-lg border border-border/60 px-3 py-2"
-										>
-											<p className="text-xs text-muted-foreground">
-												{fee.label} payout
-											</p>
-											<p className="tabular text-sm font-semibold">
-												{(fee.feeBps / 100).toFixed(0)}% of profit
-											</p>
-										</div>
-									))}
-								</div>
-								<p className="mt-3 text-xs text-muted-foreground">
-									Principal stays invested and withdrawals are quoted before
-									approval. Torn City is a game; this page is informational, not
-									financial advice.
-								</p>
-							</SectionCard>
-						</div>
 					</div>
 				</>
 			) : null}

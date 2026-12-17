@@ -4,11 +4,38 @@
  * All schedules are UTC. `daily` and `weekly` are fixed millisecond offsets;
  * `monthly` is a calendar month with day clamping, so a lot opened on the 31st
  * pays on the last day of a shorter month rather than silently skipping it.
+ *
+ * The accounting day is `[00:00, 00:00)` UTC (see `capitalDayStart`). Torn City
+ * Time is UTC, so this is also the game's day: market daily candles, the
+ * dividend cron and every stocks schedule roll at the same instant.
  */
 
 import type { CapitalPayoutFrequency } from "../../schemas/src/capital";
 
 export const DAY_MS = 86_400_000;
+
+/**
+ * Start of the accounting day (00:00 UTC) containing `at`.
+ *
+ * This is the single day boundary for the stocks system: payout schedules,
+ * the daily-loss/drawdown baseline, daily returns and per-day dedupe keys all
+ * derive from it, so no two formulas can disagree about where a day begins.
+ */
+export function capitalDayStart(at: Date): Date {
+	return new Date(
+		Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()),
+	);
+}
+
+/** `YYYY-MM-DD` key of the accounting day containing `at`. */
+export function capitalDayKey(at: Date): string {
+	return capitalDayStart(at).toISOString().slice(0, 10);
+}
+
+/** Whether two instants fall in the same accounting day. */
+export function sameCapitalDay(a: Date, b: Date): boolean {
+	return capitalDayStart(a).getTime() === capitalDayStart(b).getTime();
+}
 
 function lastDayOfMonthUtc(year: number, monthIndex: number): number {
 	return new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
@@ -145,4 +172,31 @@ export function nextEligiblePayoutAt(
 	}
 
 	return next;
+}
+
+/**
+ * Next payout date when an investor changes cadence.
+ *
+ * The new cadence takes effect at the later of the lot's already-scheduled
+ * payout and the first boundary eligible under the new cadence. That means a
+ * change never pulls a payout earlier than it was already scheduled, and it
+ * never settles a period shorter than the new cadence's minimum accrual. A lot
+ * without a future `nextPayoutAt` simply moves to the new cadence's next
+ * eligible boundary.
+ */
+export function cadenceChangeNextPayoutAt(
+	currentNextPayoutAt: Date | null | undefined,
+	accrualStart: Date,
+	frequency: CapitalPayoutFrequency,
+	now: Date = new Date(),
+): Date {
+	const eligibleAt = nextEligiblePayoutAt(accrualStart, frequency, now);
+	if (
+		currentNextPayoutAt &&
+		currentNextPayoutAt.getTime() > now.getTime() &&
+		currentNextPayoutAt.getTime() > eligibleAt.getTime()
+	) {
+		return currentNextPayoutAt;
+	}
+	return eligibleAt;
 }

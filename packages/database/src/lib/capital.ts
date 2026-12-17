@@ -541,9 +541,9 @@ export async function getCapitalState(
 }
 
 export interface CapitalRiskContext {
-	/** Highest NAV per unit ever snapshotted for the book. */
+	/** Highest unit price ever snapshotted for the book. */
 	peakNavPerUnit: string | null;
-	/** NAV per unit at the last snapshot before the current UTC day started. */
+	/** Unit price at the last snapshot before the current UTC day started. */
 	dayStartNavPerUnit: string | null;
 	/** Stocks stopped out inside the cooldown window. */
 	stoppedOutStockIds: number[];
@@ -552,7 +552,7 @@ export interface CapitalRiskContext {
 /**
  * Loads the inputs the risk overlay needs.
  *
- * NAV per unit is used instead of total value because deposits and
+ * The unit price is used instead of total value because deposits and
  * withdrawals change total value without changing performance; the per-unit
  * number is flow-insensitive.
  */
@@ -568,6 +568,8 @@ export async function getCapitalRiskContext(
 		.from(capitalNavSnapshots)
 		.where(eq(capitalNavSnapshots.book, book));
 
+	// 00:00 UTC, the single accounting-day boundary (`capitalDayStart` in
+	// @sentinel/utils); this file stays dependency-free and inlines it.
 	const dayStart = new Date(
 		Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
 	);

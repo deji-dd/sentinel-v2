@@ -75,7 +75,6 @@ export function PortfolioPage() {
 		portfolios.find((entry) => entry.investor.id === selectedInvestorId) ??
 		portfolios[0] ??
 		null;
-	const investor = selected?.investor ?? portfolio?.investor ?? null;
 	const totals = selected?.totals ?? portfolio?.totals;
 	const lots = selected?.lots ?? portfolio?.lots ?? [];
 	const payouts = selected?.payouts ?? portfolio?.payouts ?? [];
@@ -309,34 +308,6 @@ export function PortfolioPage() {
 						</SelectContent>
 					</Select>
 				</div>
-			) : null}
-
-			{investor ? (
-				<p className="mb-4 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-					<span>
-						Signed in as{" "}
-						<span className="font-semibold text-foreground">
-							{investor.displayName}
-						</span>
-						{investor.tornId ? ` · Torn #${investor.tornId}` : ""}
-						{investor.kind === "faction" && investor.factionId
-							? ` · Faction #${investor.factionId}`
-							: ""}
-					</span>
-					{selected ? (
-						<StatusBadge
-							tone={
-								selected.role === "admin"
-									? "primary"
-									: selected.role === "investor"
-										? "success"
-										: "neutral"
-							}
-						>
-							{selected.role}
-						</StatusBadge>
-					) : null}
-				</p>
 			) : null}
 
 			{delivery?.dmClosed ? (

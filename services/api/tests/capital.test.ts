@@ -264,19 +264,6 @@ describe("capital API", () => {
 		};
 		expect(historyBody.success).toBe(false);
 		expect(historyBody.warnings.join(" ")).toContain("private");
-
-		const trades = await app.handle(
-			new Request("http://localhost/v2/capital/public/trades?book=live&page=1"),
-		);
-		expect(trades.status).toBe(200);
-		const tradesBody = (await trades.json()) as {
-			trades: Array<{ shares: number; notional: string }>;
-		};
-		expect(Array.isArray(tradesBody.trades)).toBe(true);
-		for (const trade of tradesBody.trades) {
-			expect(trade.shares).toBe(0);
-			expect(trade.notional).toBe("0");
-		}
 	});
 
 	test("owner with a Torn-linked investor resolves it on /me and /me/alerts", async () => {
@@ -886,33 +873,6 @@ describe("capital API", () => {
 		expect(Array.isArray(body.positions)).toBe(true);
 	});
 
-	test("settings update accepts a partial typed patch", async () => {
-		if (!sessionId) throw new Error("No session fixture.");
-		const response = await app.handle(
-			new Request("http://localhost/v2/capital/admin/paper/settings", {
-				method: "PUT",
-				headers: {
-					...cookieFor(sessionId),
-					"content-type": "application/json",
-				},
-				body: JSON.stringify({
-					minEntryScore: 70,
-					// Sizing is hardcoded policy now; the API must ignore this.
-					maxPositions: 8,
-				}),
-			}),
-		);
-		expect(response.status).toBe(200);
-		const body = (await response.json()) as {
-			settings: {
-				maxPositions: number;
-				minEntryScore: number;
-			};
-		};
-		expect(body.settings.minEntryScore).toBe(70);
-		expect(body.settings.maxPositions).toBe(12);
-	});
-
 	test("payment intents carry the deposit cadence", async () => {
 		if (!sessionId) throw new Error("No session fixture.");
 		const investors = await app.handle(
@@ -1500,7 +1460,7 @@ describe("capital API", () => {
 		expect(Number(body.summary.positionsValue)).toBe(0);
 	});
 
-	test("recent trades are paginated newest-first on public and admin endpoints", async () => {
+	test("desk fills are paginated newest-first", async () => {
 		if (!sessionId) throw new Error("No session fixture.");
 		const base = Date.now() - 60_000;
 		const created = await db
@@ -1519,9 +1479,7 @@ describe("capital API", () => {
 			)
 			.returning();
 		const buyIds = created.map((row) => row.id);
-		let sellIds: string[] = [];
 		try {
-			// The desk sees all fills, including entries.
 			const admin = await app.handle(
 				new Request(
 					"http://localhost/v2/capital/admin/paper/fills?page=2&pageSize=2",
@@ -1537,67 +1495,8 @@ describe("capital API", () => {
 			expect(adminBody.fills[0]?.id).toBe(buyIds[0]);
 			expect(adminBody.pagination.total).toBe(3);
 			expect(adminBody.pagination.hasPrevPage).toBe(true);
-
-			// The public feed only sees fills that closed a position.
-			const sells = await db
-				.insert(capitalFills)
-				.values(
-					[1, 2, 3].map((offset) => ({
-						book: "paper" as const,
-						stockId: 9_000_100 + offset,
-						side: "sell" as const,
-						shares: 10 * offset,
-						price: "11.000000",
-						notional: `${110 * offset}.000000`,
-						source: "manual" as const,
-						occurredAt: new Date(base + offset * 1_000 + 500),
-					})),
-				)
-				.returning();
-			sellIds = sells.map((row) => row.id);
-			const first = await app.handle(
-				new Request(
-					"http://localhost/v2/capital/public/trades?book=paper&page=1&pageSize=2",
-				),
-			);
-			expect(first.status).toBe(200);
-			const firstBody = (await first.json()) as {
-				trades: Array<{ id: string }>;
-				pagination: {
-					page: number;
-					pageSize: number;
-					total: number;
-					totalPages: number;
-					hasNextPage: boolean;
-					hasPrevPage: boolean;
-				};
-			};
-			expect(firstBody.trades).toHaveLength(2);
-			expect(firstBody.trades[0]?.id).toBe(sellIds[2]);
-			expect(firstBody.pagination).toEqual({
-				page: 1,
-				pageSize: 2,
-				total: 3,
-				totalPages: 2,
-				hasNextPage: true,
-				hasPrevPage: false,
-			});
-
-			const second = await app.handle(
-				new Request(
-					"http://localhost/v2/capital/public/trades?book=paper&page=2&pageSize=2",
-				),
-			);
-			expect(second.status).toBe(200);
-			const secondBody = (await second.json()) as {
-				trades: Array<{ id: string }>;
-			};
-			expect(secondBody.trades).toHaveLength(1);
-			expect(secondBody.trades[0]?.id).toBe(sellIds[0]);
 		} finally {
-			await db
-				.delete(capitalFills)
-				.where(inArray(capitalFills.id, [...buyIds, ...sellIds]));
+			await db.delete(capitalFills).where(inArray(capitalFills.id, buyIds));
 		}
 	});
 

@@ -39,6 +39,7 @@ import type {
 	CapitalAdminFillsPage,
 	CapitalAdminOverview,
 	CapitalBook,
+	CapitalClosedPositionView,
 	CapitalContactRole,
 	CapitalContactView,
 	CapitalEngineStatus,
@@ -57,12 +58,10 @@ import type {
 	CapitalPositionPnlHistory,
 	CapitalPositionPnlPoint,
 	CapitalPositionView,
-	CapitalPublicClosedPosition,
 	CapitalPublicHolding,
 	CapitalPublicInvestor,
 	CapitalPublicOverview,
 	CapitalPublicTrade,
-	CapitalPublicTradesPage,
 	CapitalReconciliationIssueView,
 	CapitalSettings,
 	CapitalSummary,
@@ -74,6 +73,7 @@ import {
 	isCapitalSignalMode,
 } from "@sentinel/schemas";
 import {
+	cadenceChangeNextPayoutAt,
 	cagrFromParPct,
 	CAPITAL_SIZING,
 	computeDeposit,
@@ -461,6 +461,52 @@ async function loadClosedTerms(book: CapitalBook): Promise<ClosedTerm[]> {
 	return terms;
 }
 
+/** Maps one closed term to the shared view; dollars are zeroed when private. */
+function toClosedPositionView(
+	term: ClosedTerm,
+	stockMap: Map<number, { name: string; acronym: string }>,
+	showDollars: boolean,
+): CapitalClosedPositionView {
+	const stock = stockMap.get(term.stockId);
+	return {
+		stockId: term.stockId,
+		name: stock?.name ?? `Stock #${term.stockId}`,
+		acronym: stock?.acronym ?? `#${term.stockId}`,
+		openedAtIso: term.openedAt.toISOString(),
+		closedAtIso: term.closedAt.toISOString(),
+		holdingDays: daysBetween(term.openedAt, term.closedAt),
+		realizedPnl: showDollars ? formatMoney(term.realized) : "0",
+		realizedPct:
+			term.totalBuy > 0n
+				? (moneyToNumber(term.realized) / moneyToNumber(term.totalBuy)) * 100
+				: null,
+		exitReason: term.exitReason,
+	};
+}
+
+/**
+ * Completed trades, newest first, as the view both the public page and the
+ * desk render. `cutoff` applies the public disclosure delay; the desk passes
+ * none and always sees dollars.
+ */
+async function loadClosedPositionViews(
+	book: CapitalBook,
+	stockMap: Map<number, { name: string; acronym: string }>,
+	showDollars: boolean,
+	cutoff: Date | null = null,
+): Promise<{
+	terms: ClosedTerm[];
+	closedPositions: CapitalClosedPositionView[];
+}> {
+	const terms = (await loadClosedTerms(book)).filter(
+		(term) => !cutoff || term.closedAt.getTime() <= cutoff.getTime(),
+	);
+	const closedPositions = terms
+		.map((term) => toClosedPositionView(term, stockMap, showDollars))
+		.sort((a, b) => b.closedAtIso.localeCompare(a.closedAtIso));
+	return { terms, closedPositions };
+}
+
 /** Only closed trades are public: no entries or live positions are exposed. */
 async function loadPublicClosedBook(
 	book: CapitalBook,
@@ -468,33 +514,16 @@ async function loadPublicClosedBook(
 	cutoff: Date | null,
 	showDollars: boolean,
 ): Promise<{
-	closedPositions: CapitalPublicClosedPosition[];
+	closedPositions: CapitalClosedPositionView[];
 	trades: CapitalPublicTrade[];
 	tradesTotal: number;
 }> {
-	const terms = (await loadClosedTerms(book)).filter(
-		(term) => !cutoff || term.closedAt.getTime() <= cutoff.getTime(),
+	const { terms, closedPositions } = await loadClosedPositionViews(
+		book,
+		stockMap,
+		showDollars,
+		cutoff,
 	);
-	const closedPositions = terms
-		.map((term) => {
-			const stock = stockMap.get(term.stockId);
-			return {
-				stockId: term.stockId,
-				name: stock?.name ?? `Stock #${term.stockId}`,
-				acronym: stock?.acronym ?? `#${term.stockId}`,
-				openedAtIso: term.openedAt.toISOString(),
-				closedAtIso: term.closedAt.toISOString(),
-				holdingDays: daysBetween(term.openedAt, term.closedAt),
-				realizedPnl: showDollars ? formatMoney(term.realized) : "0",
-				realizedPct:
-					term.totalBuy > 0n
-						? (moneyToNumber(term.realized) / moneyToNumber(term.totalBuy)) *
-							100
-						: null,
-				exitReason: term.exitReason,
-			};
-		})
-		.sort((a, b) => b.closedAtIso.localeCompare(a.closedAtIso));
 
 	const closingIds = terms.map((term) => term.closingFillId);
 	const fillRows = closingIds.length
@@ -879,27 +908,6 @@ function toCapitalFillView(
 	};
 }
 
-/** One page of a book's public *closing* fills, newest first. */
-export async function getCapitalPublicTrades(
-	book: CapitalBook,
-	input: { page?: number; pageSize?: number } = {},
-): Promise<CapitalPublicTradesPage> {
-	const { page, pageSize, offset } = normalizePage(input);
-	const stockMap = await loadStockNameMap();
-	const disclosure = await getPublicDisclosure(book);
-	const { trades, tradesTotal } = await loadPublicClosedBook(
-		book,
-		stockMap,
-		disclosure.cutoff,
-		disclosure.showDollars,
-	);
-	return {
-		success: true,
-		trades: trades.slice(offset, offset + pageSize),
-		pagination: buildPagination({ page, pageSize, total: tradesTotal }),
-	};
-}
-
 /** Upper bound on points returned for one position chart; longer-held
  * positions are sampled evenly down to this many minute marks. */
 const POSITION_PNL_MAX_POINTS = 1440;
@@ -1130,6 +1138,25 @@ export function getCapitalAdminPerformance(
 		granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
 		granularity,
 	);
+}
+
+/**
+ * Unit-price series for public surfaces (the stats card and embeds).
+ *
+ * Same rows and anchoring as the public page chart, with the AUM column
+ * stripped defensively (like the public overview) so callers only ever see
+ * rates and unit prices.
+ */
+export async function getCapitalPublicPerformance(
+	book: CapitalBook,
+	granularity: CapitalPerformanceGranularity = "daily",
+): Promise<CapitalPerformancePoint[]> {
+	const points = await loadPerformance(
+		book,
+		granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
+		granularity,
+	);
+	return points.map((point) => ({ ...point, aum: null }));
 }
 
 export async function getCapitalSummary(book: CapitalBook): Promise<{
@@ -1713,16 +1740,18 @@ export async function updateInvestor(input: {
 
 		// An investor-level cadence or payout setting is the source of truth for
 		// their whole book, so apply it to every active lot as well. A cadence
-		// change also realigns the next payout to the new schedule. The minimum
+		// change takes effect at the later of the lot's already-scheduled payout
+		// and the new cadence's next eligible boundary: it never pulls a payout
+		// earlier and never settles a stub under the new cadence. The minimum
 		// accrual is measured from each lot's own accrual start, never from the
-		// moment of the change: otherwise changing cadence just after a deposit
-		// could book a stub period.
+		// moment of the change.
 		if (input.frequency !== undefined || input.payoutMode !== undefined) {
 			const lots = await tx
 				.select({
 					id: capitalInvestments.id,
 					openedAt: capitalInvestments.openedAt,
 					lastPayoutAt: capitalInvestments.lastPayoutAt,
+					nextPayoutAt: capitalInvestments.nextPayoutAt,
 				})
 				.from(capitalInvestments)
 				.where(
@@ -1734,19 +1763,21 @@ export async function updateInvestor(input: {
 				);
 			const now = new Date();
 			for (const lot of lots) {
+				const nextPayoutAt =
+					input.frequency === undefined
+						? undefined
+						: cadenceChangeNextPayoutAt(
+								lot.nextPayoutAt,
+								lot.lastPayoutAt ?? lot.openedAt,
+								input.frequency,
+								now,
+							);
 				await tx
 					.update(capitalInvestments)
 					.set({
 						...(input.frequency === undefined
 							? {}
-							: {
-									frequency: input.frequency,
-									nextPayoutAt: nextEligiblePayoutAt(
-										lot.lastPayoutAt ?? lot.openedAt,
-										input.frequency,
-										now,
-									),
-								}),
+							: { frequency: input.frequency, nextPayoutAt }),
 						...(input.payoutMode === undefined
 							? {}
 							: { payoutMode: input.payoutMode }),
@@ -2842,6 +2873,14 @@ export async function getCapitalAdminOverview(
 				: [],
 	};
 
+	// The desk sees the same completed-trade view as the public page, without
+	// the disclosure cutoff and with real dollar figures.
+	const { closedPositions } = await loadClosedPositionViews(
+		book,
+		stockMap,
+		true,
+	);
+
 	const engine: CapitalEngineStatus = {
 		book,
 		enabled: config.engineEnabled,
@@ -2904,6 +2943,7 @@ export async function getCapitalAdminOverview(
 		performance: await loadPerformance(book),
 		holdings: await loadHoldings(book, stockMap),
 		positions: await loadPositions(book, stockMap, nav.totalValue),
+		closedPositions,
 		notifications: {
 			unfundedPayouts: payoutViews.filter(
 				(payout) => payout.status === "unfunded",

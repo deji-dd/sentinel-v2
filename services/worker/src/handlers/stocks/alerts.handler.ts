@@ -22,7 +22,10 @@ import type {
 } from "@sentinel/schemas";
 import {
 	cagrFromParPct,
+	capitalDayKey,
+	capitalDayStart,
 	computeNav,
+	DAY_MS,
 	daysBetween,
 	floorToUtcBucket,
 	formatMoney,
@@ -63,14 +66,6 @@ const THRESHOLDS = {
 	 * every sub-cent oscillation.
 	 */
 	edgeResetFraction: 0.5,
-	/** Consecutive hourly snapshots moving the same way. */
-	streakPeriods: 3,
-	/**
-	 * Minimum net move across a trend streak. Without this, a book parked at
-	 * par ($1.00) with a few open positions emits "trends" driven by sub-cent
-	 * rounding noise in the unit price.
-	 */
-	trendMinPct: 0.05,
 	returnMilestonesUp: [1, 2, 5, 10],
 	returnMilestonesDown: [-1, -2, -5],
 	drawdownMilestones: [0.5, 1, 2],
@@ -85,7 +80,6 @@ const THRESHOLDS = {
 const COOLDOWNS = {
 	newExtreme: 30 * 60_000,
 	navMove: 60 * 60_000,
-	streak: 3 * 60 * 60_000,
 	milestone: 60 * 60_000,
 	drawdown: 60 * 60_000,
 	exposure: 6 * 60 * 60_000,
@@ -382,69 +376,6 @@ function signedPct(value: number): string {
 	return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
-export interface TrendPoint {
-	navPerUnit: string;
-}
-
-export interface DetectedTrend {
-	direction: "up" | "down";
-	changePct: number;
-}
-
-/**
- * Finds a run of consecutive hourly moves in the same direction and checks
- * that it is a real move, not rounding noise around par. The current mark is
- * part of the comparison so a streak that has already reversed (or is stale
- * after a restart) does not emit.
- */
-export function detectPriceTrend(
-	history: TrendPoint[],
-	currentNav: bigint,
-	periods: number,
-	minMovePct: number,
-): DetectedTrend | null {
-	const tail = history.slice(-(periods + 1));
-	if (tail.length < periods + 1) return null;
-
-	const signs: number[] = [];
-	for (let i = 1; i < tail.length; i++) {
-		signs.push(
-			parseMoney(tail[i]!.navPerUnit) > parseMoney(tail[i - 1]!.navPerUnit)
-				? 1
-				: -1,
-		);
-	}
-	const direction = signs.every((sign) => sign === 1)
-		? "up"
-		: signs.every((sign) => sign === -1)
-			? "down"
-			: null;
-	if (!direction) return null;
-
-	const changePct = pctChange(currentNav, parseMoney(tail[0]!.navPerUnit));
-	if (changePct === null) return null;
-	if (direction === "up" && changePct <= 0) return null;
-	if (direction === "down" && changePct >= 0) return null;
-	if (Math.abs(changePct) < minMovePct) return null;
-
-	return { direction, changePct };
-}
-
-/** Human-facing wording for a trend insight: "risen/fallen by x% in y hours". */
-export function formatTrendAlert(
-	trend: DetectedTrend,
-	hours: number,
-): { title: string; body: string; subtitle: string; changeLabel: string } {
-	const verb = trend.direction === "up" ? "risen" : "fallen";
-	const magnitude = `${Math.abs(trend.changePct).toFixed(2)}%`;
-	return {
-		title: `Unit price ${verb} by ${magnitude} in ${hours}h`,
-		body: `Unit price has ${verb} by ${magnitude} in ${hours} hours.`,
-		subtitle: `${verb} by ${magnitude} in ${hours} hours`,
-		changeLabel: signedPct(trend.changePct),
-	};
-}
-
 type CapitalNavResult = {
 	nav: ReturnType<typeof computeNav>;
 	positions: Awaited<ReturnType<typeof getCapitalState>>["positions"];
@@ -693,49 +624,6 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 		}
 	}
 
-	// Hourly trend / streak -----------------------------------------------------
-	const trend = detectPriceTrend(
-		hourlies,
-		nav.navPerUnit,
-		THRESHOLDS.streakPeriods,
-		THRESHOLDS.trendMinPct,
-	);
-	const weakTrend =
-		trend ??
-		detectPriceTrend(
-			hourlies,
-			nav.navPerUnit,
-			THRESHOLDS.streakPeriods,
-			THRESHOLDS.trendMinPct * THRESHOLDS.edgeResetFraction,
-		);
-	for (const direction of ["up", "down"] as const) {
-		if (
-			!(await shouldFireEdge(
-				`${book}:streak:${direction}`,
-				trend?.direction === direction,
-				weakTrend?.direction !== direction,
-				COOLDOWNS.streak,
-			))
-		)
-			continue;
-		const wording = formatTrendAlert(trend!, THRESHOLDS.streakPeriods);
-		insight(
-			book,
-			wording.title,
-			wording.body,
-			[
-				{ name: "Now", value: `$${label}`, inline: true },
-				{ name: "Change", value: wording.changeLabel, inline: true },
-			],
-			await buildChart(book, now, nav.navPerUnit, {
-				granularity: "hourly",
-				days: 3,
-				title: `${book === "paper" ? "TEST — " : ""}Unit price — ${direction} trend`,
-				subtitle: wording.subtitle,
-			}),
-		);
-	}
-
 	// Return milestones ---------------------------------------------------------
 	const currentReturn = navReturnFromParPct(nav.navPerUnit);
 	if (currentReturn !== null) {
@@ -895,11 +783,13 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
  * or manual trigger cannot send a second digest for the same day.
  */
 async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
-	// The key carries the UTC date so the 07:00 tick for a new day is never
-	// measured against yesterday's 07:00:00.026 timestamp and suppressed a few
-	// milliseconds early. The 24h cooldown still stops a restart replaying the
-	// same day's digest.
-	const digestKey = `${book}:digest:${now.toISOString().slice(0, 10)}`;
+	// The digest reports the last *complete* accounting day (00:00–00:00 UTC),
+	// so the key is the reported day, not the send instant: a manual trigger at
+	// 00:30 and the 07:00 cron describe the same window and only one may send.
+	// The 24h cooldown is a second guard against a restart replaying it.
+	const dayStart = capitalDayStart(now);
+	const reportedDay = new Date(dayStart.getTime() - DAY_MS);
+	const digestKey = `${book}:digest:${capitalDayKey(reportedDay)}`;
 	if (!(await shouldFire(digestKey, DIGEST_COOLDOWN_MS))) return;
 
 	const { nav, positions } = await readCurrentNav(book);
@@ -915,19 +805,23 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 	const hourlies = await loadHistory(
 		book,
 		"hourly",
-		new Date(now.getTime() - 26 * 60 * 60_000),
-		now,
+		new Date(dayStart.getTime() - 2 * DAY_MS),
+		dayStart,
 	);
-	const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60_000);
-	const dayChangeNav = navAt(hourlies, oneDayAgo);
-	const dayChange = dayChangeNav
-		? pctChange(nav.navPerUnit, parseMoney(dayChangeNav))
-		: null;
+	// The row at exactly 00:00 is upserted all day, so it holds the day's
+	// running value, not its opening mark. Step back a millisecond to read the
+	// previous day's close on both sides of the window.
+	const dayCloseNav = navAt(hourlies, new Date(dayStart.getTime() - 1));
+	const priorCloseNav = navAt(hourlies, new Date(reportedDay.getTime() - 1));
+	const dayChange =
+		dayCloseNav && priorCloseNav
+			? pctChange(parseMoney(dayCloseNav), parseMoney(priorCloseNav))
+			: null;
 	const totalValue = moneyToNumber(nav.totalValue);
 	const fields: CapitalAlertField[] = [
 		{ name: "Unit price", value: `$${label}`, inline: true },
 		{
-			name: "24h",
+			name: "Yesterday",
 			value: dayChange !== null ? signedPct(dayChange) : "—",
 			inline: true,
 		},

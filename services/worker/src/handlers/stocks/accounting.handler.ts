@@ -24,6 +24,7 @@ import {
 import { enqueueBotEvent } from "@sentinel/queue";
 import type { CapitalAlertPayload, CapitalBook } from "@sentinel/schemas";
 import {
+	capitalDayStart,
 	computeDeposit,
 	computeNav,
 	computePayout,
@@ -621,7 +622,13 @@ async function recordSnapshots(book: CapitalBook): Promise<void> {
 		);
 
 	for (const granularity of ["hourly", "daily"] as const) {
-		const bucket = floorToUtcBucket(now, granularity === "hourly" ? 60 : 1440);
+		// The daily bucket is the accounting day (00:00 UTC). It is upserted
+		// all day, so the stored row is a running value, not the day's close:
+		// readers that need a close take the last row before the boundary.
+		const bucket =
+			granularity === "hourly"
+				? floorToUtcBucket(now, 60)
+				: capitalDayStart(now);
 		const [previous] = await db
 			.select({ navPerUnit: capitalNavSnapshots.navPerUnit })
 			.from(capitalNavSnapshots)

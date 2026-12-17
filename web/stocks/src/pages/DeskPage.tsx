@@ -8,10 +8,16 @@ import {
 	type CapitalPayoutFrequency,
 	type CapitalPerformanceGranularity,
 	type CapitalPerformancePoint,
-	type CapitalSettings,
 	type CapitalWithdrawalView,
 } from "@sentinel/schemas";
-import { ChevronDown, ChevronRight, Plus, Save, Trash2 } from "lucide-react";
+import {
+	ChevronDown,
+	ChevronRight,
+	Plus,
+	Save,
+	Trash2,
+	TrendingUp,
+} from "lucide-react";
 import {
 	Fragment,
 	lazy,
@@ -24,10 +30,8 @@ import {
 import { PositionPnlDetail } from "../components/PositionPnlDetail";
 import {
 	Button,
-	CheckboxField,
 	EmptyState,
 	ErrorBanner,
-	HelpTip,
 	Input,
 	Label,
 	NumberInput,
@@ -66,7 +70,14 @@ import {
 	tctDate,
 	tctTime,
 } from "../lib/api";
+import { calmarDisplay, riskRatioTone } from "../lib/kpi";
 import { useCapitalLive } from "../lib/live";
+import {
+	loadChartDetails,
+	loadChartGranularity,
+	saveChartDetails,
+	saveChartGranularity,
+} from "../lib/preferences";
 
 // Lazy: pull in recharts; keep it out of the initial bundle.
 const PerformanceChart = lazy(() =>
@@ -97,13 +108,11 @@ const CONTACT_ROLES: Array<{ value: CapitalContactRole; label: string }> = [
 
 interface ContactDraft {
 	tornId: string;
-	discordId: string;
-	name: string;
 	role: CapitalContactRole;
 }
 
 function emptyContactDraft(): ContactDraft {
-	return { tornId: "", discordId: "", name: "", role: "admin" };
+	return { tornId: "", role: "admin" };
 }
 
 export function DeskPage() {
@@ -124,19 +133,71 @@ function DeskBook({ book }: { book: Book }) {
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [busy, setBusy] = useState(false);
-	const [settingsDraft, setSettingsDraft] = useState<CapitalSettings | null>(
-		null,
-	);
 	const [tradesPage, setTradesPage] = useState(1);
 	const [pagedFills, setPagedFills] = useState<CapitalFillView[] | null>(null);
 	const [tradesLoading, setTradesLoading] = useState(false);
 	const [expandedStockId, setExpandedStockId] = useState<number | null>(null);
 	const [granularity, setGranularity] =
-		useState<CapitalPerformanceGranularity>("hourly");
+		useState<CapitalPerformanceGranularity>(loadChartGranularity);
+	const [showDetails, setShowDetails] = useState<boolean>(loadChartDetails);
+
+	const changeGranularity = (value: CapitalPerformanceGranularity) => {
+		setGranularity(value);
+		saveChartGranularity(value);
+	};
+	const toggleDetails = () => {
+		setShowDetails((value) => {
+			saveChartDetails(!value);
+			return !value;
+		});
+	};
 	const [performance, setPerformance] = useState<CapitalPerformancePoint[]>([]);
 	const [performanceLoading, setPerformanceLoading] = useState(false);
 
-	const [investorName, setInvestorName] = useState("");
+	/**
+	 * The chart series is fetched per granularity and is not part of the socket
+	 * snapshot, so merge the live mark into it: replace the current bucket's
+	 * point, or append one when the bucket rolls over. Without this the KPI
+	 * values update while the graph freezes at the last fetch.
+	 */
+	const mergeLivePerformance = (navPerUnit: string, stamp: number) => {
+		const bucketMs =
+			granularity === "minute"
+				? 60_000
+				: granularity === "hourly"
+					? 3_600_000
+					: 86_400_000;
+		const bucketIso = new Date(
+			Math.floor(stamp / bucketMs) * bucketMs,
+		).toISOString();
+		setPerformance((current) => {
+			const last = current[current.length - 1];
+			if (!last) return current;
+			if (last.capturedAtIso === bucketIso) {
+				if (last.navPerUnit === navPerUnit) return current;
+				return [...current.slice(0, -1), { ...last, navPerUnit }];
+			}
+			if (bucketIso > last.capturedAtIso) {
+				const previous = Number(last.navPerUnit);
+				const next = Number(navPerUnit);
+				return [
+					...current,
+					{
+						capturedAtIso: bucketIso,
+						navPerUnit,
+						returnPct:
+							previous > 0 && Number.isFinite(next)
+								? (next / previous - 1) * 100
+								: 0,
+						aum: null,
+						investorCount: null,
+					},
+				];
+			}
+			return current;
+		});
+	};
+
 	const [investorTornId, setInvestorTornId] = useState("");
 	const [investorFactionId, setInvestorFactionId] = useState("");
 	const [investorKind, setInvestorKind] = useState("user");
@@ -147,8 +208,6 @@ function DeskBook({ book }: { book: Book }) {
 	const [investorContacts, setInvestorContacts] = useState<ContactDraft[]>([]);
 	const [contactInvestor, setContactInvestor] = useState("");
 	const [contactTornId, setContactTornId] = useState("");
-	const [contactDiscordId, setContactDiscordId] = useState("");
-	const [contactName, setContactName] = useState("");
 	const [contactRole, setContactRole] = useState<CapitalContactRole>("admin");
 	const [depositInvestor, setDepositInvestor] = useState("");
 	const [depositAmount, setDepositAmount] = useState("");
@@ -159,9 +218,9 @@ function DeskBook({ book }: { book: Book }) {
 		view: "admin",
 		book,
 		enabled: authenticated && !authLoading,
-		onSnapshot: (overview) => {
+		onSnapshot: (overview, stamp) => {
 			setData(overview);
-			setSettingsDraft((current) => current ?? overview.settings);
+			mergeLivePerformance(overview.summary.navPerUnit, stamp);
 			setLoading(false);
 		},
 	});
@@ -174,7 +233,6 @@ function DeskBook({ book }: { book: Book }) {
 				`/v2/capital/admin/${book}/overview`,
 			);
 			setData(overview);
-			setSettingsDraft(overview.settings);
 			const first = overview.investors[0]?.investor.id;
 			if (first) {
 				setDepositInvestor((current) => current || first);
@@ -269,12 +327,6 @@ function DeskBook({ book }: { book: Book }) {
 		}
 	};
 
-	const patchSettings = (patch: Partial<CapitalSettings>) => {
-		setSettingsDraft((current) =>
-			current ? { ...current, ...patch } : current,
-		);
-	};
-
 	if (authLoading || loading) return <Spinner label="Loading the desk…" />;
 
 	if (!authenticated) {
@@ -297,10 +349,6 @@ function DeskBook({ book }: { book: Book }) {
 		const tornId = Number(investorTornId);
 		const factionId = Number(investorFactionId);
 		const isFaction = investorKind === "faction";
-		if (!investorName.trim()) {
-			setError("A display name is required.");
-			return;
-		}
 		if (isFaction) {
 			if (!Number.isInteger(factionId) || factionId <= 0) {
 				setError("A valid faction ID is required.");
@@ -313,15 +361,8 @@ function DeskBook({ book }: { book: Book }) {
 		const contacts = investorContacts
 			.map((contact) => {
 				const tornId = Number(contact.tornId);
-				const hasTornId = Number.isInteger(tornId) && tornId > 0;
-				const discordId = contact.discordId.trim();
-				if (!hasTornId && !discordId) return null;
-				return {
-					...(hasTornId ? { tornId } : {}),
-					...(discordId ? { discordId } : {}),
-					...(contact.name.trim() ? { name: contact.name.trim() } : {}),
-					role: contact.role,
-				};
+				if (!Number.isInteger(tornId) || tornId <= 0) return null;
+				return { tornId, role: contact.role };
 			})
 			.filter(
 				(contact): contact is NonNullable<typeof contact> => contact !== null,
@@ -331,7 +372,6 @@ function DeskBook({ book }: { book: Book }) {
 				method: "POST",
 				body: JSON.stringify({
 					kind: investorKind,
-					displayName: investorName.trim(),
 					...(isFaction ? { factionId } : { tornId }),
 					frequency: investorFrequency,
 					payoutMode: investorPayoutMode,
@@ -340,7 +380,6 @@ function DeskBook({ book }: { book: Book }) {
 			}),
 		);
 		if (!ok) return;
-		setInvestorName("");
 		setInvestorTornId("");
 		setInvestorFactionId("");
 		setInvestorContacts([]);
@@ -349,9 +388,8 @@ function DeskBook({ book }: { book: Book }) {
 	const addContactToInvestor = async () => {
 		if (!contactInvestor) return;
 		const tornId = Number(contactTornId);
-		const hasTornId = Number.isInteger(tornId) && tornId > 0;
-		if (!hasTornId && !contactDiscordId.trim()) {
-			setError("A Torn ID or Discord ID is required.");
+		if (!Number.isInteger(tornId) || tornId <= 0) {
+			setError("A Torn ID is required.");
 			return;
 		}
 		const ok = await runAction(() =>
@@ -359,21 +397,12 @@ function DeskBook({ book }: { book: Book }) {
 				`/v2/capital/admin/${book}/investors/${contactInvestor}/contacts`,
 				{
 					method: "POST",
-					body: JSON.stringify({
-						...(hasTornId ? { tornId } : {}),
-						...(contactDiscordId.trim()
-							? { discordId: contactDiscordId.trim() }
-							: {}),
-						...(contactName.trim() ? { name: contactName.trim() } : {}),
-						role: contactRole,
-					}),
+					body: JSON.stringify({ tornId, role: contactRole }),
 				},
 			),
 		);
 		if (!ok) return;
 		setContactTornId("");
-		setContactDiscordId("");
-		setContactName("");
 	};
 
 	const removeContact = async (contactId: string) => {
@@ -450,32 +479,9 @@ function DeskBook({ book }: { book: Book }) {
 		);
 	};
 
-	const saveSettings = async () => {
-		if (!settingsDraft) return;
-		await runAction(() =>
-			apiFetch(`/v2/capital/admin/${book}/settings`, {
-				method: "PUT",
-				body: JSON.stringify({
-					feeRateDailyBps: settingsDraft.feeRateDailyBps,
-					feeRateWeeklyBps: settingsDraft.feeRateWeeklyBps,
-					feeRateMonthlyBps: settingsDraft.feeRateMonthlyBps,
-					withdrawalExitFeeBps: settingsDraft.withdrawalExitFeeBps,
-					engineEnabled: settingsDraft.engineEnabled,
-					liveEnabled: settingsDraft.liveEnabled,
-				}),
-			}),
-		);
-	};
-
-	const openOrders =
-		data?.orders.filter(
-			(order) =>
-				order.status === "recommended" ||
-				order.status === "accepted" ||
-				order.status === "partially_filled",
-		) ?? [];
-
 	const investors = data?.investors ?? [];
+	const closedPositions = data?.closedPositions ?? [];
+	const fundSettings = data?.settings;
 
 	// Page 1 comes from the live overview snapshot; older pages are fetched.
 	const tradesTotal = data?.recentFillsTotal ?? 0;
@@ -491,6 +497,14 @@ function DeskBook({ book }: { book: Book }) {
 	const cagrHint = shortTrackRecord
 		? `Short track record · ${summary?.daysRunning ?? "—"} days`
 		: `Indicative · ${summary?.daysRunning ?? "—"} days`;
+	const calmar = summary ? calmarDisplay(summary) : null;
+	const shortHint = `Short track record · ${summary?.daysRunning ?? "—"} days`;
+	const sharpeHint = shortTrackRecord ? shortHint : "Return per unit of risk";
+	const calmarHint = shortTrackRecord
+		? shortHint
+		: calmar === null
+			? "Awaiting a real drawdown"
+			: "CAGR ÷ max drawdown";
 	// In production the card lives on the stocks host (/card.png); only a local
 	// dev server needs to point at the API, which also serves the alias.
 	const isLocalHost =
@@ -524,7 +538,7 @@ function DeskBook({ book }: { book: Book }) {
 								? `${pct((Number(data.summary.positionsValue) / Number(data.summary.aum)) * 100, 1)} of NAV at market`
 								: "No capital deployed yet"
 						}
-						help="Market value of the open stock positions at the last price. AUM is this plus available cash."
+						help="Market value of the open stock positions at the last price. Portfolio value is this plus available cash."
 					/>
 					<StatCard
 						label="Portfolio value"
@@ -554,7 +568,7 @@ function DeskBook({ book }: { book: Book }) {
 							label="Unit price"
 							value={money(summary.navPerUnit, 4)}
 							hint={`${summary.daysRunning ?? "—"} days running`}
-							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does. Also called NAV per unit."
+							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
 						/>
 						<StatCard
 							label="Unit price return"
@@ -589,32 +603,19 @@ function DeskBook({ book }: { book: Book }) {
 						<StatCard
 							label="Sharpe"
 							value={ratio(summary.sharpeSinceInception)}
-							hint="Return per unit of risk"
-							tone={
-								summary.sharpeSinceInception === null
-									? "default"
-									: summary.sharpeSinceInception >= 1
-										? "success"
-										: summary.sharpeSinceInception < 0
-											? "danger"
-											: "warning"
-							}
+							hint={sharpeHint}
+							tone={riskRatioTone(
+								summary.sharpeSinceInception,
+								shortTrackRecord,
+							)}
 							help="How much return the fund earned per unit of ups-and-downs (volatility), annualized with no risk-free rate. Higher is better. Rough bands: below 1 is weak, 1–2 is decent, 2–3 is good, above 3 is excellent. A short track record flatters it, so read it together with days running."
 						/>
 						<StatCard
 							label="Calmar"
-							value={ratio(summary.calmarSinceInception)}
-							hint="CAGR ÷ max drawdown"
-							tone={
-								summary.calmarSinceInception === null
-									? "default"
-									: summary.calmarSinceInception >= 1
-										? "success"
-										: summary.calmarSinceInception < 0
-											? "danger"
-											: "warning"
-							}
-							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Above 1 means the yearly return beats the worst fall; above 3 is strong. It jumps around when the drawdown is tiny, which a young fund's often is."
+							value={ratio(calmar)}
+							hint={calmarHint}
+							tone={riskRatioTone(calmar, shortTrackRecord)}
+							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Above 1 means the yearly return beats the worst fall; above 3 is strong. It jumps around when the drawdown is tiny, which a young fund's often is, so it is only shown once the drawdown is meaningful."
 						/>
 						<StatCard
 							label="Distributions"
@@ -653,30 +654,43 @@ function DeskBook({ book }: { book: Book }) {
 							title="Unit price history"
 							description={
 								granularity === "minute"
-									? "Unit price (NAV per unit) — minute snapshots (last 24 hours)."
+									? "Unit price — minute snapshots (last 24 hours)."
 									: granularity === "hourly"
-										? "Unit price (NAV per unit) — hourly snapshots (last 7 days)."
-										: "Unit price (net assets per unit) — indexed from the fund's daily snapshots."
+										? "Unit price — hourly snapshots (last 7 days)."
+										: "Unit price — indexed from the fund's daily snapshots."
 							}
 							actions={
-								<Tabs
-									value={granularity}
-									onValueChange={(value) =>
-										setGranularity(value as CapitalPerformanceGranularity)
-									}
-								>
-									<TabsList className="h-8">
-										<TabsTrigger value="minute" className="px-3 text-xs">
-											Minute (24h)
-										</TabsTrigger>
-										<TabsTrigger value="hourly" className="px-3 text-xs">
-											Hourly (7d)
-										</TabsTrigger>
-										<TabsTrigger value="daily" className="px-3 text-xs">
-											Daily
-										</TabsTrigger>
-									</TabsList>
-								</Tabs>
+								<div className="flex items-center gap-2">
+									<Tabs
+										value={granularity}
+										onValueChange={(value) =>
+											changeGranularity(value as CapitalPerformanceGranularity)
+										}
+									>
+										<TabsList className="h-8">
+											<TabsTrigger value="minute" className="px-3 text-xs">
+												Minute (24h)
+											</TabsTrigger>
+											<TabsTrigger value="hourly" className="px-3 text-xs">
+												Hourly (7d)
+											</TabsTrigger>
+											<TabsTrigger value="daily" className="px-3 text-xs">
+												Daily
+											</TabsTrigger>
+										</TabsList>
+									</Tabs>
+									<Button
+										type="button"
+										variant={showDetails ? "secondary" : "outline"}
+										size="sm"
+										className="h-8 gap-1.5 px-2.5 text-xs"
+										aria-pressed={showDetails}
+										onClick={toggleDetails}
+									>
+										<TrendingUp className="size-3.5" />
+										Details
+									</Button>
+								</div>
 							}
 						>
 							{performanceLoading ? (
@@ -690,6 +704,7 @@ function DeskBook({ book }: { book: Book }) {
 									<PerformanceChart
 										points={performance}
 										granularity={granularity}
+										showDetails={showDetails}
 									/>
 								</Suspense>
 							)}
@@ -704,16 +719,6 @@ function DeskBook({ book }: { book: Book }) {
 					description="Live users need a Torn ID; factions need a faction ID. Cadence and profit handling are investor settings; every later deposit inherits them."
 				>
 					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">
-								Display name
-							</Label>
-							<Input
-								placeholder="Display name"
-								value={investorName}
-								onChange={(event) => setInvestorName(event.target.value)}
-							/>
-						</div>
 						<div className="space-y-1">
 							<Label className="text-xs text-muted-foreground">Kind</Label>
 							<Select
@@ -839,7 +844,7 @@ function DeskBook({ book }: { book: Book }) {
 										<div
 											// Draft rows have no stable id; the index is the identity.
 											key={`contact-${index}`}
-											className="grid grid-cols-1 gap-2 rounded-md border border-border/40 p-2 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_150px_auto]"
+											className="grid grid-cols-1 gap-2 rounded-md border border-border/40 p-2 sm:grid-cols-2 lg:grid-cols-[1fr_150px_auto]"
 										>
 											<NumberInput
 												group={false}
@@ -850,32 +855,6 @@ function DeskBook({ book }: { book: Book }) {
 														current.map((row, rowIndex) =>
 															rowIndex === index
 																? { ...row, tornId: value }
-																: row,
-														),
-													)
-												}
-											/>
-											<Input
-												placeholder="Discord ID (optional)"
-												value={contact.discordId}
-												onChange={(event) =>
-													setInvestorContacts((current) =>
-														current.map((row, rowIndex) =>
-															rowIndex === index
-																? { ...row, discordId: event.target.value }
-																: row,
-														),
-													)
-												}
-											/>
-											<Input
-												placeholder="Name (optional)"
-												value={contact.name}
-												onChange={(event) =>
-													setInvestorContacts((current) =>
-														current.map((row, rowIndex) =>
-															rowIndex === index
-																? { ...row, name: event.target.value }
 																: row,
 														),
 													)
@@ -931,7 +910,6 @@ function DeskBook({ book }: { book: Book }) {
 						onClick={createInvestor}
 						disabled={
 							busy ||
-							!investorName.trim() ||
 							(investorKind === "faction"
 								? Number(investorFactionId) <= 0
 								: Number(investorTornId) <= 0)
@@ -939,130 +917,6 @@ function DeskBook({ book }: { book: Book }) {
 					>
 						<Save className="size-4" /> Create
 					</Button>
-				</SectionCard>
-			</div>
-
-			<div className="mt-4">
-				<SectionCard
-					title="Investor contacts"
-					description="Grant a user admin or read-only access to an investor's portfolio. Contacts see that portfolio on their own portfolio page."
-				>
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">Investor</Label>
-							<Select
-								value={contactInvestor || undefined}
-								onValueChange={setContactInvestor}
-							>
-								<SelectTrigger className="w-full">
-									<SelectValue placeholder="Select investor…" />
-								</SelectTrigger>
-								<SelectContent>
-									{investors.map((row) => (
-										<SelectItem key={row.investor.id} value={row.investor.id}>
-											{row.investor.displayName}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-						</div>
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">Torn ID</Label>
-							<NumberInput
-								group={false}
-								placeholder="Torn ID"
-								value={contactTornId}
-								onValueChange={setContactTornId}
-							/>
-						</div>
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">
-								Discord ID
-							</Label>
-							<Input
-								placeholder="Optional"
-								value={contactDiscordId}
-								onChange={(event) => setContactDiscordId(event.target.value)}
-							/>
-						</div>
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">Role</Label>
-							<Select
-								value={contactRole}
-								onValueChange={(value) =>
-									setContactRole(value as CapitalContactRole)
-								}
-							>
-								<SelectTrigger className="w-full">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{CONTACT_ROLES.map((role) => (
-										<SelectItem key={role.value} value={role.value}>
-											{role.label}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-						</div>
-						<div className="flex items-end">
-							<Button
-								className="w-full"
-								onClick={() => void addContactToInvestor()}
-								disabled={
-									busy ||
-									!contactInvestor ||
-									(!contactDiscordId.trim() && Number(contactTornId) <= 0)
-								}
-							>
-								<Plus className="size-4" /> Add
-							</Button>
-						</div>
-					</div>
-					<div className="mt-3 space-y-3">
-						{investors.filter((row) => row.investor.contacts.length > 0)
-							.length === 0 ? (
-							<EmptyState title="No contacts yet" />
-						) : (
-							investors
-								.filter((row) => row.investor.contacts.length > 0)
-								.map((row) => (
-									<div key={row.investor.id}>
-										<p className="text-xs font-medium">
-											{row.investor.displayName}
-										</p>
-										<ul className="mt-1 flex flex-wrap gap-2">
-											{row.investor.contacts.map((contact) => (
-												<li
-													key={contact.id}
-													className="flex items-center gap-2 rounded-md border border-border/60 px-2 py-1 text-xs"
-												>
-													<span className="truncate">
-														{contact.name ??
-															(contact.tornId
-																? `Torn #${contact.tornId}`
-																: `Discord ${contact.discordId}`)}
-														<span className="text-muted-foreground">
-															{" "}
-															· {contact.role}
-														</span>
-													</span>
-													<Button
-														variant="ghost"
-														size="icon"
-														className="size-6"
-														aria-label="Remove contact"
-														onClick={() => void removeContact(contact.id)}
-													>
-														<Trash2 className="size-3" />
-													</Button>
-												</li>
-											))}
-										</ul>
-									</div>
-								))
-						)}
-					</div>
 				</SectionCard>
 			</div>
 
@@ -1234,6 +1088,115 @@ function DeskBook({ book }: { book: Book }) {
 							<EmptyState title="No withdrawals pending" />
 						</div>
 					)}
+				</SectionCard>
+				<SectionCard
+					title="Investor contacts"
+					description="Grant a user admin or read-only access to an investor's portfolio. Contacts see that portfolio on their own portfolio page."
+				>
+					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+						<div className="space-y-1">
+							<Label className="text-xs text-muted-foreground">Investor</Label>
+							<Select
+								value={contactInvestor || undefined}
+								onValueChange={setContactInvestor}
+							>
+								<SelectTrigger className="w-full">
+									<SelectValue placeholder="Select investor…" />
+								</SelectTrigger>
+								<SelectContent>
+									{investors.map((row) => (
+										<SelectItem key={row.investor.id} value={row.investor.id}>
+											{row.investor.displayName}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
+						<div className="space-y-1">
+							<Label className="text-xs text-muted-foreground">Torn ID</Label>
+							<NumberInput
+								group={false}
+								placeholder="Torn ID"
+								value={contactTornId}
+								onValueChange={setContactTornId}
+							/>
+						</div>
+						<div className="space-y-1">
+							<Label className="text-xs text-muted-foreground">Role</Label>
+							<Select
+								value={contactRole}
+								onValueChange={(value) =>
+									setContactRole(value as CapitalContactRole)
+								}
+							>
+								<SelectTrigger className="w-full">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									{CONTACT_ROLES.map((role) => (
+										<SelectItem key={role.value} value={role.value}>
+											{role.label}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
+						<div className="flex items-end">
+							<Button
+								className="w-full"
+								onClick={() => void addContactToInvestor()}
+								disabled={
+									busy || !contactInvestor || Number(contactTornId) <= 0
+								}
+							>
+								<Plus className="size-4" /> Add
+							</Button>
+						</div>
+					</div>
+					<div className="mt-3 space-y-3">
+						{investors.filter((row) => row.investor.contacts.length > 0)
+							.length === 0 ? (
+							<EmptyState title="No contacts yet" />
+						) : (
+							investors
+								.filter((row) => row.investor.contacts.length > 0)
+								.map((row) => (
+									<div key={row.investor.id}>
+										<p className="text-xs font-medium">
+											{row.investor.displayName}
+										</p>
+										<ul className="mt-1 flex flex-wrap gap-2">
+											{row.investor.contacts.map((contact) => (
+												<li
+													key={contact.id}
+													className="flex items-center gap-2 rounded-md border border-border/60 px-2 py-1 text-xs"
+												>
+													<span className="truncate">
+														{contact.name ??
+															(contact.tornId
+																? `Torn #${contact.tornId}`
+																: `Discord ${contact.discordId}`)}
+														<span className="text-muted-foreground">
+															{" "}
+															· {contact.role}
+														</span>
+													</span>
+													<Button
+														variant="ghost"
+														size="icon"
+														className="size-6"
+														aria-label="Remove contact"
+														onClick={() => void removeContact(contact.id)}
+													>
+														<Trash2 className="size-3" />
+													</Button>
+												</li>
+											))}
+										</ul>
+									</div>
+								))
+						)}
+					</div>
 				</SectionCard>
 			</div>
 
@@ -1583,97 +1546,52 @@ function DeskBook({ book }: { book: Book }) {
 
 			<div className="mt-4">
 				<SectionCard
-					title="Open orders"
-					description="Pending recommendations. Accepting is advisory; fills are booked from your Torn logs or recorded manually. Open orders stay open while their setup holds (no time limit); the stored expiry is only a dead-man switch."
+					title="Closed positions"
+					description="Completed trades with realized P/L, newest first."
 				>
-					{openOrders.length ? (
+					{closedPositions.length ? (
 						<Table>
 							<TableHeader>
 								<TableRow>
-									<TableHead>Generated</TableHead>
 									<TableHead>Stock</TableHead>
-									<TableHead>Side</TableHead>
-									<TableHead>Shares</TableHead>
-									<TableHead>Price</TableHead>
-									<TableHead>Stop</TableHead>
-									<TableHead>Target</TableHead>
-									<TableHead>Status</TableHead>
-									<TableHead>Expires</TableHead>
-									<TableHead>Actions</TableHead>
+									<TableHead>Held</TableHead>
+									<TableHead>Realized P/L</TableHead>
+									<TableHead>Return</TableHead>
+									<TableHead>Exit</TableHead>
 								</TableRow>
 							</TableHeader>
 							<TableBody>
-								{openOrders.map((order) => (
-									<TableRow key={order.id}>
-										<TableCell className="text-xs text-muted-foreground">
-											{isoDate(order.generatedAtIso)}
-										</TableCell>
+								{closedPositions.map((position) => (
+									<TableRow key={`${position.stockId}:${position.closedAtIso}`}>
 										<TableCell className="truncate">
-											{order.acronym} {order.stockName}
+											<span className="tabular text-[11px] text-muted-foreground">
+												{position.acronym}
+											</span>{" "}
+											{position.name}
 										</TableCell>
-										<TableCell>
-											<StatusBadge
-												tone={order.side === "buy" ? "success" : "danger"}
-											>
-												{order.side}
-											</StatusBadge>
+										<TableCell className="tabular text-[11px] text-muted-foreground">
+											{tctDate(position.openedAtIso)} →{" "}
+											{tctDate(position.closedAtIso)} · {position.holdingDays}d
 										</TableCell>
-										<TableCell className="tabular text-[11px]">
-											{order.recommendedShares.toLocaleString()}
+										<TableCell
+											className={`tabular text-[11px] ${Number(position.realizedPnl) >= 0 ? "text-success" : "text-destructive"}`}
+										>
+											{compactMoney(position.realizedPnl)}
 										</TableCell>
-										<TableCell className="tabular text-[11px]">
-											{money(order.priceGuide)}
+										<TableCell
+											className={`tabular text-[11px] ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
+										>
+											{pct(position.realizedPct)}
 										</TableCell>
-										<TableCell className="tabular text-[11px]">
-											{order.stopPrice ? money(order.stopPrice) : "—"}
-										</TableCell>
-										<TableCell className="tabular text-[11px]">
-											{order.targetPrice ? money(order.targetPrice) : "—"}
-										</TableCell>
-										<TableCell className="text-xs">{order.status}</TableCell>
-										<TableCell className="text-xs text-muted-foreground">
-											auto (while valid)
-										</TableCell>
-										<TableCell>
-											<div className="flex gap-1">
-												<Button
-													size="xs"
-													variant="outline"
-													disabled={busy}
-													onClick={() =>
-														void runAction(() =>
-															apiFetch(
-																`/v2/capital/admin/${book}/orders/${order.id}/accept`,
-																{ method: "POST", body: "{}" },
-															),
-														)
-													}
-												>
-													Accept
-												</Button>
-												<Button
-													size="xs"
-													variant="ghost"
-													disabled={busy}
-													onClick={() =>
-														void runAction(() =>
-															apiFetch(
-																`/v2/capital/admin/${book}/orders/${order.id}/cancel`,
-																{ method: "POST", body: "{}" },
-															),
-														)
-													}
-												>
-													Cancel
-												</Button>
-											</div>
+										<TableCell className="text-[11px] text-muted-foreground">
+											{position.exitReason ?? "exit"}
 										</TableCell>
 									</TableRow>
 								))}
 							</TableBody>
 						</Table>
 					) : (
-						<EmptyState title="No open orders" />
+						<EmptyState title="No closed positions yet" />
 					)}
 				</SectionCard>
 			</div>
@@ -1768,7 +1686,7 @@ function DeskBook({ book }: { book: Book }) {
 				</SectionCard>
 			</div>
 
-			{settingsDraft ? (
+			{fundSettings ? (
 				<div className="mt-4">
 					<SectionCard
 						title="How the fund works"
@@ -1776,11 +1694,11 @@ function DeskBook({ book }: { book: Book }) {
 					>
 						<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
 							{[
-								{ label: "Daily payout", bps: settingsDraft.feeRateDailyBps },
-								{ label: "Weekly payout", bps: settingsDraft.feeRateWeeklyBps },
+								{ label: "Daily payout", bps: fundSettings.feeRateDailyBps },
+								{ label: "Weekly payout", bps: fundSettings.feeRateWeeklyBps },
 								{
 									label: "Monthly payout",
-									bps: settingsDraft.feeRateMonthlyBps,
+									bps: fundSettings.feeRateMonthlyBps,
 								},
 							].map((fee) => (
 								<div
@@ -1802,122 +1720,6 @@ function DeskBook({ book }: { book: Book }) {
 					</SectionCard>
 				</div>
 			) : null}
-
-			{settingsDraft ? (
-				<div className="mt-4">
-					<SectionCard
-						title="Settings"
-						description="Fees and engine switches. Alerts are always sent to your Discord DMs."
-						actions={
-							<Button
-								variant="outline"
-								disabled={busy}
-								onClick={() => void saveSettings()}
-							>
-								<Save className="size-4" /> Save settings
-							</Button>
-						}
-					>
-						<div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-							<div className="space-y-2">
-								<p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-									Fees (% of distributed profit)
-								</p>
-								<div className="grid grid-cols-3 gap-2">
-									<SettingsNumber
-										label="Daily"
-										value={settingsDraft.feeRateDailyBps / 100}
-										decimals={2}
-										onChange={(value) =>
-											patchSettings({
-												feeRateDailyBps: Math.round(value * 100),
-											})
-										}
-									/>
-									<SettingsNumber
-										label="Weekly"
-										value={settingsDraft.feeRateWeeklyBps / 100}
-										decimals={2}
-										onChange={(value) =>
-											patchSettings({
-												feeRateWeeklyBps: Math.round(value * 100),
-											})
-										}
-									/>
-									<SettingsNumber
-										label="Monthly"
-										value={settingsDraft.feeRateMonthlyBps / 100}
-										decimals={2}
-										onChange={(value) =>
-											patchSettings({
-												feeRateMonthlyBps: Math.round(value * 100),
-											})
-										}
-									/>
-								</div>
-								<p className="text-xs text-muted-foreground">
-									Withdrawal exit fee:{" "}
-									{pct(settingsDraft.withdrawalExitFeeBps / 100, 2)} (fixed)
-								</p>
-							</div>
-							<div className="space-y-2">
-								<p className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-									Engine
-									<HelpTip>
-										"Live recommendations enabled" makes the engine score and
-										create recommendations for the live book. It never places
-										orders automatically — fills are still booked from your Torn
-										logs or recorded manually.
-									</HelpTip>
-								</p>
-								<div className="flex flex-wrap gap-3 pt-1">
-									<CheckboxField
-										label="Engine enabled"
-										checked={settingsDraft.engineEnabled}
-										onCheckedChange={(checked) =>
-											patchSettings({ engineEnabled: checked })
-										}
-									/>
-									<CheckboxField
-										label="Live recommendations enabled"
-										checked={settingsDraft.liveEnabled}
-										onCheckedChange={(checked) =>
-											patchSettings({ liveEnabled: checked })
-										}
-									/>
-								</div>
-								<p className="text-xs text-muted-foreground">
-									All alerts go to your Discord DMs. There are no channel
-									settings.
-								</p>
-							</div>
-						</div>
-					</SectionCard>
-				</div>
-			) : null}
 		</>
-	);
-}
-
-function SettingsNumber({
-	label,
-	value,
-	decimals = 0,
-	onChange,
-}: {
-	label: string;
-	value: number;
-	decimals?: number;
-	onChange: (value: number) => void;
-}) {
-	return (
-		<div className="space-y-1">
-			<Label className="text-xs text-muted-foreground">{label}</Label>
-			<NumberInput
-				decimals={decimals}
-				value={String(value)}
-				onValueChange={(next) => onChange(Number(next || 0))}
-			/>
-		</div>
 	);
 }

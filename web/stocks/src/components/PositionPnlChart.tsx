@@ -1,8 +1,9 @@
 import type { CapitalPositionPnlPoint } from "@sentinel/schemas";
 import {
 	Area,
-	AreaChart,
 	CartesianGrid,
+	ComposedChart,
+	Line,
 	ReferenceLine,
 	ResponsiveContainer,
 	Tooltip,
@@ -10,14 +11,18 @@ import {
 	YAxis,
 } from "recharts";
 
-import { compactMoney, money, pct } from "../lib/api";
+import { money, pct } from "../lib/api";
+import { useCoarsePointer } from "../lib/pointer";
 import { EmptyState } from "./ui";
 
 interface PnlDatum {
 	ts: number;
 	date: string;
 	pnl: number;
-	pnlPct: number | null;
+	/** Null when cost basis is zero, so the percentage is undefined. */
+	pct: number | null;
+	pos: number | null;
+	neg: number | null;
 	price: number;
 	shares: number;
 }
@@ -53,11 +58,13 @@ function formatAxisTime(value: number | string): string {
  * the axis must cross it (and the zero line below must sit inside the plot)
  * whether the position is currently up or down.
  */
-function pnlDomain(points: PnlDatum[]): [number, number] {
-	const values = points.map((point) => point.pnl);
+function pctDomain(points: PnlDatum[]): [number, number] {
+	const values = points
+		.map((point) => point.pct)
+		.filter((value): value is number => value !== null);
 	const min = Math.min(...values, 0);
 	const max = Math.max(...values, 0);
-	const pad = (max - min) * 0.08 || Math.max(1, Math.abs(max) * 0.05);
+	const pad = (max - min) * 0.08 || 0.1;
 	return [min - pad, max + pad];
 }
 
@@ -79,7 +86,7 @@ function PnlTooltip({
 				}
 			>
 				{money(point.pnl)} unrealized P/L
-				{point.pnlPct !== null ? ` (${pct(point.pnlPct)})` : ""}
+				{point.pct !== null ? ` (${pct(point.pct)})` : ""}
 			</p>
 			<p className="tabular text-muted-foreground">
 				{money(point.price)} · {point.shares.toLocaleString()} shares
@@ -93,14 +100,22 @@ export function PositionPnlChart({
 }: {
 	points: CapitalPositionPnlPoint[];
 }) {
-	const data: PnlDatum[] = points.map((point) => ({
-		ts: new Date(point.capturedAtIso).getTime(),
-		date: point.capturedAtIso,
-		pnl: Number(point.unrealizedPnl),
-		pnlPct: point.unrealizedPnlPct,
-		price: Number(point.price),
-		shares: point.shares,
-	}));
+	const data: PnlDatum[] = points.map((point) => {
+		const value = point.unrealizedPnlPct;
+		return {
+			ts: new Date(point.capturedAtIso).getTime(),
+			date: point.capturedAtIso,
+			pnl: Number(point.unrealizedPnl),
+			pct: value,
+			// Split series for the break-even shading: the profit band fills
+			// from zero up, the loss band from zero down. Keep nulls as gaps
+			// instead of drawing a fabricated 0% mark.
+			pos: value === null ? null : Math.max(value, 0),
+			neg: value === null ? null : Math.min(value, 0),
+			price: Number(point.price),
+			shares: point.shares,
+		};
+	});
 	if (data.length < 2) {
 		return (
 			<EmptyState
@@ -109,28 +124,22 @@ export function PositionPnlChart({
 			/>
 		);
 	}
-	const last = data[data.length - 1];
+	const lastPct =
+		[...data].reverse().find((point) => point.pct !== null)?.pct ?? undefined;
+	const coarsePointer = useCoarsePointer();
 	const lineColor =
-		last && last.pnl >= 0 ? "var(--success)" : "var(--destructive)";
+		lastPct === undefined
+			? "var(--muted-foreground)"
+			: lastPct >= 0
+				? "var(--success)"
+				: "var(--destructive)";
 	return (
 		<div className="h-56 w-full">
 			<ResponsiveContainer width="100%" height="100%">
-				<AreaChart
+				<ComposedChart
 					data={data}
 					margin={{ top: 8, right: 14, bottom: 0, left: 0 }}
 				>
-					<defs>
-						<linearGradient
-							id="capitalPositionPnlFill"
-							x1="0"
-							y1="0"
-							x2="0"
-							y2="1"
-						>
-							<stop offset="5%" stopColor={lineColor} stopOpacity={0.35} />
-							<stop offset="95%" stopColor={lineColor} stopOpacity={0} />
-						</linearGradient>
-					</defs>
 					<CartesianGrid
 						stroke="var(--border)"
 						strokeOpacity={0.4}
@@ -153,10 +162,11 @@ export function PositionPnlChart({
 						axisLine={false}
 						width={52}
 						tickMargin={4}
-						domain={pnlDomain(data)}
-						tickFormatter={(value) => compactMoney(Number(value))}
+						domain={pctDomain(data)}
+						tickFormatter={(value) => `${Number(value).toFixed(2)}%`}
 					/>
 					<Tooltip
+						trigger={coarsePointer ? "click" : "hover"}
 						content={<PnlTooltip />}
 						labelFormatter={(value) => formatPointTime(String(value))}
 					/>
@@ -167,7 +177,7 @@ export function PositionPnlChart({
 						strokeWidth={1.5}
 						strokeDasharray="6 4"
 						label={{
-							value: "0",
+							value: "0%",
 							position: "insideTopLeft",
 							fill: "var(--muted-foreground)",
 							fontSize: 11,
@@ -175,14 +185,34 @@ export function PositionPnlChart({
 					/>
 					<Area
 						type="monotone"
-						dataKey="pnl"
-						name="Unrealized P/L"
-						stroke={lineColor}
-						fill="url(#capitalPositionPnlFill)"
-						strokeWidth={2}
+						dataKey="pos"
+						stroke="none"
+						fill="var(--success)"
+						fillOpacity={0.2}
+						baseValue={0}
+						activeDot={false}
 						isAnimationActive={false}
 					/>
-				</AreaChart>
+					<Area
+						type="monotone"
+						dataKey="neg"
+						stroke="none"
+						fill="var(--destructive)"
+						fillOpacity={0.2}
+						baseValue={0}
+						activeDot={false}
+						isAnimationActive={false}
+					/>
+					<Line
+						type="monotone"
+						dataKey="pct"
+						name="Unrealized P/L %"
+						stroke={lineColor}
+						strokeWidth={2}
+						dot={false}
+						isAnimationActive={false}
+					/>
+				</ComposedChart>
 			</ResponsiveContainer>
 		</div>
 	);

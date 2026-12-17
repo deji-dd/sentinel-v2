@@ -250,6 +250,43 @@ export function shouldRefreshBuyAlert(input: {
 export type CapitalSellOrderInvalidReason =
 	"position_closed" | "exit_no_longer_indicated" | "withdrawal_covered";
 
+/**
+ * Consecutive soft-invalid checks before a sell alert is withdrawn. The engine
+ * runs once a minute, so three checks give the owner roughly three minutes to
+ * fill by hand after the alert, while a setup that is genuinely gone still
+ * closes promptly.
+ */
+export const SELL_SOFT_INVALID_CHECKS = 3;
+
+export interface SellSoftInvalidationDecision {
+	/** True once the order should be expired and its alert cancelled. */
+	expire: boolean;
+	/** Counter to retain for the next check; zero after a clear or expiry. */
+	count: number;
+}
+
+/**
+ * Applies one revalidation check to the soft-invalidation counter for a sell
+ * order. Only `exit_no_longer_indicated` gets the grace period; the other
+ * invalidation reasons are structural and expire immediately. A still-valid
+ * check resets the counter.
+ */
+export function advanceSellSoftInvalidation(input: {
+	valid: boolean;
+	reason: CapitalSellOrderInvalidReason | null;
+	priorCount: number;
+	requiredChecks?: number;
+}): SellSoftInvalidationDecision {
+	if (input.valid) return { expire: false, count: 0 };
+	if (input.reason !== "exit_no_longer_indicated") {
+		return { expire: true, count: 0 };
+	}
+	const next = Math.max(0, input.priorCount) + 1;
+	const required = input.requiredChecks ?? SELL_SOFT_INVALID_CHECKS;
+	if (next < required) return { expire: false, count: next };
+	return { expire: true, count: 0 };
+}
+
 export interface CapitalSellOrderValidityInput {
 	/** Shares still held in the book for this stock. */
 	positionShares: number;

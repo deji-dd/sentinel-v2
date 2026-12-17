@@ -2,7 +2,7 @@ import swagger from "@elysiajs/swagger";
 import { Elysia } from "elysia";
 
 import { clientContextPlugin } from "./middleware/client-context";
-import { corsPlugin } from "./middleware/cors";
+import { corsPlugin, isAllowedOrigin } from "./middleware/cors";
 import { requestLoggerPlugin } from "./middleware/request-logger";
 import { staticSpaPlugin } from "./middleware/static-spa";
 import { swaggerDomainFilterPlugin } from "./middleware/swagger-domain-filter";
@@ -84,9 +84,11 @@ if (isQueueAdminEnabled()) {
 // resolves to the live stats image instead of index.html.
 app.use(cardRoutes);
 app.use(staticSpaPlugin).onError(({ code, error, set, request }) => {
-	// Ensure CORS headers are set on all error responses
+	// Ensure CORS headers are set on all error responses, but only for origins
+	// the CORS policy already trusts: reflecting an arbitrary Origin together
+	// with `allow-credentials` would hand any site a credentialed error path.
 	const origin = request.headers.get("origin");
-	if (origin) {
+	if (origin && isAllowedOrigin(origin)) {
 		set.headers["access-control-allow-origin"] = origin;
 		set.headers["access-control-allow-credentials"] = "true";
 		set.headers["access-control-expose-headers"] =

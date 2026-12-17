@@ -55,13 +55,6 @@ export async function handleCapitalPersonalAlert(
 			inline: field.inline,
 		});
 	}
-	if (payload.book === "paper") {
-		embed.addFields({
-			name: "Mode",
-			value: "SIMULATION — no real funds",
-			inline: true,
-		});
-	}
 	const link = payload.link || "https://stocks.blasted-labs.tech/portfolio";
 	const components = [
 		new ActionRowBuilder<ButtonBuilder>().addComponents(

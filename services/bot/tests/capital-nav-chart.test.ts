@@ -40,6 +40,11 @@ describe("Capital unit-price chart", () => {
 		expect(JSON.stringify(title)).toContain("New all-time high $1.0450");
 		expect(annotationContent(config!, "reference")).toBe("Previous high");
 		expect(annotationContent(config!, "event")).toBe("NOW");
+		// The event marker is a crosshair: a vertical rule plus a horizontal one
+		// through the event's own unit price.
+		const annotations = config?.options?.plugins?.annotation?.annotations as
+			Record<string, { value?: number }> | undefined;
+		expect(annotations?.eventValue?.value).toBeCloseTo(1 + 29 * 0.0015, 10);
 		expect(config?.data.datasets[0]?.data.length).toBe(30);
 	});
 

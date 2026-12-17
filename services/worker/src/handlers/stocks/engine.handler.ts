@@ -42,6 +42,7 @@ import type {
 } from "@sentinel/schemas";
 import { tornApi } from "@sentinel/torn-api";
 import {
+	advanceSellSoftInvalidation,
 	CAPITAL_CONFIDENCE,
 	CAPITAL_ENTRY_STOP,
 	CAPITAL_EXIT,
@@ -51,6 +52,7 @@ import {
 	CAPITAL_SIZING,
 	type CapitalBuyOrderInvalidReason,
 	type CapitalCandle,
+	capitalDayStart,
 	type CapitalExitDecision,
 	type CapitalExitReason,
 	capitalExitReasonLabel,
@@ -661,7 +663,7 @@ function numberOrNull(value: string | null): number | null {
 /**
  * Reads the risk overlay inputs and turns them into entry gates.
  *
- * The drawdown and daily-loss checks use NAV per unit, so a deposit or a
+ * The drawdown and daily-loss checks use the unit price, so a deposit or a
  * withdrawal cannot look like performance. Exits are never paused: the point of
  * the overlay is to stop adding risk, not to trap the book in falling names.
  */
@@ -860,7 +862,6 @@ function broadcastTradeAlert(input: {
 				? "Filled at market."
 				: "Order placed at market.";
 	const fields: CapitalAlertPayload["fields"] = [
-		{ name: "Mode", value: isPaper ? "Simulation" : "Live", inline: true },
 		{
 			name: "Stock",
 			value: stockDisplayName(input.stockAcronym, input.stockName),
@@ -1297,6 +1298,13 @@ const OPEN_ORDER_STATUSES = [
 	"partially_filled",
 ] as const;
 
+/**
+ * Kept in memory on purpose: a worker restart resets the count, which errs on
+ * the side of keeping the alert. The grace threshold lives in
+ * `advanceSellSoftInvalidation` in `@sentinel/utils`.
+ */
+const sellSoftInvalidCount = new Map<string, number>();
+
 function describeBuyInvalidation(
 	reason: CapitalBuyOrderInvalidReason | null,
 	context: { price: number; maxPrice: number | null; stopPrice: number | null },
@@ -1363,6 +1371,7 @@ async function revalidateSellOrder(input: {
 		pendingWithdrawals: input.pendingWithdrawals,
 	});
 	if (validity.valid) {
+		sellSoftInvalidCount.delete(input.order.id);
 		await db
 			.update(capitalOrders)
 			.set({
@@ -1372,6 +1381,28 @@ async function revalidateSellOrder(input: {
 			.where(eq(capitalOrders.id, input.order.id));
 		return;
 	}
+
+	// Soft invalidation: the exit setup flickered off at this price. It must
+	// persist for a few consecutive checks before the alert is withdrawn, so
+	// the owner has time to fill it by hand. The dead-man lease keeps rolling
+	// meanwhile. Hard invalidations expire immediately.
+	const softInvalid = advanceSellSoftInvalidation({
+		valid: validity.valid,
+		reason: validity.reason,
+		priorCount: sellSoftInvalidCount.get(input.order.id) ?? 0,
+	});
+	if (!softInvalid.expire) {
+		sellSoftInvalidCount.set(input.order.id, softInvalid.count);
+		await db
+			.update(capitalOrders)
+			.set({
+				expiresAt: new Date(input.now.getTime() + input.orderLeaseMs),
+				updatedAt: input.now,
+			})
+			.where(eq(capitalOrders.id, input.order.id));
+		return;
+	}
+	sellSoftInvalidCount.delete(input.order.id);
 
 	await db
 		.update(capitalOrders)
@@ -1395,11 +1426,6 @@ async function revalidateSellOrder(input: {
 		title: `[${acronym}] Sell alert cancelled`,
 		body: `No longer a valid sell at ${priceText}: ${describeSellInvalidation(validity.reason)}. The order is closed.`,
 		fields: [
-			{
-				name: "Mode",
-				value: input.book === "paper" ? "Simulation" : "Live",
-				inline: true,
-			},
 			{
 				name: "Stock",
 				value: stockDisplayName(
@@ -1522,11 +1548,6 @@ async function revalidateBuyOrders(input: {
 				title: `[${acronym}] Buy alert cancelled`,
 				body: `No longer a valid buy at ${priceText}: ${describeBuyInvalidation(validity.reason, { price: features.price, maxPrice, stopPrice })}. The order is closed.`,
 				fields: [
-					{
-						name: "Mode",
-						value: input.book === "paper" ? "Simulation" : "Live",
-						inline: true,
-					},
 					{
 						name: "Stock",
 						value: stockDisplayName(meta.stockAcronym, meta.stockName),
@@ -2359,7 +2380,7 @@ async function runBook(
 	// prediction per stock per UTC day keeps the table bounded.
 	if (mlActive) {
 		try {
-			const dayStart = floorToUtcBucket(now, 1_440);
+			const dayStart = capitalDayStart(now);
 			const logged = await db
 				.select({ stockId: capitalMlPredictions.stockId })
 				.from(capitalMlPredictions)

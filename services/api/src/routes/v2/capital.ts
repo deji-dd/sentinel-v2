@@ -7,7 +7,6 @@ import {
 	capitalInvestments,
 	capitalInvestorContacts,
 	capitalInvestors,
-	capitalOrders,
 	capitalPaymentIntents,
 	capitalPayoutObligations,
 	capitalWithdrawalRequests,
@@ -24,13 +23,11 @@ import {
 	getCapitalPayouts,
 	getCapitalState,
 	getCapitalWithdrawals,
-	inArray,
 	isCapitalBook,
 	or,
 	recordCapitalAudit,
 	resolveCapitalIssue,
 	updateCapitalAlertPreferences,
-	updateCapitalConfig,
 } from "@sentinel/database";
 import {
 	CAPITAL_DECIMAL_PATTERN,
@@ -39,7 +36,6 @@ import {
 	type CapitalWithdrawalView,
 	isCapitalContactRole,
 	isCapitalPayoutFrequency,
-	isCapitalSignalMode,
 } from "@sentinel/schemas";
 import {
 	formatMoney,
@@ -58,8 +54,10 @@ import {
 	resolveCapitalAccess,
 } from "../../lib/capital-access";
 import {
-	renderPublicCardPng,
-	renderPublicCardSvg,
+	CAPITAL_CARD_CACHE_CONTROL,
+	capitalCardEtag,
+	rasterizeCardPng,
+	renderPublicCardSvgCached,
 } from "../../lib/capital-card";
 import {
 	addInvestorContact,
@@ -76,7 +74,6 @@ import {
 	getCapitalAdminPositionPnlHistory,
 	getCapitalPublicOverview,
 	getCapitalPublicPositionPnlHistory,
-	getCapitalPublicTrades,
 	getInvestorPortfolios,
 	payPayout,
 	payWithdrawal,
@@ -89,6 +86,7 @@ import {
 	notifySchedulerForceRun,
 	sendCapitalTestAlert,
 } from "../../lib/service-client";
+import { lookupFactionName, lookupTornUserName } from "../../lib/torn-lookup";
 import { authPlugin, type AuthUser } from "../../middleware/auth";
 
 /**
@@ -169,9 +167,6 @@ async function investorForLot(
 	return lot?.investorId ?? null;
 }
 
-/** Short cache so an embedded card refreshes without hammering the book. */
-const PUBLIC_CARD_CACHE = "public, max-age=60, stale-while-revalidate=300";
-
 const cardQuery = t.Object({
 	theme: t.Optional(t.String()),
 });
@@ -226,26 +221,40 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 	)
 	.get(
 		"/public/card.svg",
-		async ({ query, set }) => {
-			const svg = await renderPublicCardSvg(
+		async ({ query, request, set }) => {
+			const svg = await renderPublicCardSvgCached(
 				query.theme === "light" ? "light" : "dark",
 			);
+			const etag = capitalCardEtag(svg);
+			set.headers["cache-control"] = CAPITAL_CARD_CACHE_CONTROL;
+			set.headers["etag"] = etag;
+			if (request.headers.get("if-none-match") === etag) {
+				set.status = 304;
+				return "";
+			}
 			set.headers["content-type"] = "image/svg+xml; charset=utf-8";
-			set.headers["cache-control"] = PUBLIC_CARD_CACHE;
 			return svg;
 		},
 		{ query: cardQuery },
 	)
 	.get(
 		"/public/card.png",
-		async ({ query }) => {
-			const png = await renderPublicCardPng(
+		async ({ query, request }) => {
+			const svg = await renderPublicCardSvgCached(
 				query.theme === "light" ? "light" : "dark",
 			);
-			return new Response(png, {
+			const etag = capitalCardEtag(svg);
+			const headers = {
+				"cache-control": CAPITAL_CARD_CACHE_CONTROL,
+				etag,
+			};
+			if (request.headers.get("if-none-match") === etag) {
+				return new Response(null, { status: 304, headers });
+			}
+			return new Response(rasterizeCardPng(svg), {
 				headers: {
+					...headers,
 					"content-type": "image/png",
-					"cache-control": PUBLIC_CARD_CACHE,
 				},
 			});
 		},
@@ -262,21 +271,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			params: t.Object({ stockId: t.Numeric() }),
 			query: t.Object({
 				book: t.Optional(t.String()),
-			}),
-		},
-	)
-	.get(
-		"/public/trades",
-		async ({ query }) =>
-			getCapitalPublicTrades(query.book === "paper" ? "paper" : "live", {
-				page: Number(query.page),
-				pageSize: Number(query.pageSize),
-			}),
-		{
-			query: t.Object({
-				book: t.Optional(t.String()),
-				page: t.Optional(t.String()),
-				pageSize: t.Optional(t.String()),
 			}),
 		},
 	)
@@ -520,105 +514,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			settings: toCapitalSettings(await getCapitalConfig(book)),
 		};
 	})
-	.put(
-		"/admin/:book/settings",
-		async ({ params, body, user, set }) => {
-			if (!isOwner(user)) {
-				set.status = 403;
-				return { success: false, error: "Admin access required." };
-			}
-			const book = parseBook(params.book, set);
-			if (!book) return { success: false, error: "Invalid book." };
-
-			const current = await getCapitalConfig(book);
-			const patch: Record<string, unknown> = {};
-			const booleanFields = [
-				"withdrawalPerformanceFeeEnabled",
-				"notifyUnmatchedBuys",
-				"alertsEnabled",
-				"paperAutoFill",
-				"mlEnabled",
-				"mlKillSwitchEnabled",
-				"engineEnabled",
-				"liveEnabled",
-			];
-			const numberFields = [
-				"feeRateDailyBps",
-				"feeRateWeeklyBps",
-				"feeRateMonthlyBps",
-				"stopAtrMultiplier",
-				"stopMinPct",
-				"trailingTriggerR",
-				"trailingAtrMultiplier",
-				"trailingPct",
-				"tightenTrailPct",
-				"scaleOutR",
-				"scaleOutFraction",
-				"timeStopDays",
-				"minEntryScore",
-				"maxRsi",
-				"overboughtSigma",
-				"reversalEntrySigma",
-				"reversalExitSigma",
-				"maxVolatilityPct",
-				"mlWeight",
-				"mlMinConfidence",
-				"mlMaxModelAgeDays",
-				"regimeSmaDays",
-				"drawdownHaltPct",
-				"drawdownDeriskPct",
-				"dailyLossHaltPct",
-				"stopCooldownDays",
-				"orderValidityMinutes",
-				"staleDataSeconds",
-				"saleFeeBps",
-				"withdrawalExitFeeBps",
-				"withdrawalNoticeDays",
-				"paymentMatchTolerancePct",
-				"paperSlippageBps",
-			];
-			const stringFields = ["withdrawalMinAmount", "paperStartingCash"];
-			for (const field of booleanFields) {
-				const value = body[field];
-				if (typeof value === "boolean") patch[field] = value;
-			}
-			for (const field of numberFields) {
-				const value = body[field];
-				if (typeof value === "number" && Number.isFinite(value)) {
-					patch[field] = value;
-				}
-			}
-			for (const field of stringFields) {
-				const value = body[field];
-				if (value === null) patch[field] = null;
-				else if (typeof value === "string") patch[field] = value;
-			}
-			if (body.signalMode !== undefined) {
-				if (!isCapitalSignalMode(body.signalMode)) {
-					set.status = 400;
-					return { success: false, error: "Invalid signal mode." };
-				}
-				patch.signalMode = body.signalMode;
-			}
-
-			const updated = await updateCapitalConfig(
-				book,
-				patch,
-				user?.discordId ?? user?.username ?? null,
-			);
-			await recordCapitalAudit({
-				book,
-				actorDiscordId: user?.discordId ?? null,
-				action: "settings.update",
-				entityType: "capital_book_config",
-				entityId: book,
-				before: current,
-				after: updated,
-			});
-			return { success: true, settings: toCapitalSettings(updated) };
-		},
-		{ body: t.Record(t.String(), t.Unknown()) },
-	)
 	.get("/admin/:book/investors", async ({ params, user, set }) => {
 		if (!isOwner(user)) {
 			set.status = 403;
@@ -713,6 +608,18 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				Number.isInteger(body.factionId) && (body.factionId ?? 0) > 0
 					? body.factionId
 					: null;
+			// The desk sends only the ID: resolve the display name from Torn, and
+			// fall back to a readable ID label if the lookup fails.
+			const providedName = body.displayName?.trim();
+			const displayName =
+				providedName ||
+				(kind === "faction" && factionId
+					? ((await lookupFactionName(factionId)) ?? `Faction #${factionId}`)
+					: tornId
+						? ((await lookupTornUserName(tornId)) ?? `Player #${tornId}`)
+						: kind === "operator"
+							? "Operator"
+							: "Investor");
 			const contacts = body.contacts ?? [];
 			for (const contact of contacts) {
 				const hasTornId =
@@ -739,7 +646,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				kind,
 				tornId,
 				factionId,
-				displayName: body.displayName,
+				displayName,
 				frequency,
 				payoutMode,
 				actor: user?.discordId ?? null,
@@ -748,15 +655,19 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				const role = isCapitalContactRole(contact.role)
 					? contact.role
 					: "viewer";
+				const contactTornId =
+					Number.isInteger(contact.tornId) && (contact.tornId ?? 0) > 0
+						? contact.tornId
+						: null;
 				await addInvestorContact({
 					book,
 					investorId: investor.id,
-					tornId:
-						Number.isInteger(contact.tornId) && (contact.tornId ?? 0) > 0
-							? contact.tornId
-							: null,
+					tornId: contactTornId,
 					discordId: contact.discordId?.trim() || null,
-					name: contact.name?.trim() || null,
+					// The form only asks for the ID; resolve the chip label from Torn.
+					name:
+						contact.name?.trim() ||
+						(contactTornId ? await lookupTornUserName(contactTornId) : null),
 					role,
 				});
 			}
@@ -787,7 +698,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				kind: t.Optional(t.String()),
 				tornId: t.Optional(t.Number()),
 				factionId: t.Optional(t.Number()),
-				displayName: t.String(),
+				displayName: t.Optional(t.String()),
 				frequency: t.Optional(t.String()),
 				payoutMode: t.Optional(t.String()),
 				contacts: t.Optional(
@@ -892,7 +803,10 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				investorId: params.id,
 				tornId: body.tornId ?? null,
 				discordId: body.discordId?.trim() || null,
-				name: body.name?.trim() || null,
+				// The form only asks for the ID; resolve the chip label from Torn.
+				name:
+					body.name?.trim() ||
+					(body.tornId ? await lookupTornUserName(body.tornId) : null),
 				role,
 			});
 			return { success: true, contact };
@@ -1337,52 +1251,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			}),
 		},
 	)
-	.post("/admin/:book/orders/:id/accept", async ({ params, user, set }) => {
-		if (!isOwner(user)) {
-			set.status = 403;
-			return { success: false, error: "Admin access required." };
-		}
-		const book = parseBook(params.book, set);
-		if (!book) return { success: false, error: "Invalid book." };
-		await db
-			.update(capitalOrders)
-			.set({
-				status: "accepted",
-				acceptedAt: new Date(),
-				updatedAt: new Date(),
-			})
-			.where(
-				and(
-					eq(capitalOrders.id, params.id),
-					eq(capitalOrders.book, book),
-					inArray(capitalOrders.status, ["recommended", "partially_filled"]),
-				),
-			);
-		return { success: true };
-	})
-	.post("/admin/:book/orders/:id/cancel", async ({ params, user, set }) => {
-		if (!isOwner(user)) {
-			set.status = 403;
-			return { success: false, error: "Admin access required." };
-		}
-		const book = parseBook(params.book, set);
-		if (!book) return { success: false, error: "Invalid book." };
-		await db
-			.update(capitalOrders)
-			.set({ status: "cancelled", updatedAt: new Date() })
-			.where(
-				and(
-					eq(capitalOrders.id, params.id),
-					eq(capitalOrders.book, book),
-					inArray(capitalOrders.status, [
-						"recommended",
-						"accepted",
-						"partially_filled",
-					]),
-				),
-			);
-		return { success: true };
-	})
 	.get("/admin/:book/orders", async ({ params, user, set }) => {
 		if (!isOwner(user)) {
 			set.status = 403;

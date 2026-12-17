@@ -1,6 +1,11 @@
 import { Elysia, t } from "elysia";
 
-import { renderPublicCardPng, renderPublicCardSvg } from "../lib/capital-card";
+import {
+	CAPITAL_CARD_CACHE_CONTROL,
+	capitalCardEtag,
+	rasterizeCardPng,
+	renderPublicCardSvgCached,
+} from "../lib/capital-card";
 
 /**
  * Short aliases for the stats card on the stocks host.
@@ -9,34 +14,52 @@ import { renderPublicCardPng, renderPublicCardSvg } from "../lib/capital-card";
  * canonical `/v2/capital/public/card.png`, and both are served by this same
  * app behind `stocks.blasted-labs.tech`. The canonical paths remain for API
  * consumers.
+ *
+ * The card must never be stale, so responses revalidate (`no-cache`) with an
+ * ETag instead of trusting a browser copy; the render itself is memoized for
+ * a few seconds in `capital-card.ts`.
  */
-const CARD_CACHE = "public, max-age=60, stale-while-revalidate=300";
-
 const query = t.Object({ theme: t.Optional(t.String()) });
+
+type CardTheme = "dark" | "light";
+
+function themeOf(value: string | undefined): CardTheme {
+	return value === "light" ? "light" : "dark";
+}
 
 export const cardRoutes = new Elysia()
 	.get(
 		"/card.svg",
-		async ({ query, set }) => {
-			const svg = await renderPublicCardSvg(
-				query.theme === "light" ? "light" : "dark",
-			);
+		async ({ query, request, set }) => {
+			const svg = await renderPublicCardSvgCached(themeOf(query.theme));
+			const etag = capitalCardEtag(svg);
+			set.headers["cache-control"] = CAPITAL_CARD_CACHE_CONTROL;
+			set.headers["etag"] = etag;
+			if (request.headers.get("if-none-match") === etag) {
+				set.status = 304;
+				return "";
+			}
 			set.headers["content-type"] = "image/svg+xml; charset=utf-8";
-			set.headers["cache-control"] = CARD_CACHE;
 			return svg;
 		},
 		{ query },
 	)
 	.get(
 		"/card.png",
-		async ({ query }) => {
-			const png = await renderPublicCardPng(
-				query.theme === "light" ? "light" : "dark",
-			);
-			return new Response(png, {
+		async ({ query, request }) => {
+			const svg = await renderPublicCardSvgCached(themeOf(query.theme));
+			const etag = capitalCardEtag(svg);
+			const headers = {
+				"cache-control": CAPITAL_CARD_CACHE_CONTROL,
+				etag,
+			};
+			if (request.headers.get("if-none-match") === etag) {
+				return new Response(null, { status: 304, headers });
+			}
+			return new Response(rasterizeCardPng(svg), {
 				headers: {
+					...headers,
 					"content-type": "image/png",
-					"cache-control": CARD_CACHE,
 				},
 			});
 		},
