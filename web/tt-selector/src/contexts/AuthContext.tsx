@@ -55,7 +55,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			}
 
 			if (token) {
-				document.cookie = `session=${token}; path=/; max-age=${7 * 86400}; SameSite=Lax`;
+				// The server already sets an HttpOnly session cookie on the API
+				// host; only fall back to a client-side cookie when none exists,
+				// and never leave the token sitting in the address bar.
+				const hasSessionCookie = document.cookie
+					.split(";")
+					.some((part) => part.trim().startsWith("session="));
+				if (!hasSessionCookie) {
+					const secure =
+						window.location.protocol === "https:" ? "; Secure" : "";
+					document.cookie = `session=${encodeURIComponent(token)}; path=/; max-age=${7 * 86400}; SameSite=Lax${secure}`;
+				}
 				const cleanHash = window.location.hash.split("?")[0] || "#/";
 
 				const targetClean = cleanHash === "#/login" ? "#/" : cleanHash;

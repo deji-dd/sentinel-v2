@@ -58,7 +58,6 @@ interface TacticalMapCanvasProps {
 	metadata: TerritoryMetadataResponse | null;
 	labels: MapLabel[];
 	assignments: Record<string, string>;
-	selectedLabelId: string | null;
 	onMapReady?: () => void;
 	onTerritoryClick: (territoryId: string) => void;
 	onHoverChange: (
@@ -95,11 +94,10 @@ export function TacticalMapCanvas({
 	metadata,
 	labels,
 	assignments,
-	_selectedLabelId,
 	onMapReady,
 	onTerritoryClick,
 	onHoverChange,
-}: TacticalMapCanvasProps & { _selectedLabelId?: string | null }) {
+}: TacticalMapCanvasProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const mapRef = useRef<L.Map | null>(null);
 	const pathRefs = useRef<Record<string, SVGPathElement>>({});

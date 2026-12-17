@@ -61,6 +61,7 @@ export function DashboardPage() {
 	const [isSaving, setIsSaving] = useState(false);
 	const [isMapManagerOpen, setIsMapManagerOpen] = useState(false);
 	const [isCanvasReady, setIsCanvasReady] = useState(false);
+	const [loadError, setLoadError] = useState<string | null>(null);
 
 	const isPageReady = Boolean(metadata) && isCanvasReady;
 	const handleMapReady = useCallback(() => setIsCanvasReady(true), []);
@@ -96,11 +97,13 @@ export function DashboardPage() {
 
 	// Fetch metadata & user maps on mount
 	const fetchData = useCallback(async () => {
+		setLoadError(null);
 		try {
 			const metaRes = await api.v2.tt.metadata.get();
 			if (metaRes.data && "territories" in metaRes.data) {
 				setMetadata(metaRes.data as unknown as TerritoryMetadataResponse);
 			} else {
+				setLoadError("Failed to load territory metadata from database.");
 				toast("Failed to load territory metadata from database.", "error");
 			}
 
@@ -126,6 +129,7 @@ export function DashboardPage() {
 				}
 			}
 		} catch {
+			setLoadError("Failed to load map data from server.");
 			toast("Failed to load map data from server.", "error");
 		}
 	}, [toast]);
@@ -196,7 +200,10 @@ export function DashboardPage() {
 
 			// 2. Check if territory is already claimed by another faction
 			const existingOwner = currentMap.labels.find(
-				(l) => l.id !== selectedLabelId && l.territories.includes(territoryId),
+				(l) =>
+					l.enabled &&
+					l.id !== selectedLabelId &&
+					l.territories.includes(territoryId),
 			);
 
 			if (existingOwner) {
@@ -208,14 +215,22 @@ export function DashboardPage() {
 				return;
 			}
 
-			// 3. Paint cleanly into active label
+			// 3. Paint cleanly into active label, dropping any stale ownership
+			// from disabled layers so re-enabling them cannot double-assign it.
 			setCurrentMap((prev) => ({
 				...prev,
-				labels: prev.labels.map((l) =>
-					l.id === selectedLabelId
-						? { ...l, territories: [...l.territories, territoryId] }
-						: l,
-				),
+				labels: prev.labels.map((l) => {
+					if (l.id === selectedLabelId) {
+						return { ...l, territories: [...l.territories, territoryId] };
+					}
+					if (l.territories.includes(territoryId)) {
+						return {
+							...l,
+							territories: l.territories.filter((tid) => tid !== territoryId),
+						};
+					}
+					return l;
+				}),
 			}));
 		},
 		[selectedLabelId, currentMap.labels, toast],
@@ -239,6 +254,12 @@ export function DashboardPage() {
 					return {
 						...l,
 						territories: [...l.territories, territoryId],
+					};
+				}
+				if (l.territories.includes(territoryId)) {
+					return {
+						...l,
+						territories: l.territories.filter((tid) => tid !== territoryId),
 					};
 				}
 				return l;
@@ -375,13 +396,38 @@ export function DashboardPage() {
 		toast(`Cloned map: "${duplicate.name}"`, "info");
 	};
 
-	const handleRenameMap = (mapId: string, newName: string) => {
-		if (currentMap.id === mapId) {
-			setCurrentMap((prev) => ({ ...prev, name: newName }));
+	const handleRenameMap = async (mapId: string, newName: string) => {
+		const trimmed = newName.trim();
+		if (!trimmed) return;
+
+		try {
+			const res = await api.v2.tt.maps({ mapId }).patch({ name: trimmed });
+			if (!res.data || !("map" in res.data)) {
+				toast("Failed to rename map.", "error");
+				return;
+			}
+
+			const savedMap = res.data.map as unknown as UserMap;
+			setMaps((prev) => prev.map((m) => (m.id === mapId ? savedMap : m)));
+
+			if (currentMap.id === mapId) {
+				setCurrentMap((prev) => ({ ...prev, name: savedMap.name }));
+				// A rename is persisted, so it must not mark the map dirty.
+				setInitialMapState((prev) => {
+					if (!prev) return prev;
+					try {
+						const parsed = JSON.parse(prev) as Record<string, unknown>;
+						return JSON.stringify({ ...parsed, name: savedMap.name });
+					} catch {
+						return prev;
+					}
+				});
+			}
+
+			toast(`Renamed map to "${savedMap.name}".`, "success");
+		} catch {
+			toast("An unexpected error occurred while renaming.", "error");
 		}
-		setMaps((prev) =>
-			prev.map((m) => (m.id === mapId ? { ...m, name: newName } : m)),
-		);
 	};
 
 	const handleDeleteMap = async (mapId: string) => {
@@ -532,7 +578,6 @@ export function DashboardPage() {
 						metadata={metadata}
 						labels={currentMap.labels}
 						assignments={assignments}
-						selectedLabelId={selectedLabelId}
 						onMapReady={handleMapReady}
 						onTerritoryClick={handleTerritoryClick}
 						onHoverChange={(data, mousePos) =>
@@ -574,6 +619,21 @@ export function DashboardPage() {
 								TT Selector
 							</span>
 						</div>
+
+						{loadError && (
+							<div className="max-w-sm space-y-3 text-center">
+								<p className="text-xs text-red-400 font-mono break-words">
+									{loadError}
+								</p>
+								<button
+									type="button"
+									onClick={() => void fetchData()}
+									className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold cursor-pointer"
+								>
+									Retry
+								</button>
+							</div>
+						)}
 					</div>
 				</div>
 			)}
@@ -605,7 +665,7 @@ export function DashboardPage() {
 				}}
 				onCreateNewMap={handleCreateNewMap}
 				onDuplicateMap={handleDuplicateMap}
-				onRenameMap={handleRenameMap}
+				onRenameMap={(mapId, name) => void handleRenameMap(mapId, name)}
 				onDeleteMap={(id) => void handleDeleteMap(id)}
 				onImportMap={handleImportMap}
 			/>
