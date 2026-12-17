@@ -21,6 +21,10 @@ function payoutBadgeTone(status: string): "success" | "danger" | "warning" {
 			? "danger"
 			: "warning";
 }
+
+function capitalize(value: string): string {
+	return value.charAt(0).toUpperCase() + value.slice(1);
+}
 import {
 	Button,
 	CheckboxField,
@@ -80,6 +84,15 @@ export function PortfolioPage() {
 	const payouts = selected?.payouts ?? portfolio?.payouts ?? [];
 	const withdrawals = selected?.withdrawals ?? portfolio?.withdrawals ?? [];
 	const selectedInvestorKey = selected?.investor.id ?? "";
+	const investmentMarkers = [...lots]
+		.sort(
+			(a, b) =>
+				new Date(a.openedAtIso).getTime() - new Date(b.openedAtIso).getTime(),
+		)
+		.map((lot, index) => ({
+			ts: new Date(lot.openedAtIso).getTime(),
+			label: index === 0 ? "You started" : "Deposit",
+		}));
 	// A viewer has read-only access to that portfolio: no withdrawals or
 	// alert-preference changes.
 	const canManage = !selected || selected.role !== "viewer";
@@ -459,7 +472,10 @@ export function PortfolioPage() {
 							<div className="h-56 w-full animate-pulse rounded bg-muted" />
 						}
 					>
-						<PerformanceChart points={portfolio?.performance ?? []} />
+						<PerformanceChart
+							points={portfolio?.performance ?? []}
+							markers={investmentMarkers}
+						/>
 					</Suspense>
 				</SectionCard>
 			</div>
@@ -497,7 +513,7 @@ export function PortfolioPage() {
 										<div className="flex flex-wrap items-center justify-between gap-2">
 											<div className="flex items-center gap-2">
 												<StatusBadge tone="primary">
-													{lot.frequency}
+													{capitalize(lot.frequency)}
 												</StatusBadge>
 												<span className="tabular text-[11px] text-muted-foreground">
 													{lot.id.slice(0, 8)}
@@ -640,8 +656,8 @@ export function PortfolioPage() {
 										<SelectContent>
 											{activeLots.map((lot) => (
 												<SelectItem key={lot.id} value={lot.id}>
-													{lot.frequency} · {compactMoney(lot.principal)}{" "}
-													principal
+													{capitalize(lot.frequency)} ·{" "}
+													{compactMoney(lot.principal)} principal
 												</SelectItem>
 											))}
 										</SelectContent>
@@ -649,7 +665,7 @@ export function PortfolioPage() {
 								</div>
 								<div className="space-y-1">
 									<Label className="text-xs text-muted-foreground">
-										Amount (USD)
+										Amount
 									</Label>
 									<NumberInput
 										decimals={2}
