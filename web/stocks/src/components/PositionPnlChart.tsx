@@ -23,6 +23,9 @@ interface PnlDatum {
 	pct: number | null;
 	pos: number | null;
 	neg: number | null;
+	/** Unclamped series split at break-even so each line segment keeps its color. */
+	posLine: number | null;
+	negLine: number | null;
 	price: number;
 	shares: number;
 }
@@ -95,12 +98,45 @@ function PnlTooltip({
 	);
 }
 
+/** Insert an interpolated 0% point wherever the series crosses break-even. */
+function withBreakEvenCrossings(points: PnlDatum[]): PnlDatum[] {
+	const result: PnlDatum[] = [];
+	for (const point of points) {
+		const previous = result[result.length - 1];
+		if (
+			previous &&
+			previous.pct !== null &&
+			point.pct !== null &&
+			((previous.pct > 0 && point.pct < 0) ||
+				(previous.pct < 0 && point.pct > 0))
+		) {
+			const span = point.pct - previous.pct;
+			const ratio = span === 0 ? 0.5 : (0 - previous.pct) / span;
+			const ts = previous.ts + (point.ts - previous.ts) * ratio;
+			result.push({
+				ts,
+				date: new Date(ts).toISOString(),
+				pnl: previous.pnl + (point.pnl - previous.pnl) * ratio,
+				pct: 0,
+				pos: 0,
+				neg: 0,
+				posLine: 0,
+				negLine: 0,
+				price: previous.price + (point.price - previous.price) * ratio,
+				shares: previous.shares,
+			});
+		}
+		result.push(point);
+	}
+	return result;
+}
+
 export function PositionPnlChart({
 	points,
 }: {
 	points: CapitalPositionPnlPoint[];
 }) {
-	const data: PnlDatum[] = points.map((point) => {
+	const rawData: PnlDatum[] = points.map((point) => {
 		const value = point.unrealizedPnlPct;
 		return {
 			ts: new Date(point.capturedAtIso).getTime(),
@@ -112,10 +148,13 @@ export function PositionPnlChart({
 			// instead of drawing a fabricated 0% mark.
 			pos: value === null ? null : Math.max(value, 0),
 			neg: value === null ? null : Math.min(value, 0),
+			posLine: value === null ? null : value >= 0 ? value : null,
+			negLine: value === null ? null : value <= 0 ? value : null,
 			price: Number(point.price),
 			shares: point.shares,
 		};
 	});
+	const data = withBreakEvenCrossings(rawData);
 	if (data.length < 2) {
 		return (
 			<EmptyState
@@ -124,15 +163,7 @@ export function PositionPnlChart({
 			/>
 		);
 	}
-	const lastPct =
-		[...data].reverse().find((point) => point.pct !== null)?.pct ?? undefined;
 	const coarsePointer = useCoarsePointer();
-	const lineColor =
-		lastPct === undefined
-			? "var(--muted-foreground)"
-			: lastPct >= 0
-				? "var(--success)"
-				: "var(--destructive)";
 	return (
 		<div className="h-56 w-full">
 			<ResponsiveContainer width="100%" height="100%">
@@ -205,11 +236,22 @@ export function PositionPnlChart({
 					/>
 					<Line
 						type="monotone"
-						dataKey="pct"
+						dataKey="posLine"
 						name="Unrealized P/L %"
-						stroke={lineColor}
+						stroke="var(--success)"
 						strokeWidth={2}
 						dot={false}
+						activeDot={false}
+						isAnimationActive={false}
+					/>
+					<Line
+						type="monotone"
+						dataKey="negLine"
+						name="Unrealized P/L %"
+						stroke="var(--destructive)"
+						strokeWidth={2}
+						dot={false}
+						activeDot={false}
 						isAnimationActive={false}
 					/>
 				</ComposedChart>
