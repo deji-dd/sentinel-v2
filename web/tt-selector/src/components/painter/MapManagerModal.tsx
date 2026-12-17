@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { useToast } from "../../contexts/ToastContext";
+import { normalizeImportedMap } from "../../lib/map-validation";
 import type { UserMap } from "./TacticalMapCanvas";
 
 interface MapManagerModalProps {
@@ -37,6 +39,7 @@ export function MapManagerModal({
 	onDeleteMap,
 	onImportMap,
 }: MapManagerModalProps) {
+	const { toast } = useToast();
 	const [newMapName, setNewMapName] = useState("");
 	const [editingMapId, setEditingMapId] = useState<string | null>(null);
 	const [editingName, setEditingName] = useState("");
@@ -88,12 +91,14 @@ export function MapManagerModal({
 		reader.onload = (event) => {
 			try {
 				const content = event.target?.result as string;
-				const parsed = JSON.parse(content) as UserMap;
-				if (parsed.name && Array.isArray(parsed.labels)) {
-					onImportMap(parsed);
+				const imported = normalizeImportedMap(JSON.parse(content));
+				if (imported) {
+					onImportMap(imported);
+				} else {
+					toast("Invalid map file: expected a TT Selector map JSON.", "error");
 				}
 			} catch {
-				// error handled upstream
+				toast("Invalid map file: could not parse JSON.", "error");
 			}
 		};
 		reader.readAsText(file);

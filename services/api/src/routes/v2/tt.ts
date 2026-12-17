@@ -10,62 +10,15 @@ import {
 	tornItems,
 	tornMarketPrices,
 	userMaps,
-	users,
-	userSessions,
 } from "@sentinel/database";
 import { Elysia, t } from "elysia";
 
-import type { AuthSession, AuthUser } from "../../middleware/auth";
+import { authPlugin } from "../../middleware/auth";
 
 export const ttRoutes = new Elysia({ prefix: "/tt" })
-	.derive(async ({ cookie }) => {
-		const sessionToken = cookie.session?.value;
-
-		if (typeof sessionToken !== "string" || !sessionToken) {
-			return {
-				user: null as AuthUser | null,
-				session: null as AuthSession | null,
-			};
-		}
-
-		try {
-			const [result] = await db
-				.select({
-					user: {
-						id: users.id,
-						discordId: users.discordId,
-						tornId: users.tornId,
-						username: users.username,
-						role: users.role,
-					},
-					session: {
-						id: userSessions.id,
-						userId: userSessions.userId,
-						expiresAt: userSessions.expiresAt,
-					},
-				})
-				.from(userSessions)
-				.innerJoin(users, eq(userSessions.userId, users.id))
-				.where(eq(userSessions.id, sessionToken));
-
-			if (!result) {
-				return {
-					user: null as AuthUser | null,
-					session: null as AuthSession | null,
-				};
-			}
-
-			return {
-				user: result.user as AuthUser,
-				session: result.session as AuthSession,
-			};
-		} catch {
-			return {
-				user: null as AuthUser | null,
-				session: null as AuthSession | null,
-			};
-		}
-	})
+	// Shares the standard session resolver so expired sessions are rejected
+	// here too, instead of being accepted until a cleanup job removes them.
+	.use(authPlugin)
 	// ─── GET /v2/tt/metadata ───────────────────────────────────────────────
 	.get(
 		"/metadata",
@@ -426,6 +379,54 @@ export const ttRoutes = new Elysia({ prefix: "/tt" })
 			detail: {
 				summary: "Create or Save User Map",
 				description: "Saves territory assignments and labels for a user map.",
+			},
+		},
+	)
+	// ─── PATCH /v2/tt/maps/:mapId ──────────────────────────────────────────
+	.patch(
+		"/maps/:mapId",
+		async ({ user, params, body, set }) => {
+			if (!user) {
+				set.status = 401;
+				return { error: "Unauthorized" };
+			}
+
+			const name = body.name.trim();
+			if (!name) {
+				set.status = 400;
+				return { error: "Map name is required" };
+			}
+
+			const [existing] = await db
+				.select({ id: userMaps.id })
+				.from(userMaps)
+				.where(
+					and(eq(userMaps.id, params.mapId), eq(userMaps.userId, user.id)),
+				);
+
+			if (!existing) {
+				set.status = 404;
+				return { error: "Map not found or not owned by user" };
+			}
+
+			await db
+				.update(userMaps)
+				.set({ name, updatedAt: new Date() })
+				.where(eq(userMaps.id, params.mapId));
+
+			const [updated] = await db
+				.select()
+				.from(userMaps)
+				.where(eq(userMaps.id, params.mapId));
+
+			return { success: true, map: updated };
+		},
+		{
+			params: t.Object({ mapId: t.String() }),
+			body: t.Object({ name: t.String() }),
+			detail: {
+				summary: "Rename User Map",
+				description: "Renames a territory map owned by the logged-in user.",
 			},
 		},
 	)

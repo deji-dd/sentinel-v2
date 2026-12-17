@@ -1,6 +1,12 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 
-import { db, territoryBlueprints, users } from "@sentinel/database";
+import {
+	db,
+	eq,
+	territoryBlueprints,
+	users,
+	userSessions,
+} from "@sentinel/database";
 
 import { app } from "../src/app";
 
@@ -141,7 +147,35 @@ describe("Elysia API Server - TT-Selector Routes", () => {
 		};
 		expect(updateData.map.name).toBe("Operation Northern Strike (Updated)");
 
-		// 5. Delete map
+		// 5. Rename map and confirm the new name is persisted
+		const renameRes = await app.handle(
+			new Request(`http://localhost:3000/v2/tt/maps/${mapId}`, {
+				method: "PATCH",
+				headers: {
+					"Content-Type": "application/json",
+					Cookie: sessionCookie,
+				},
+				body: JSON.stringify({ name: "Operation Renamed" }),
+			}),
+		);
+
+		expect(renameRes.status).toBe(200);
+		const renameData = (await renameRes.json()) as { map: { name: string } };
+		expect(renameData.map.name).toBe("Operation Renamed");
+
+		const renamedListRes = await app.handle(
+			new Request("http://localhost:3000/v2/tt/maps", {
+				headers: { Cookie: sessionCookie },
+			}),
+		);
+		const renamedList = (await renamedListRes.json()) as {
+			maps: Array<{ id: string; name: string }>;
+		};
+		expect(renamedList.maps.find((m) => m.id === mapId)?.name).toBe(
+			"Operation Renamed",
+		);
+
+		// 6. Delete map
 		const deleteRes = await app.handle(
 			new Request(`http://localhost:3000/v2/tt/maps/${mapId}`, {
 				method: "DELETE",
@@ -150,5 +184,27 @@ describe("Elysia API Server - TT-Selector Routes", () => {
 		);
 
 		expect(deleteRes.status).toBe(200);
+	});
+
+	it("rejects expired sessions on map routes", async () => {
+		const [user] = await db
+			.select({ id: users.id })
+			.from(users)
+			.where(eq(users.username, "tt_test_commander"));
+		expect(user).toBeDefined();
+
+		const [expired] = await db
+			.insert(userSessions)
+			.values({ userId: user!.id, expiresAt: new Date(Date.now() - 60_000) })
+			.returning();
+		expect(expired).toBeDefined();
+
+		const res = await app.handle(
+			new Request("http://localhost:3000/v2/tt/maps", {
+				headers: { Cookie: `session=${expired!.id}` },
+			}),
+		);
+
+		expect(res.status).toBe(401);
 	});
 });
