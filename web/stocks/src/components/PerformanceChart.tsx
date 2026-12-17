@@ -9,6 +9,7 @@ import {
 	ComposedChart,
 	Line,
 	ReferenceDot,
+	ReferenceLine,
 	ResponsiveContainer,
 	Tooltip,
 	XAxis,
@@ -108,35 +109,10 @@ interface ChartPoint {
 	nav: number;
 }
 
-/**
- * Least-squares trend line over the visible window, in unit-price terms.
- *
- * The x axis is normalized to [0, 1] first so millisecond timestamps cannot
- * lose precision in the fit. The slope is also reported per day for the
- * footer, relative to the window mean so it reads as a percentage.
- */
-function fitTrend(data: ChartPoint[]): { values: number[]; perDayPct: number } {
-	const first = data[0];
-	const last = data[data.length - 1];
-	if (!first || !last || data.length < 2) return { values: [], perDayPct: 0 };
-	const span = last.ts - first.ts;
-	const xs = data.map((point) => (span > 0 ? (point.ts - first.ts) / span : 0));
-	const count = data.length;
-	const meanX = xs.reduce((sum, x) => sum + x, 0) / count;
-	const meanY = data.reduce((sum, point) => sum + point.nav, 0) / count;
-	let numerator = 0;
-	let denominator = 0;
-	for (let index = 0; index < count; index++) {
-		const x = xs[index] ?? 0;
-		const y = data[index]?.nav ?? meanY;
-		numerator += (x - meanX) * (y - meanY);
-		denominator += (x - meanX) ** 2;
-	}
-	const slope = denominator > 0 ? numerator / denominator : 0;
-	const values = xs.map((x) => meanY + slope * (x - meanX));
-	const perDayPct =
-		span > 0 && meanY > 0 ? (slope / meanY) * (86_400_000 / span) * 100 : 0;
-	return { values, perDayPct };
+/** A dated event to pin on the chart (for example when the viewer invested). */
+export interface PerformanceMarker {
+	ts: number;
+	label: string;
 }
 
 /** Moving-average window per granularity: one hour, one day, one week. */
@@ -172,11 +148,13 @@ export function PerformanceChart({
 	label = "Unit price",
 	granularity = "daily",
 	showDetails = false,
+	markers = [],
 }: {
 	points: CapitalPerformancePoint[];
 	label?: string;
 	granularity?: CapitalPerformanceGranularity;
 	showDetails?: boolean;
+	markers?: PerformanceMarker[];
 }) {
 	const data: ChartPoint[] = points.map((point) => ({
 		ts: new Date(point.capturedAtIso).getTime(),
@@ -195,7 +173,6 @@ export function PerformanceChart({
 		return <EmptyState title="Not enough history yet" description={desc} />;
 	}
 
-	const trend = showDetails ? fitTrend(data) : null;
 	const maWindow = Math.min(
 		MA_WINDOWS[granularity],
 		Math.max(2, Math.floor(data.length / 4)),
@@ -207,7 +184,6 @@ export function PerformanceChart({
 		: 0;
 	const plotted = data.map((point, index) => ({
 		...point,
-		trend: trend?.values[index] ?? point.nav,
 		ma: ma?.[index] ?? null,
 	}));
 	const high = data.reduce((best, point) =>
@@ -216,6 +192,16 @@ export function PerformanceChart({
 	const low = data.reduce((best, point) =>
 		point.nav < best.nav ? point : best,
 	);
+	const firstTs = data[0]?.ts ?? 0;
+	const lastTs = data[data.length - 1]?.ts ?? 0;
+	const visibleMarkers = markers
+		.map((marker) => {
+			const ts = Math.min(lastTs, Math.max(firstTs, marker.ts));
+			const nearest =
+				data.find((point) => point.ts >= ts) ?? data[data.length - 1];
+			return { ...marker, ts, nearest };
+		})
+		.filter((marker) => Number.isFinite(marker.ts));
 
 	return (
 		<div className="w-full">
@@ -223,7 +209,12 @@ export function PerformanceChart({
 				<ResponsiveContainer width="100%" height="100%">
 					<ComposedChart
 						data={plotted}
-						margin={{ top: 8, right: 14, bottom: 0, left: 0 }}
+						margin={{
+							top: visibleMarkers.length ? 20 : 8,
+							right: 14,
+							bottom: 0,
+							left: 0,
+						}}
 					>
 						<defs>
 							<linearGradient id="capitalNavFill" x1="0" y1="0" x2="0" y2="1">
@@ -284,18 +275,36 @@ export function PerformanceChart({
 							fill="url(#capitalNavFill)"
 							strokeWidth={2}
 						/>
-						{trend ? (
-							<>
-								<Line
-									type="linear"
-									dataKey="trend"
-									name="Trend"
-									stroke="var(--muted-foreground)"
-									strokeDasharray="4 4"
-									strokeWidth={1.5}
-									dot={false}
-									activeDot={false}
+						{visibleMarkers.map((marker) => (
+							<ReferenceLine
+								key={`${marker.ts}:${marker.label}`}
+								x={marker.ts}
+								stroke="var(--primary)"
+								strokeOpacity={0.5}
+								strokeDasharray="3 3"
+								label={{
+									value: marker.label,
+									position: "insideTop",
+									fill: "var(--primary)",
+									fontSize: 10,
+								}}
+							/>
+						))}
+						{visibleMarkers.map((marker) =>
+							marker.nearest ? (
+								<ReferenceDot
+									key={`marker-dot:${marker.ts}:${marker.label}`}
+									x={marker.nearest.ts}
+									y={marker.nearest.nav}
+									r={4}
+									fill="var(--primary)"
+									stroke="var(--background)"
+									strokeWidth={2}
 								/>
+							) : null,
+						)}
+						{showDetails ? (
+							<>
 								{ma ? (
 									<Line
 										type="monotone"
@@ -310,17 +319,17 @@ export function PerformanceChart({
 								<ReferenceDot
 									x={high.ts}
 									y={high.nav}
-									r={3.5}
-									fill="var(--success)"
+									r={3}
+									fill="var(--primary)"
 									stroke="var(--background)"
 									strokeWidth={1.5}
 								/>
 								<ReferenceDot
 									x={low.ts}
 									y={low.nav}
-									r={3.5}
-									fill="var(--destructive)"
-									stroke="var(--background)"
+									r={3}
+									fill="var(--card)"
+									stroke="var(--info)"
 									strokeWidth={1.5}
 								/>
 							</>
@@ -362,9 +371,26 @@ export function PerformanceChart({
 								hide
 							/>
 							<YAxis hide domain={[Math.min(-0.1, maxDrawdown * 1.15), 0]} />
+							<Tooltip
+								trigger={coarsePointer ? "click" : "hover"}
+								labelFormatter={(value) =>
+									formatPointTime(
+										new Date(Number(value)).toISOString(),
+										granularity,
+									)
+								}
+								formatter={(value) => `${Number(value).toFixed(3)}%`}
+								contentStyle={{
+									background: "var(--card)",
+									border: "1px solid var(--border)",
+									borderRadius: 8,
+									fontSize: 12,
+								}}
+							/>
 							<Area
 								type="monotone"
 								dataKey="dd"
+								name="Drawdown"
 								stroke="var(--destructive)"
 								strokeWidth={1}
 								fill="url(#capitalDrawdownFill)"
@@ -373,27 +399,18 @@ export function PerformanceChart({
 					</ResponsiveContainer>
 				</div>
 			) : null}
-			{trend ? (
+			{showDetails ? (
 				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground">
 					<span>
 						High{" "}
-						<span className="tabular text-success">
+						<span className="tabular text-primary">
 							{formatNav(high.nav, decimals)}
 						</span>
 					</span>
 					<span>
 						Low{" "}
-						<span className="tabular text-destructive">
+						<span className="tabular text-info">
 							{formatNav(low.nav, decimals)}
-						</span>
-					</span>
-					<span>
-						Trend{" "}
-						<span
-							className={`tabular ${trend.perDayPct >= 0 ? "text-success" : "text-destructive"}`}
-						>
-							{trend.perDayPct >= 0 ? "+" : ""}
-							{trend.perDayPct.toFixed(3)}%/day
 						</span>
 					</span>
 					<span>
@@ -402,6 +419,22 @@ export function PerformanceChart({
 							{maxDrawdown.toFixed(3)}%
 						</span>
 					</span>
+				</div>
+			) : null}
+			{markers.length ? (
+				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground">
+					{markers.map((marker) => (
+						<span key={`${marker.ts}:${marker.label}`}>
+							<span className="mr-1.5 inline-block size-1.5 rounded-full bg-primary align-middle" />
+							{marker.label} ·{" "}
+							<span className="tabular">
+								{formatPointTime(
+									new Date(marker.ts).toISOString(),
+									granularity,
+								)}
+							</span>
+						</span>
+					))}
 				</div>
 			) : null}
 		</div>

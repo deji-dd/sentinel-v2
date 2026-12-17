@@ -709,9 +709,11 @@ async function loadPublicInvestors(
 	showDollars = true,
 ): Promise<CapitalPublicInvestor[]> {
 	// Public rows carry metrics only (no name), so they are anonymous by
-	// construction. Paper lists its seeded test investors; live lists only
-	// the operator — external live investors stay private.
-	const publicKinds = book === "paper" ? ["test"] : ["operator"];
+	// construction. Live lists every active funded investor (operator, personal
+	// and faction alike) rather than only the operator, so a second investor is
+	// visible without exposing who they are. Paper keeps its seeded test set.
+	const publicKinds =
+		book === "paper" ? ["test"] : ["operator", "user", "faction"];
 	const [investors, lots] = await Promise.all([
 		db
 			.select()
