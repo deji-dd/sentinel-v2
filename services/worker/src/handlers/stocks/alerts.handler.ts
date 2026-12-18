@@ -9,6 +9,7 @@ import {
 	getWorkerState,
 	gte,
 	lt,
+	readCapitalDepositAt,
 	sql,
 	upsertWorkerState,
 	WORKER_STATE_IDS,
@@ -72,6 +73,13 @@ const THRESHOLDS = {
 	drawdownMilestones: [0.5, 1, 2],
 	/** Deployed share of NAV below this is idle cash. */
 	idleCashPct: 50,
+	/**
+	 * A deposit pauses entries for a minute, then the engine needs a cycle to
+	 * recommend new names. Do not call the cash "idle" during that settling
+	 * window: the alert would fire on a transient, not a stuck book, and its
+	 * six-hour cooldown would hide the eventual real condition.
+	 */
+	idleCashDepositGraceMs: 10 * 60_000,
 	/** One position above this share of NAV is a concentration risk. */
 	concentrationPct: 15,
 	/** Below this track record, annualized figures are labelled unreliable. */
@@ -728,7 +736,14 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 	if (totalValue > 0) {
 		const cash = moneyToNumber(nav.cash);
 		const deployedPct = ((totalValue - cash) / totalValue) * 100;
+		const lastDepositAt = await readCapitalDepositAt(book);
+		const sinceDepositMs = lastDepositAt
+			? now.getTime() - lastDepositAt.getTime()
+			: Number.POSITIVE_INFINITY;
+		const depositSettling =
+			sinceDepositMs >= 0 && sinceDepositMs < THRESHOLDS.idleCashDepositGraceMs;
 		if (
+			!depositSettling &&
 			deployedPct < THRESHOLDS.idleCashPct &&
 			(await shouldFire(`${book}:exposure:idle`, COOLDOWNS.exposure))
 		) {

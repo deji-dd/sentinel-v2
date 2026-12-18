@@ -1533,46 +1533,101 @@ function DeskBook({ book }: { book: Book }) {
 					description="Completed trades with realized P/L, newest first."
 				>
 					{closedPositions.length ? (
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>Stock</TableHead>
-									<TableHead>Held</TableHead>
-									<TableHead>Realized P/L</TableHead>
-									<TableHead>Return</TableHead>
-									<TableHead>Exit</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
+						<>
+							<ul className="divide-y divide-border/30 sm:hidden">
 								{closedPositions.map((position) => (
-									<TableRow key={`${position.stockId}:${position.closedAtIso}`}>
-										<TableCell className="truncate">
-											<span className="tabular text-[11px] text-muted-foreground">
-												{position.acronym}
-											</span>{" "}
-											{position.name}
-										</TableCell>
-										<TableCell className="tabular text-[11px] text-muted-foreground">
-											{tctDate(position.openedAtIso)} →{" "}
-											{tctDate(position.closedAtIso)} · {position.holdingDays}d
-										</TableCell>
-										<TableCell
-											className={`tabular text-[11px] ${Number(position.realizedPnl) >= 0 ? "text-success" : "text-destructive"}`}
-										>
-											{compactMoney(position.realizedPnl)}
-										</TableCell>
-										<TableCell
-											className={`tabular text-[11px] ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
-										>
-											{pct(position.realizedPct)}
-										</TableCell>
-										<TableCell className="text-[11px] text-muted-foreground">
-											{exitReasonLabel(position.exitReason)}
-										</TableCell>
-									</TableRow>
+									<li
+										key={`${position.stockId}:${position.closedAtIso}`}
+										className="flex flex-col gap-2 px-2 py-3"
+									>
+										<div className="flex items-start justify-between gap-3">
+											<div className="flex min-w-0 items-center gap-2">
+												<span className="tabular shrink-0 text-xs font-medium">
+													{position.acronym}
+												</span>
+												<span className="min-w-0 break-words text-xs text-muted-foreground">
+													{position.name}
+												</span>
+											</div>
+											<span
+												className={`tabular shrink-0 text-xs ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
+											>
+												{pct(position.realizedPct)}
+											</span>
+										</div>
+										<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+											<span className="tabular">
+												{tctDate(position.openedAtIso)} →{" "}
+												{tctDate(position.closedAtIso)} · {position.holdingDays}
+												d
+											</span>
+											<span className="break-words">
+												{exitReasonLabel(position.exitReason)}
+											</span>
+										</div>
+										<div className="tabular text-[11px]">
+											<span className="text-muted-foreground">
+												Realized P/L{" "}
+											</span>
+											<span
+												className={
+													Number(position.realizedPnl) >= 0
+														? "text-success"
+														: "text-destructive"
+												}
+											>
+												{compactMoney(position.realizedPnl)}
+											</span>
+										</div>
+									</li>
 								))}
-							</TableBody>
-						</Table>
+							</ul>
+							<div className="hidden sm:block">
+								<Table>
+									<TableHeader>
+										<TableRow>
+											<TableHead>Stock</TableHead>
+											<TableHead>Held</TableHead>
+											<TableHead>Realized P/L</TableHead>
+											<TableHead>Return</TableHead>
+											<TableHead>Exit</TableHead>
+										</TableRow>
+									</TableHeader>
+									<TableBody>
+										{closedPositions.map((position) => (
+											<TableRow
+												key={`${position.stockId}:${position.closedAtIso}`}
+											>
+												<TableCell className="truncate">
+													<span className="tabular text-[11px] text-muted-foreground">
+														{position.acronym}
+													</span>{" "}
+													{position.name}
+												</TableCell>
+												<TableCell className="tabular text-[11px] text-muted-foreground">
+													{tctDate(position.openedAtIso)} →{" "}
+													{tctDate(position.closedAtIso)} ·{" "}
+													{position.holdingDays}d
+												</TableCell>
+												<TableCell
+													className={`tabular text-[11px] ${Number(position.realizedPnl) >= 0 ? "text-success" : "text-destructive"}`}
+												>
+													{compactMoney(position.realizedPnl)}
+												</TableCell>
+												<TableCell
+													className={`tabular text-[11px] ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
+												>
+													{pct(position.realizedPct)}
+												</TableCell>
+												<TableCell className="text-[11px] text-muted-foreground">
+													{exitReasonLabel(position.exitReason)}
+												</TableCell>
+											</TableRow>
+										))}
+									</TableBody>
+								</Table>
+							</div>
+						</>
 					) : (
 						<EmptyState title="No closed positions yet" />
 					)}

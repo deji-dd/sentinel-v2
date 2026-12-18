@@ -16,73 +16,32 @@
  * - stop = clamp(2.5 × ATR, 2%, 2.5%). Torn daily ATR is ~0.55%, so the 2%
  *   floor binds for most names and volatility only widens it slightly. The old
  *   4% floor risked 4% to chase a 0.3–1.4% reversion.
- * - backtest (2021-2026 daily bars, path-consistent ladder, entry −1.25σ):
- *   18.3% CAGR, Sharpe 5.6, max drawdown 1.05%, 79.5% win rate, +0.50R
- *   average, 10-day hold. The old 4%-stop/mean-exit ladder is 18.9% / 4.9 /
- *   1.6% / 79% / +0.13R, so it deploys more but earns a quarter of the R per
- *   trade.
+ * - backtest (prod daily bars through 2026-12-18, path-consistent ladder, prod
+ *   entry threshold −1.25σ, corrected 12dp money scaling): the live no-cap 12%
+ *   variant is 19.94% CAGR, Sharpe 5.57, 1.16% max drawdown, 78.4% win rate,
+ *   +0.42R average, 10-day hold, 74.7% average deployment. The old 7-slot
+ *   baseline is 20.38% / 5.80 / 1.18% / 79.4% / +0.50R / 10-day at 66.1%
+ *   deployment. The legacy 4%-stop/mean-exit ladder is 18.22% / 4.82 / 1.41%
+ *   / 79.8% / +0.13R, so it earns far less R per trade.
  * - 1/3 off at +1R, full exit at +2R: a 1:1 trim and a 2:1 rest, instead of a
  *   stored +2R target the ladder never used.
- * - 7 positions × 12% max = 84% ≤ 85% max equity, so every floor slot can
- *   fill. The slot count then grows with NAV (see `capitalSlotPolicy`) up to
- *   12, and the per-name cap shrinks so the book still fits under 85%.
+ * - The equity budget is 85% and the per-name cap is 12%, so the book can hold
+ *   roughly seven full-size positions. There is no separate position-count
+ *   cap: more capital can always be deployed into another non-duplicate name
+ *   until the equity budget or the per-name cap is reached. The old 7–12 slot
+ *   ladder turned a deposit into idle cash once its ceiling was hit.
  * - Confidence sizing uses a base of cap/1.5 and a 0.5–1.5× multiplier, so the
  *   strongest signal reaches the cap without ever breaching it.
  */
 export const CAPITAL_SIZING = {
-	/** Minimum slots, used at the book's inception NAV. */
-	minPositions: 7,
-	/** Hard ceiling as the book grows. */
-	maxPositions: 12,
+	/** Total share of NAV that may be invested at once. */
 	maxEquityPct: 85,
-	/** Hard per-name cap. The effective cap falls as slots grow. */
+	/** Hard per-name cap. Position count is not capped separately. */
 	maxStockWeightPct: 12,
 	minCashReservePct: 15,
 	riskPerTradePct: 0.5,
 	minNotional: "10000000",
 } as const;
-
-export interface CapitalSlotPolicy {
-	/** Slots allowed at the current NAV. */
-	maxPositions: number;
-	/** Per-name weight cap after spreading the equity budget across slots. */
-	maxStockWeightPct: number;
-}
-
-function finite(value: string | number | null | undefined): number {
-	if (value === null || value === undefined) return 0;
-	const parsed = typeof value === "number" ? value : Number.parseFloat(value);
-	return Number.isFinite(parsed) ? parsed : 0;
-}
-
-/**
- * Scales the slot count with NAV relative to the book's first funded snapshot.
- *
- * A fixed 7-slot cap could not absorb a later deposit: existing weights were
- * diluted and the new cash had nowhere to go. Here the fund starts at
- * `minPositions` and adds a slot for every ~1/7th growth in NAV, up to
- * `maxPositions`. The per-name cap becomes `min(12%, 85% / slots)` so the
- * whole book still fits under the equity cap as slots are added.
- *
- * The reference is the book's first non-zero snapshot, not a hard-coded dollar
- * amount, so the rule works at any fund scale and resets with the paper book.
- */
-export function capitalSlotPolicy(input: {
-	nav: string | number;
-	referenceNav: string | number | null | undefined;
-}): CapitalSlotPolicy {
-	const nav = finite(input.nav);
-	const referenceNav = finite(input.referenceNav);
-	const min = CAPITAL_SIZING.minPositions;
-	const max = CAPITAL_SIZING.maxPositions;
-	const growth = nav > 0 && referenceNav > 0 ? nav / referenceNav : 1;
-	const positions = Math.min(max, Math.max(min, Math.floor(min * growth)));
-	const weight = Math.min(
-		CAPITAL_SIZING.maxStockWeightPct,
-		CAPITAL_SIZING.maxEquityPct / positions,
-	);
-	return { maxPositions: positions, maxStockWeightPct: weight };
-}
 
 export const CAPITAL_ENTRY_STOP = {
 	/** Stop distance in ATRs at entry. */

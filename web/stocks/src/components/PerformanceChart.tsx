@@ -496,7 +496,16 @@ export function PerformanceChart({
 								domain={["dataMin", "dataMax"]}
 								hide
 							/>
-							<YAxis hide domain={[Math.min(-0.1, maxDrawdown * 1.15), 0]} />
+							{/*
+							 * Reserve the same left gutter as the unit-price chart so
+							 * the drawdown strip starts at the plot's left edge instead
+							 * of under the main chart's Y-axis labels.
+							 */}
+							<YAxis
+								hide
+								width={yTickWidth}
+								domain={[Math.min(-0.1, maxDrawdown * 1.15), 0]}
+							/>
 							<Tooltip
 								trigger={coarsePointer ? "click" : "hover"}
 								labelFormatter={(value) =>

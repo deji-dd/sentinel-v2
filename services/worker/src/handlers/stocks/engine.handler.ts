@@ -17,7 +17,6 @@ import {
 	getActiveCapitalMlModel,
 	getCapitalConfig,
 	getCapitalOrders,
-	getCapitalReferenceNav,
 	getCapitalRiskContext,
 	getCapitalState,
 	getWorkerState,
@@ -64,7 +63,6 @@ import {
 	type CapitalSellOrderInvalidReason,
 	type CapitalSignalMode,
 	type CapitalSignalScore,
-	capitalSlotPolicy,
 	type CapitalStockFeatures,
 	computeFeatures,
 	computeInvestorMetrics,
@@ -1275,11 +1273,10 @@ interface BookRunResult {
 		entriesAllowed: boolean;
 		entryPauseReasons: string[];
 		cooldownSkips: number;
-		slotPolicy: {
+		exposurePolicy: {
 			openPositions: number;
-			maxPositions: number;
+			maxEquityPct: number;
 			maxStockWeightPct: number;
-			referenceNav: string | null;
 		} | null;
 	};
 }
@@ -1663,7 +1660,7 @@ async function runBook(
 				entriesAllowed: false,
 				entryPauseReasons: [],
 				cooldownSkips: 0,
-				slotPolicy: null,
+				exposurePolicy: null,
 			},
 		};
 	}
@@ -1677,7 +1674,7 @@ async function runBook(
 				entriesAllowed: false,
 				entryPauseReasons: [],
 				cooldownSkips: 0,
-				slotPolicy: null,
+				exposurePolicy: null,
 			},
 		};
 	}
@@ -1728,11 +1725,6 @@ async function runBook(
 	const positionByStock = new Map(
 		openPositions.map((position) => [position.stockId, position]),
 	);
-	const referenceNav = await getCapitalReferenceNav(book);
-	const slotPolicy = capitalSlotPolicy({
-		nav: moneyToNumber(nav.totalValue),
-		referenceNav,
-	});
 
 	const reserve =
 		mulPct(nav.totalValue, CAPITAL_SIZING.minCashReservePct) +
@@ -2314,7 +2306,11 @@ async function runBook(
 		);
 	}
 
-	// Entries: rank eligible names, size by risk/cash, stop at max positions.
+	// Entries: rank eligible names, size by risk/cash, and keep adding names
+	// until the equity budget, per-name cap, or free cash stops them. There is
+	// deliberately no position-count cap, so a deposit can be deployed without
+	// being blocked by a slot ceiling. Existing positions still exclude a
+	// second entry in the same stock.
 	// The ML meta-label re-ranks the rule's candidates when enabled; in shadow
 	// mode it is still scored and logged, it just does not change the order.
 	const mode = signalModeFor(config);
@@ -2421,7 +2417,6 @@ async function runBook(
 	}
 
 	const cooldownStockIds = new Set(risk.cooldownStockIds);
-	let positionCount = openPositions.length;
 
 	// A deposit in this book pauses only new entries. Exits, marking and the
 	// withdrawal liquidity sales above already ran, so a stop is never delayed
@@ -2441,13 +2436,12 @@ async function runBook(
 	if (entriesAllowed && entryPauseReasons.length === 0) {
 		log.debug("Processing entries", {
 			eligible: eligible.length,
-			maxPositions: slotPolicy.maxPositions,
 			openPositions: openPositions.length,
+			maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
 		});
 		for (const candidate of eligible) {
 			const { features, score, probability } = candidate;
 			const entryLog = log.child(`entry:${features.stockId}`);
-			if (positionCount >= slotPolicy.maxPositions) break;
 			if (positionByStock.has(features.stockId)) continue;
 			// A fallback price exists only to evaluate exits; never open a new
 			// position on a stale or missing quote.
@@ -2482,7 +2476,7 @@ async function runBook(
 				maxSizeMultiplier: CAPITAL_CONFIDENCE.maxMultiplier,
 				config: {
 					riskPerTradePct: CAPITAL_SIZING.riskPerTradePct,
-					maxStockWeightPct: slotPolicy.maxStockWeightPct,
+					maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
 					stopAtrMultiplier: config.stopAtrMultiplier,
 					stopMinPct: config.stopMinPct,
 					stopMaxPct: CAPITAL_ENTRY_STOP.maxPct,
@@ -2521,7 +2515,6 @@ async function runBook(
 				expiresAt,
 			});
 			recommendations += 1;
-			positionCount += 1;
 			freeCash -= plan.notional;
 			entryLog.info("Entry order created", {
 				orderId: order.id,
@@ -2656,11 +2649,10 @@ async function runBook(
 			entriesAllowed,
 			entryPauseReasons,
 			cooldownSkips,
-			slotPolicy: {
+			exposurePolicy: {
 				openPositions: openPositions.length,
-				maxPositions: slotPolicy.maxPositions,
-				maxStockWeightPct: slotPolicy.maxStockWeightPct,
-				referenceNav,
+				maxEquityPct: CAPITAL_SIZING.maxEquityPct,
+				maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
 			},
 		},
 	};
@@ -2910,7 +2902,7 @@ async function runCapitalEngineCycleLocked(options?: {
 					entriesAllowed: false,
 					entryPauseReasons: [message],
 					cooldownSkips: 0,
-					slotPolicy: null,
+					exposurePolicy: null,
 				},
 			});
 			logger.error(`Capital engine failed for ${book}:`, error);
@@ -2937,7 +2929,7 @@ async function runCapitalEngineCycleLocked(options?: {
 				entriesAllowed: result.details.entriesAllowed,
 				entryPauseReasons: result.details.entryPauseReasons,
 				cooldownSkips: result.details.cooldownSkips,
-				slotPolicy: result.details.slotPolicy,
+				exposurePolicy: result.details.exposurePolicy,
 			},
 		});
 	}
