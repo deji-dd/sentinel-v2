@@ -30,6 +30,7 @@ import {
 } from "@sentinel/utils";
 import { Elysia } from "elysia";
 
+import { getCapitalPublicOverview } from "../../lib/capital-service";
 import { authenticateCrimeLedgerRequest } from "./crime-ledger";
 
 /**
@@ -399,6 +400,18 @@ export const stocksLedgerRoutes = new Elysia({ prefix: "/stocks-ledger" })
 		}
 		return {};
 	})
+	// GET /v2/system/stocks-ledger/blasted-stocks — public fund stats for the script
+	.get(
+		"/blasted-stocks",
+		async () => getCapitalPublicOverview("live", "daily"),
+		{
+			detail: {
+				summary: "Blasted Stocks public stats",
+				description:
+					"Returns the public live fund snapshot — unit price, return, CAGR, drawdown, Sharpe/Calmar, fee schedule, performance and closed trades — for the personal script's comparison view. The capital route's origin allowlist does not apply to userscript requests, so this key-authenticated system route proxies the same public data.",
+			},
+		},
+	)
 	// GET /v2/system/stocks-ledger/state — indexing telemetry for the ledger
 	.get("/state", async () => loadLedgerState(), {
 		detail: {

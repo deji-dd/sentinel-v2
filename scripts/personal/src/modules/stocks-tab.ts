@@ -1,7 +1,12 @@
+import {
+	CAPITAL_CALMAR_MIN_DRAWDOWN_PCT,
+	CAPITAL_SHORT_TRACK_DAYS,
+} from "../../../../packages/schemas/src/capital";
 import { apiClient, ApiError } from "../api";
 import {
 	escapeHtml,
 	formatCompactNumber,
+	formatDecimal,
 	formatMoney,
 	formatNumber,
 	formatPercent,
@@ -9,13 +14,21 @@ import {
 	POLLING_CONFIG,
 	STORAGE_KEYS,
 } from "../config";
+import {
+	bestBbOption,
+	fundComparison,
+	type RankedAllocationOption,
+	rankStockAllocations,
+} from "../lib/stock-allocation";
 import type {
+	CapitalPublicOverview,
 	StockBenefit,
 	StockBlock,
 	StockHolding,
 	StockPortfolioResponse,
 	StockTerm,
 } from "../types";
+import { renderLineChart } from "../ui/chart-core";
 
 declare function GM_getValue<T>(key: string, defaultValue?: T): T;
 declare function GM_setValue<T>(key: string, value: T): void;
@@ -63,6 +76,7 @@ declare function GM_setValue<T>(key: string, value: T): void;
 type HoldingSortKey = "value" | "income" | "unrealized" | "roi" | "term";
 type BlockFilter = "all" | "active" | "passive" | "buyable" | "held";
 type BlockSortKey = "next" | "yield" | "pays" | "cost" | "progress" | "shares";
+type StockView = "income" | "fund" | "compare";
 /** Which yield the block table's minimum threshold is measured against. */
 type YieldBasis = "block" | "next";
 
@@ -98,6 +112,14 @@ const BLOCK_FILTERS: readonly BlockFilter[] = [
 ];
 
 const PAGE_SIZES: readonly number[] = [10, 25, 50];
+
+const STOCK_VIEWS: readonly StockView[] = ["income", "fund", "compare"];
+
+const STOCK_VIEW_LABELS: Record<StockView, { label: string; hint: string }> = {
+	income: { label: "BB income", hint: "Personal benefit blocks" },
+	fund: { label: "Blasted Stocks", hint: "Managed fund" },
+	compare: { label: "Compare", hint: "Which buy next?" },
+};
 
 const RESOURCE_LABELS: Record<string, string> = {
 	energy: "energy",
@@ -159,6 +181,44 @@ function isCurrentShape(portfolio: StockPortfolioResponse): boolean {
 	);
 }
 
+/** Whether a cached public fund snapshot has the fields this build renders. */
+function isCurrentFundShape(
+	overview: CapitalPublicOverview | null,
+): overview is CapitalPublicOverview {
+	return Boolean(
+		overview &&
+		overview.success &&
+		overview.summary &&
+		typeof overview.summary.navPerUnit === "string" &&
+		Array.isArray(overview.performance) &&
+		Array.isArray(overview.closedPositions) &&
+		Array.isArray(overview.feeSchedule),
+	);
+}
+
+function numeric(value: number | string | null | undefined): number | null {
+	if (typeof value === "number") {
+		return Number.isFinite(value) ? value : null;
+	}
+	if (typeof value === "string" && value.trim() !== "") {
+		const parsed = Number(value);
+		return Number.isFinite(parsed) ? parsed : null;
+	}
+	return null;
+}
+
+/** A plain percentage with no forced plus sign (for drawdowns and fees). */
+function plainPercent(value: number | null, decimals = 2): string {
+	return value === null ? "—" : `${formatDecimal(value, decimals)}%`;
+}
+
+function humanExitReason(reason: string | null): string {
+	if (!reason) return "—";
+	return reason
+		.replace(/_/g, " ")
+		.replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
 /** Groups block rows by stock, so "the next unbought increment" can be found. */
 function markActionable(blocks: readonly StockBlock[]): BlockRow[] {
 	const seenNext = new Set<number>();
@@ -190,6 +250,9 @@ export class StocksTab {
 	private syncing = false;
 	private lastFetchedAt = 0;
 	private errorMessage: string | null = null;
+	private view: StockView = "income";
+	private fundOverview: CapitalPublicOverview | null = null;
+	private fundError: string | null = null;
 
 	constructor(container: HTMLElement, onOpenSettings: () => void) {
 		this.container = container;
@@ -228,6 +291,10 @@ export class StocksTab {
 			GM_getValue<string>(STORAGE_KEYS.stockYieldBasis, "block") === "next"
 				? "next"
 				: "block";
+		const storedView = GM_getValue<string>(STORAGE_KEYS.stockView, "income");
+		this.view = STOCK_VIEWS.includes(storedView as StockView)
+			? (storedView as StockView)
+			: "income";
 	}
 
 	public async init(): Promise<void> {
@@ -236,8 +303,25 @@ export class StocksTab {
 		// resource rates) has none of the fields this tab now renders, so it is
 		// discarded rather than painted as a wall of blanks until the fetch lands.
 		this.portfolio = cached && isCurrentShape(cached) ? cached : null;
+		const cachedFund = apiClient.getCachedBlastedStocksOverview();
+		this.fundOverview = isCurrentFundShape(cachedFund) ? cachedFund : null;
 		this.render();
 		await this.refresh(true);
+	}
+
+	/** Loads only the public fund snapshot, leaving a cached copy visible on error. */
+	private async fetchFundOverview(): Promise<void> {
+		try {
+			const overview = await apiClient.getBlastedStocksOverview();
+			if (!isCurrentFundShape(overview)) {
+				throw new Error("Blasted Stocks returned an unexpected payload.");
+			}
+			this.fundOverview = overview;
+			this.fundError = null;
+		} catch (err) {
+			this.fundError =
+				err instanceof Error ? err.message : "Could not load Blasted Stocks.";
+		}
 	}
 
 	/**
@@ -257,6 +341,9 @@ export class StocksTab {
 			return;
 		}
 		try {
+			// The public fund call must not be able to take the personal portfolio
+			// down with it: it catches internally and only sets fundError.
+			const fundPromise = this.fetchFundOverview();
 			const [portfolio, state] = await Promise.all([
 				apiClient.getStockPortfolio(),
 				apiClient.getStocksLedgerState().catch(() => null),
@@ -266,11 +353,18 @@ export class StocksTab {
 				? `${formatNumber(state.totalIndexedLogs)} dividends indexed`
 				: null;
 			this.errorMessage = null;
+			await fundPromise;
 			this.lastFetchedAt = Date.now();
 			this.render();
 		} catch (err) {
 			this.renderError(err);
 		}
+	}
+
+	/** Retry only the public fund request after it failed or returned no stats. */
+	private async refreshFund(): Promise<void> {
+		await this.fetchFundOverview();
+		this.render();
 	}
 
 	/** Pulls the live position and prices from Torn (explicit user action). */
@@ -326,16 +420,590 @@ export class StocksTab {
 			return;
 		}
 
+		const viewBody =
+			this.view === "fund"
+				? this.renderFundView()
+				: this.view === "compare"
+					? this.renderCompareView(portfolio)
+					: this.renderIncomeView(portfolio);
+
 		this.container.innerHTML = `
+			${this.renderViewNav()}
+			${viewBody}
+		`;
+
+		this.bindEvents();
+		if (this.view === "fund") this.paintFundChart();
+		this.restoreYieldFocusIfNeeded();
+	}
+
+	/** The existing personal portfolio view, unchanged behind its own sub-tab. */
+	private renderIncomeView(portfolio: StockPortfolioResponse): string {
+		return `
 			${this.renderToolbar(portfolio)}
 			${this.renderKpis(portfolio)}
 			${this.renderHoldings(portfolio)}
 			${this.renderBlocks(portfolio)}
 			${this.renderWarnings(portfolio)}
 		`;
+	}
 
-		this.bindEvents();
-		this.restoreYieldFocusIfNeeded();
+	/** Switches between the personal income book, the fund, and their comparison. */
+	private renderViewNav(): string {
+		return `
+			<div class="stock-view-nav" role="group" aria-label="Stock strategy views">
+				${STOCK_VIEWS.map((view) => {
+					const { label, hint } = STOCK_VIEW_LABELS[view];
+					return `
+						<button
+							type="button"
+							class="stock-view-tab ${this.view === view ? "active" : ""}"
+							data-stock-view="${view}"
+							aria-pressed="${this.view === view}"
+						>
+							<span class="stock-view-label">${escapeHtml(label)}</span>
+							<span class="stock-view-hint">${escapeHtml(hint)}</span>
+						</button>
+					`;
+				}).join("")}
+			</div>
+		`;
+	}
+
+	private renderViewToolbar(title: string, subtitle: string): string {
+		return `
+			<div class="stock-toolbar">
+				<div class="stock-toolbar-meta">
+					<div class="stock-toolbar-title">${escapeHtml(title)}</div>
+					<div class="stock-toolbar-sub">${subtitle}</div>
+				</div>
+				<div class="stock-toolbar-actions">
+					<a
+						class="btn-paginator stock-external-link"
+						href="https://stocks.blasted-labs.tech"
+						target="_blank"
+						rel="noopener noreferrer"
+					>Open fund ↗</a>
+					<button id="btn-stocks-refresh" type="button" class="btn-primary btn-stocks-sync">Refresh</button>
+				</div>
+			</div>
+		`;
+	}
+
+	/** A failed refresh is non-fatal: keep showing the last fund snapshot. */
+	private renderFundNotice(): string {
+		if (!this.fundError || !this.fundOverview) return "";
+		return `
+			<div class="stock-fund-notice" role="status">
+				Could not refresh Blasted Stocks: ${escapeHtml(this.fundError)}
+				Showing the last cached snapshot.
+			</div>
+		`;
+	}
+
+	// ── Blasted Stocks ───────────────────────────────────────────────────────
+
+	private renderFundStat(
+		label: string,
+		value: string,
+		sub: string,
+		tone: string,
+		help: string,
+	): string {
+		return `
+			<div class="kpi-card" title="${escapeHtml(help)}">
+				<div class="kpi-label">${escapeHtml(label)}</div>
+				<div class="kpi-value ${tone}">${escapeHtml(value)}</div>
+				<div class="kpi-sub">${escapeHtml(sub)}</div>
+			</div>
+		`;
+	}
+
+	private renderFundView(): string {
+		const overview = this.fundOverview;
+		const daysAge = overview
+			? `live public stats · updated ${this.ageLabel(overview.summary.asOfIso)}`
+			: "live public stats";
+		const toolbar = this.renderViewToolbar(
+			"Blasted Stocks",
+			`Managed stock trading fund · ${escapeHtml(daysAge)}`,
+		);
+
+		if (!overview) {
+			return `
+				${toolbar}
+				<div class="kpi-card stock-fund-empty">
+					<div class="kpi-label">Fund stats unavailable</div>
+					<div class="stock-fund-empty-copy">
+						${escapeHtml(this.fundError ?? "The public fund snapshot has not loaded yet.")}
+					</div>
+					<button id="btn-fund-retry" type="button" class="btn-primary">Retry Blasted Stocks</button>
+				</div>
+			`;
+		}
+
+		const summary = overview.summary;
+		const comparison = fundComparison(overview);
+		const days = comparison.daysRunning;
+		const nav = numeric(summary.navPerUnit);
+		const sinceInception = numeric(summary.sinceInceptionReturnPct);
+		const cagr = comparison.annualReturnPct;
+		const maxDrawdown = numeric(summary.maxDrawdownPct);
+		const sharpe = numeric(summary.sharpeSinceInception);
+		const calmar =
+			maxDrawdown !== null && maxDrawdown >= CAPITAL_CALMAR_MIN_DRAWDOWN_PCT
+				? numeric(summary.calmarSinceInception)
+				: null;
+		const daysText =
+			days === null
+				? "track record unknown"
+				: `${formatNumber(days)} day${days === 1 ? "" : "s"} running`;
+		const shortHint =
+			comparison.shortTrackRecord && days !== null
+				? `Short track record · ${days} days`
+				: days === null
+					? "Track record unknown"
+					: `Indicative · ${days} days`;
+		const fees = overview.feeSchedule
+			.map((fee) => `${fee.label} ${formatDecimal(fee.feeBps / 100, 2)}%`)
+			.join(" · ");
+
+		return `
+			${toolbar}
+			${this.renderFundNotice()}
+			${
+				comparison.shortTrackRecord
+					? `<div class="stock-fund-warning" role="note">
+						<strong>Short track record · ${escapeHtml(String(days ?? "unknown"))} days.</strong>
+						Annualised fund figures are shown from day one, but a small sample can
+						flatter them. Treat this comparison as provisional until
+						${CAPITAL_SHORT_TRACK_DAYS} days.
+					</div>`
+					: ""
+			}
+			<div class="kpi-grid kpi-grid-stocks">
+				${this.renderFundStat(
+					"Unit price",
+					nav === null ? "—" : `$${nav.toFixed(6)}`,
+					`Started at $1.00 · ${daysText}`,
+					"val-blue",
+					"One unit's share of the fund's net assets. It starts at $1.00; deposits and withdrawals issue or redeem units at this price, so only profit or loss moves it.",
+				)}
+				${this.renderFundStat(
+					"Unit price return",
+					sinceInception === null ? "—" : formatPercent(sinceInception),
+					"Since inception",
+					sinceInception === null
+						? ""
+						: sinceInception >= 0
+							? "val-green"
+							: "profit-neg",
+					"How much one unit has gained or lost since the fund started at $1.00. Cash paid out to investors is not included by this measure.",
+				)}
+				${this.renderFundStat(
+					"CAGR",
+					cagr === null ? "—" : formatPercent(cagr),
+					shortHint,
+					cagr === null ? "" : cagr >= 0 ? "val-green" : "profit-neg",
+					"Compound annual growth rate of the unit price: the steady yearly rate that would turn $1.00 into today's unit price. It excludes cash distributions.",
+				)}
+				${this.renderFundStat(
+					"Max drawdown",
+					plainPercent(maxDrawdown),
+					"Peak to trough · lower is better",
+					"",
+					"The worst fall from a running high to a later low in unit price. Smaller is better; deposits and withdrawals cannot create or hide it.",
+				)}
+				${this.renderFundStat(
+					"Sharpe",
+					sharpe === null ? "—" : formatDecimal(sharpe, 2),
+					shortHint,
+					"",
+					"Return per unit of volatility, annualised with no risk-free rate. Higher is better, but a short track record flatters it.",
+				)}
+				${this.renderFundStat(
+					"Calmar",
+					calmar === null ? "—" : formatDecimal(calmar, 2),
+					maxDrawdown === null || maxDrawdown < CAPITAL_CALMAR_MIN_DRAWDOWN_PCT
+						? "Awaiting a real drawdown"
+						: "CAGR ÷ max drawdown",
+					"",
+					"CAGR divided by max drawdown. Withheld until max drawdown reaches 0.5%, so a tiny dip cannot turn it into a division artefact.",
+				)}
+			</div>
+			<div class="stock-fund-facts">
+				<span><strong>${formatNumber(summary.investorCount)}</strong> investor${summary.investorCount === 1 ? "" : "s"}</span>
+				<span><strong>${formatNumber(overview.closedPositions.length)}</strong> closed trade${overview.closedPositions.length === 1 ? "" : "s"} on record</span>
+				<span><strong>${escapeHtml(daysText)}</strong></span>
+			</div>
+			${
+				fees
+					? `<div class="stock-fund-fees"><strong>Performance fee:</strong> ${escapeHtml(fees)} of profit.</div>`
+					: ""
+			}
+			<div class="weekly-table-card stock-fund-chart-card">
+				<div class="weekly-paginator stock-fund-card-head">
+					<div class="paginator-title">
+						<span>Unit price history</span>
+						<span class="paginator-range">daily · rates only</span>
+					</div>
+				</div>
+				<div id="stock-fund-chart" class="stock-fund-chart"></div>
+			</div>
+			${this.renderClosedPositions(overview)}
+		`;
+	}
+
+	private renderClosedPositions(overview: CapitalPublicOverview): string {
+		const closed = overview.closedPositions.slice(0, 6);
+		const rows = closed
+			.map((position) => {
+				const returnPct = numeric(position.realizedPct);
+				return `
+					<tr>
+						<td class="text-left">
+							<div class="stock-name">
+								<span class="stock-acronym">${escapeHtml(position.acronym)}</span>
+								<span class="stock-full">${escapeHtml(position.name)}</span>
+							</div>
+						</td>
+						<td class="td-num">${formatDecimal(position.holdingDays, 1)}d</td>
+						<td class="td-num ${returnPct === null ? "" : returnPct >= 0 ? "profit-pos" : "profit-neg"}">
+							${returnPct === null ? "—" : formatPercent(returnPct)}
+						</td>
+						<td class="text-left">${escapeHtml(humanExitReason(position.exitReason))}</td>
+						<td class="td-num">${escapeHtml(formatTimestamp(new Date(position.closedAtIso).getTime() / 1000))}</td>
+					</tr>
+				`;
+			})
+			.join("");
+
+		return `
+			<div class="weekly-table-card stock-fund-trades-card">
+				<div class="weekly-paginator">
+					<div class="paginator-title">
+						<span>Closed trades</span>
+						<span class="paginator-range">
+							${overview.closedPositions.length} on record · published after the close
+						</span>
+					</div>
+				</div>
+				${
+					closed.length === 0
+						? `<div class="stock-catalog-note">No closed trades have been published yet.</div>`
+						: `<div class="weekly-table-scroll">
+							<table class="company-ledger-table stock-table stock-fund-trades-table">
+								<thead>
+									<tr>
+										<th class="text-left">Stock</th>
+										<th class="text-right">Held</th>
+										<th class="text-right">Return</th>
+										<th class="text-left">Exit</th>
+										<th class="text-right">Closed</th>
+									</tr>
+								</thead>
+								<tbody>${rows}</tbody>
+							</table>
+						</div>`
+				}
+			</div>
+		`;
+	}
+
+	private paintFundChart(): void {
+		const wrap = this.container.querySelector<HTMLElement>("#stock-fund-chart");
+		if (!wrap || !this.fundOverview) return;
+		const points = this.fundOverview.performance
+			.map((point) => ({
+				capturedAtIso: point.capturedAtIso,
+				nav: numeric(point.navPerUnit),
+			}))
+			.filter(
+				(point): point is { capturedAtIso: string; nav: number } =>
+					point.nav !== null,
+			);
+		if (points.length < 2) {
+			wrap.innerHTML = `<div class="stock-fund-chart-empty">Not enough unit-price history to chart yet.</div>`;
+			return;
+		}
+
+		renderLineChart(wrap, {
+			series: [
+				{
+					key: "nav",
+					label: "Unit price",
+					color: "#38bdf8",
+					values: points.map((point) => point.nav),
+					area: true,
+				},
+			],
+			labels: points.map((point) => {
+				const date = new Date(point.capturedAtIso);
+				return Number.isFinite(date.getTime())
+					? date.toLocaleDateString(undefined, {
+							month: "short",
+							day: "numeric",
+						})
+					: point.capturedAtIso;
+			}),
+			ariaLabel: `Blasted Stocks unit price over ${points.length} daily points`,
+			emptyMessage: "No unit-price history yet.",
+			width: wrap.clientWidth || 540,
+			height: 210,
+			formatPrimary: (value) => `$${value.toFixed(4)}`,
+		});
+	}
+
+	// ── Compare: BB income vs Blasted Stocks ─────────────────────────────────
+
+	private renderCompareView(portfolio: StockPortfolioResponse): string {
+		const ranked = rankStockAllocations(portfolio.blocks, this.fundOverview);
+		const fund = fundComparison(this.fundOverview);
+		const bestBb = bestBbOption(ranked);
+		const leader = ranked.find((option) => option.rank === 1) ?? null;
+		const fundLabel =
+			fund.annualReturnPct === null ? "—" : formatPercent(fund.annualReturnPct);
+
+		let leadText: string;
+		if (!leader) {
+			leadText =
+				"No priced BB block and no fund CAGR are available to rank yet.";
+		} else if (leader.kind === "fund") {
+			leadText = `<strong>Blasted Stocks</strong> leads the headline ranking at ${escapeHtml(formatPercent(leader.annualReturnPct))} CAGR${
+				bestBb
+					? `, ahead of the best BB (${escapeHtml(bestBb.acronym)} at ${escapeHtml(formatPercent(bestBb.annualReturnPct))})`
+					: ", with no priced BB available to compare"
+			}.`;
+		} else if (fund.annualReturnPct === null) {
+			leadText = `<strong>${escapeHtml(leader.acronym)}</strong> leads the available BB options at ${escapeHtml(formatPercent(leader.annualReturnPct))}; Blasted Stocks stats are unavailable right now.`;
+		} else {
+			leadText = `<strong>${escapeHtml(leader.acronym)}</strong> leads the headline ranking at ${escapeHtml(formatPercent(leader.annualReturnPct))}, ahead of Blasted Stocks at ${escapeHtml(fundLabel)} CAGR.`;
+		}
+
+		const shortWarning =
+			fund.shortTrackRecord && fund.daysRunning !== null
+				? `Blasted Stocks has only ${fund.daysRunning} day${fund.daysRunning === 1 ? "" : "s"} of live history, so its annualised figures are provisional.`
+				: "";
+
+		return `
+			${this.renderViewToolbar(
+				"BB or Blasted Stocks?",
+				"Every eligible next BB and the fund, ranked by annualised rate",
+			)}
+			${this.renderFundNotice()}
+			<div class="stock-compare-callout">
+				<div class="stock-compare-kicker">At a glance</div>
+				<div class="stock-compare-lead">${leadText}</div>
+				${shortWarning ? `<div class="stock-compare-caveat">${escapeHtml(shortWarning)}</div>` : ""}
+			</div>
+			<div class="stock-sleeve-grid">
+				${this.renderBestBbSleeve(bestBb)}
+				${this.renderFundSleeve(fund)}
+			</div>
+			${this.renderAllocationRanking(ranked)}
+			<div class="stock-compare-note">
+				<strong>How this ranks:</strong> BB rows use annual income ÷ the cash still
+				needed to finish the next block, at today's item and points prices. The fund
+				row uses unit-price CAGR since inception; cash distributions are excluded by
+				that measure. This is a headline-return ranking, not a risk-adjusted score:
+				BBs have no stored volatility history, so the fund's drawdown and Sharpe are
+				shown for context rather than folded into a made-up score.
+			</div>
+		`;
+	}
+
+	private renderBestBbSleeve(option: RankedAllocationOption | null): string {
+		const block = option?.block ?? null;
+		if (!option || !block) {
+			return `
+				<div class="stock-sleeve-card stock-sleeve-bb">
+					<div class="stock-sleeve-kicker">
+						<span class="stock-chip owned">Personal · Income</span>
+						<span>Benefit blocks</span>
+					</div>
+					<div class="stock-sleeve-name">Best BB to buy</div>
+					<div class="stock-sleeve-empty">
+						No priceable, non-passive block is available to work toward right now.
+					</div>
+				</div>
+			`;
+		}
+
+		const cost =
+			option.costToComplete === null
+				? "cash left to finish unknown"
+				: `${formatMoney(option.costToComplete)} left to finish`;
+		return `
+			<div class="stock-sleeve-card stock-sleeve-bb">
+				<div class="stock-sleeve-kicker">
+					<span class="stock-chip owned">Personal · Income</span>
+					<span>Benefit blocks</span>
+				</div>
+				<div class="stock-sleeve-name">
+					<span class="stock-acronym">${escapeHtml(option.acronym)}</span>
+					${escapeHtml(option.name)}
+				</div>
+				<div class="stock-sleeve-return">
+					${escapeHtml(formatPercent(option.annualReturnPct))}
+					<span>annualised yield</span>
+				</div>
+				<div class="stock-sleeve-meta">
+					<span>Block ${block.increment} · ${escapeHtml(cost)}</span>
+					<span>${escapeHtml(block.payoutLabel)}${block.frequencyDays ? ` / ${block.frequencyDays}d` : ""}</span>
+				</div>
+			</div>
+		`;
+	}
+
+	private renderFundSleeve(fund: ReturnType<typeof fundComparison>): string {
+		const summary = this.fundOverview?.summary;
+		const days =
+			fund.daysRunning === null
+				? "track record unknown"
+				: `${fund.daysRunning} day${fund.daysRunning === 1 ? "" : "s"} running`;
+		const maxDrawdown = numeric(summary?.maxDrawdownPct);
+		const sharpe = numeric(summary?.sharpeSinceInception);
+		const riskBits = [
+			maxDrawdown === null ? null : `max DD ${plainPercent(maxDrawdown)}`,
+			sharpe === null ? null : `Sharpe ${formatDecimal(sharpe, 2)}`,
+		].filter((value): value is string => value !== null);
+
+		return `
+			<div class="stock-sleeve-card stock-sleeve-fund">
+				<div class="stock-sleeve-kicker">
+					<span class="stock-chip fund-chip">Managed fund</span>
+					<span>Public stats</span>
+				</div>
+				<div class="stock-sleeve-name">
+					<span class="stock-acronym">FUND</span>
+					Blasted Stocks
+				</div>
+				<div class="stock-sleeve-return">
+					${fund.annualReturnPct === null ? "—" : escapeHtml(formatPercent(fund.annualReturnPct))}
+					<span>unit-price CAGR</span>
+				</div>
+				<div class="stock-sleeve-meta">
+					<span>${escapeHtml(days)}${fund.shortTrackRecord ? " · provisional" : ""}</span>
+					${riskBits.length > 0 ? `<span>${escapeHtml(riskBits.join(" · "))}</span>` : ""}
+				</div>
+			</div>
+		`;
+	}
+
+	private renderAllocationRanking(
+		ranked: readonly RankedAllocationOption[],
+	): string {
+		const rows = ranked
+			.map((option) => this.renderAllocationRow(option))
+			.join("");
+		return `
+			<div class="weekly-table-card stock-compare-table-card">
+				<div class="weekly-paginator">
+					<div class="paginator-title">
+						<span>Next-buy ranking</span>
+						<span class="paginator-range">${ranked.length} option${ranked.length === 1 ? "" : "s"} · highest annualised rate first</span>
+					</div>
+				</div>
+				<div class="weekly-table-scroll">
+					<table class="company-ledger-table stock-table stock-allocation-table">
+						<thead>
+							<tr>
+								<th class="text-left">#</th>
+								<th class="text-left">Option</th>
+								<th class="text-right">Annualised rate</th>
+								<th class="text-right">Cash to finish</th>
+								<th class="text-left">Risk / payout</th>
+							</tr>
+						</thead>
+						<tbody>${rows}</tbody>
+					</table>
+				</div>
+			</div>
+		`;
+	}
+
+	private renderAllocationRow(option: RankedAllocationOption): string {
+		const block = option.block;
+		const flags: string[] = [];
+		if (option.kind === "fund") {
+			flags.push('<span class="stock-chip fund-chip">Managed fund</span>');
+			if (option.shortTrackRecord) {
+				flags.push('<span class="stock-chip warn">Short record</span>');
+			}
+		} else if (block) {
+			flags.push(
+				`<span class="stock-chip">BB · block ${block.increment}</span>`,
+			);
+			if (block.progressPct > 0) {
+				flags.push(
+					`<span class="stock-chip own-partial">${block.progressPct.toFixed(0)}% bought</span>`,
+				);
+			}
+		}
+		if (option.rank === 1) {
+			flags.push('<span class="stock-chip next-buy">Top return</span>');
+		}
+
+		const returnDetail =
+			option.kind === "fund"
+				? option.shortTrackRecord
+					? "short track record · provisional"
+					: "unit-price CAGR"
+				: option.returnVsFundPts === null
+					? "fund CAGR unavailable"
+					: `${option.returnVsFundPts > 0 ? "+" : ""}${formatDecimal(option.returnVsFundPts, 1)} pts vs fund`;
+		const returnDetailClass =
+			option.kind === "bb" && option.returnVsFundPts !== null
+				? option.returnVsFundPts > 0
+					? "profit-pos"
+					: option.returnVsFundPts < 0
+						? "profit-neg"
+						: ""
+				: "";
+
+		const costCell =
+			option.kind === "fund"
+				? `${dash("Deposit size is chosen on the fund page.")}<span class="stock-cell-sub">deposit via fund</span>`
+				: option.costToComplete === null
+					? dash("Cash remaining is unavailable for this block.")
+					: `${formatMoney(option.costToComplete)}<span class="stock-cell-sub">to complete block</span>`;
+
+		let riskCell: string;
+		if (option.kind === "fund") {
+			const summary = this.fundOverview?.summary;
+			const maxDrawdown = numeric(summary?.maxDrawdownPct);
+			const sharpe = numeric(summary?.sharpeSinceInception);
+			const riskBits = [
+				maxDrawdown === null ? null : `max DD ${plainPercent(maxDrawdown)}`,
+				sharpe === null ? null : `Sharpe ${formatDecimal(sharpe, 2)}`,
+			].filter((value): value is string => value !== null);
+			riskCell = `<span>${escapeHtml(riskBits.length > 0 ? riskBits.join(" · ") : "risk stats unavailable")}</span><span class="stock-cell-sub">${option.shortTrackRecord ? "provisional · " : ""}${escapeHtml(
+				option.shortTrackRecord ? "short track record" : "unit-price history",
+			)}</span>`;
+		} else if (block) {
+			riskCell = `<span class="val-purple">${escapeHtml(block.payoutLabel)}${block.frequencyDays ? ` / ${block.frequencyDays}d` : ""}</span><span class="stock-cell-sub">personal income</span>`;
+		} else {
+			riskCell = "—";
+		}
+
+		return `
+			<tr class="${option.rank === 1 ? "stock-allocation-first" : ""}">
+				<td class="text-left stock-rank">${option.rank === null ? "—" : `#${option.rank}`}</td>
+				<td class="text-left">
+					<div class="stock-name">
+						<span class="stock-acronym">${escapeHtml(option.acronym)}</span>
+						<span class="stock-full">${escapeHtml(option.name)}</span>
+					</div>
+					<div class="stock-flags">${flags.join("")}</div>
+				</td>
+				<td class="td-num">
+					<span>${option.annualReturnPct === null ? "—" : escapeHtml(formatPercent(option.annualReturnPct))}</span>
+					<span class="stock-cell-sub ${returnDetailClass}">${escapeHtml(returnDetail)}</span>
+				</td>
+				<td class="td-num">${costCell}</td>
+				<td class="text-left">${riskCell}</td>
+			</tr>
+		`;
 	}
 
 	/**
@@ -1121,6 +1789,32 @@ export class StocksTab {
 	// ── Events ───────────────────────────────────────────────────────────────
 
 	private bindEvents(): void {
+		this.container
+			.querySelectorAll<HTMLButtonElement>("button[data-stock-view]")
+			.forEach((button) => {
+				button.addEventListener("click", () => {
+					const view = button.getAttribute(
+						"data-stock-view",
+					) as StockView | null;
+					if (!view || !STOCK_VIEWS.includes(view)) return;
+					this.view = view;
+					GM_setValue(STORAGE_KEYS.stockView, view);
+					this.render();
+				});
+			});
+
+		this.container
+			.querySelector("#btn-stocks-refresh")
+			?.addEventListener("click", () => {
+				void this.refresh(true);
+			});
+
+		this.container
+			.querySelector("#btn-fund-retry")
+			?.addEventListener("click", () => {
+				void this.refreshFund();
+			});
+
 		this.container
 			.querySelector("#btn-stocks-sync")
 			?.addEventListener("click", () => {

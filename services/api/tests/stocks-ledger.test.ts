@@ -175,6 +175,26 @@ describe("Stock portfolio route", () => {
 		expect(typeof data.updatedAt).toBe("string");
 	});
 
+	test("GET /v2/system/stocks-ledger/blasted-stocks proxies the public fund snapshot", async () => {
+		const response = await app.handle(
+			new Request("http://localhost/v2/system/stocks-ledger/blasted-stocks"),
+		);
+		expect(response.status).toBe(200);
+		const overview = (await response.json()) as {
+			success: boolean;
+			summary: { book: string; navPerUnit: string };
+			performance: unknown[];
+			closedPositions: unknown[];
+			feeSchedule: unknown[];
+		};
+		expect(overview.success).toBe(true);
+		expect(overview.summary.book).toBe("live");
+		expect(typeof overview.summary.navPerUnit).toBe("string");
+		expect(Array.isArray(overview.performance)).toBe(true);
+		expect(Array.isArray(overview.closedPositions)).toBe(true);
+		expect(Array.isArray(overview.feeSchedule)).toBe(true);
+	});
+
 	test("GET /portfolio lists the whole catalogue even with nothing held", async () => {
 		const portfolio = await getPortfolio();
 
