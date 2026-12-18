@@ -12,7 +12,7 @@ import {
 } from "recharts";
 
 import { money, pct } from "../lib/api";
-import { useCoarsePointer } from "../lib/pointer";
+import { primeTooltipOnTouchStart } from "../lib/pointer";
 import { EmptyState } from "./ui";
 
 interface PnlDatum {
@@ -174,7 +174,6 @@ export function PositionPnlChart({
 			/>
 		);
 	}
-	const coarsePointer = useCoarsePointer();
 	const lastPoint = data[data.length - 1];
 	const averageCost =
 		Number(levels?.averageCost) ||
@@ -207,6 +206,7 @@ export function PositionPnlChart({
 			<ResponsiveContainer width="100%" height="100%">
 				<ComposedChart
 					data={data}
+					onTouchStart={(_, event) => primeTooltipOnTouchStart(event)}
 					margin={{ top: 8, right: 14, bottom: 0, left: 0 }}
 				>
 					<CartesianGrid
@@ -238,7 +238,7 @@ export function PositionPnlChart({
 						tickFormatter={(value) => `${Number(value).toFixed(2)}%`}
 					/>
 					<Tooltip
-						trigger={coarsePointer ? "click" : "hover"}
+						trigger="hover"
 						content={<PnlTooltip />}
 						labelFormatter={(value) => formatPointTime(String(value))}
 					/>

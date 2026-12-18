@@ -17,7 +17,7 @@ import {
 } from "recharts";
 
 import { isoDate } from "../lib/api";
-import { useCoarsePointer } from "../lib/pointer";
+import { primeTooltipOnTouchStart } from "../lib/pointer";
 import { EmptyState } from "./ui";
 
 function formatPointTime(
@@ -244,6 +244,23 @@ function formatPeriodGrowth(value: number | null, suffix: string): string {
 	return `${value > 0 ? "+" : ""}${value.toFixed(decimals)}${suffix}`;
 }
 
+/** Keep tooltip rows in chart order; Recharts sorts by series name by default. */
+function tooltipItemOrder(item: { dataKey?: unknown }): number {
+	switch (item.dataKey) {
+		case "nav":
+			return 0;
+		case "ma":
+			return 1;
+		case "trend":
+			return 2;
+		default:
+			return 3;
+	}
+}
+
+/** One selection drives both the unit-price chart and its drawdown strip. */
+const CHART_SYNC_ID = "capital-performance";
+
 export function PerformanceChart({
 	points,
 	label = "Unit price",
@@ -261,7 +278,6 @@ export function PerformanceChart({
 		ts: new Date(point.capturedAtIso).getTime(),
 		nav: Number(point.navPerUnit),
 	}));
-	const coarsePointer = useCoarsePointer();
 	const yDomain = navDomain(points);
 	const decimals = NAV_DECIMALS;
 	if (data.length < 2) {
@@ -323,6 +339,9 @@ export function PerformanceChart({
 				<ResponsiveContainer width="100%" height="100%">
 					<ComposedChart
 						data={plotted}
+						syncId={CHART_SYNC_ID}
+						syncMethod="index"
+						onTouchStart={(_, event) => primeTooltipOnTouchStart(event)}
 						margin={{
 							top: visibleMarkers.length ? 20 : 8,
 							right: 14,
@@ -366,7 +385,8 @@ export function PerformanceChart({
 							tickFormatter={(value) => formatNav(value, decimals)}
 						/>
 						<Tooltip
-							trigger={coarsePointer ? "click" : "hover"}
+							trigger="hover"
+							itemSorter={tooltipItemOrder}
 							labelFormatter={(value) =>
 								formatPointTime(
 									new Date(Number(value)).toISOString(),
@@ -468,7 +488,11 @@ export function PerformanceChart({
 					<ResponsiveContainer width="100%" height="100%">
 						<AreaChart
 							data={drawdown}
-							margin={{ top: 0, right: 14, bottom: 0, left: 0 }}
+							syncId={CHART_SYNC_ID}
+							syncMethod="index"
+							// A hidden YAxis does not consume layout width in Recharts,
+							// so reserve the main chart's gutter with the margin.
+							margin={{ top: 0, right: 14, bottom: 0, left: yTickWidth }}
 						>
 							<defs>
 								<linearGradient
@@ -501,13 +525,9 @@ export function PerformanceChart({
 							 * the drawdown strip starts at the plot's left edge instead
 							 * of under the main chart's Y-axis labels.
 							 */}
-							<YAxis
-								hide
-								width={yTickWidth}
-								domain={[Math.min(-0.1, maxDrawdown * 1.15), 0]}
-							/>
+							<YAxis hide domain={[Math.min(-0.1, maxDrawdown * 1.15), 0]} />
 							<Tooltip
-								trigger={coarsePointer ? "click" : "hover"}
+								trigger="hover"
 								labelFormatter={(value) =>
 									formatPointTime(
 										new Date(Number(value)).toISOString(),
