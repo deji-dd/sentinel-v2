@@ -6,8 +6,11 @@
  * at fund scale, dollars), so every monetary path parses to a scaled `bigint`
  * first. Two scales are used:
  *
- * - Money: 4 decimal places. Torn prices have 2, fees and NAV splits need more,
- *   and the range (~$920T) is far beyond any plausible fund.
+ * - Money: 12 decimal places, matching the `numeric(38, 12)` columns. NAV needs
+ *   the full precision: at a $19B book, 4 decimals rounded the unit price by
+ *   enough to shift investor values by hundreds of thousands of dollars, and
+ *   6 decimals would still leave a ~$10k rounding step at that scale. 12
+ *   decimals keeps NAV tick error below a cent even at a trillion-dollar book.
  * - Units: 6 decimal places. Unit balances are ownership fractions, not cash.
  *
  * The scale is part of the contract: a `Money` is always scaled by
@@ -16,15 +19,17 @@
  * `ZERO_UNITS` are named constants so callers rarely need a bare literal.)
  */
 
-/** Cash, scaled by {@link MONEY_SCALE} (4 decimal places). */
+/** Cash, scaled by {@link MONEY_SCALE} (12 decimal places). */
 export type Money = bigint;
 /** An ownership fraction, scaled by {@link UNIT_SCALE} (6 decimal places). */
 export type Units = bigint;
 
-/** 4 decimal places. */
-export const MONEY_SCALE = 10_000n;
+/** 12 decimal places, matching PostgreSQL's money columns. */
+export const MONEY_SCALE = 1_000_000_000_000n;
 /** 6 decimal places. */
 export const UNIT_SCALE = 1_000_000n;
+/** The display standard for the unit price / NAV. */
+export const NAV_DISPLAY_DECIMALS = 6;
 
 /** Named zeros, so callers rarely need a bare `0n`. */
 export const ZERO_MONEY: Money = 0n;
@@ -34,7 +39,7 @@ export const PAR_MONEY: Money = MONEY_SCALE;
 
 /** The only scales this module knows; every other scale is a programming error. */
 const SCALE_DECIMALS: ReadonlyMap<bigint, number> = new Map([
-	[MONEY_SCALE, 4],
+	[MONEY_SCALE, 12],
 	[UNIT_SCALE, 6],
 ]);
 
@@ -111,6 +116,18 @@ export function parseMoney(value: string | number): Money {
 
 export function formatMoney(value: Money): string {
 	return formatScaledDecimal(value, MONEY_SCALE);
+}
+
+/**
+ * Formats a unit price / NAV for human-facing strings at the fixed 6-decimal
+ * display standard. Internal arithmetic and storage use the full 12 decimals;
+ * every API, card, chart and alert should render through this or an equivalent
+ * fixed-6 formatter so the visible precision cannot drift between surfaces.
+ */
+export function formatNavPerUnit(value: Money): string {
+	const numeric = moneyToNumber(value);
+	if (!Number.isFinite(numeric)) return "—";
+	return numeric.toFixed(NAV_DISPLAY_DECIMALS);
 }
 
 export function parseUnits(value: string | number): Units {
@@ -213,6 +230,20 @@ export function unitsForAmount(amount: Money, navPerUnit: Money): Units {
 /** Units to redeem for a cash amount at the given unit price. */
 export function unitsForRedemption(amount: Money, navPerUnit: Money): Units {
 	return unitsForAmount(amount, navPerUnit);
+}
+
+/**
+ * Value of `units` when the whole fund is worth `totalValue` across
+ * `totalUnits`. Uses the exact ownership share instead of multiplying by a
+ * rounded unit price, so investor values sum back to the fund's NAV.
+ */
+export function allocateValue(
+	totalValue: Money,
+	totalUnits: Units,
+	units: Units,
+): Money {
+	if (totalUnits <= 0n || units <= 0n) return ZERO_MONEY;
+	return divideRound(totalValue * units, totalUnits) as Money;
 }
 
 /** Unit price from total fund value and outstanding units. */

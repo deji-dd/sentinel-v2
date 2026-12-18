@@ -60,7 +60,7 @@ describe("capital stats card", () => {
 		const svg = renderCapitalStatsCard({ summary, performance });
 		expect(svg.startsWith("<svg")).toBe(true);
 		expect(svg).toContain('BLASTED &amp; <tspan fill="#3581f6">STOCKS</tspan>');
-		expect(svg).toContain("$1.0342");
+		expect(svg).toContain("$1.034200");
 		expect(svg).toContain("+3.42%");
 		expect(svg).toContain("+3.59%");
 		expect(svg).toContain("1.05%");

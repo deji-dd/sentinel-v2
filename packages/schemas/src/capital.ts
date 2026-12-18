@@ -386,6 +386,10 @@ export interface CapitalPositionPnlHistory {
 	openedAtIso: string | null;
 	entryPrice: CapitalDecimal | null;
 	currentPrice: CapitalDecimal | null;
+	/** Current price at which the adaptive z-score thesis exit would trigger. */
+	zExitPrice: CapitalDecimal | null;
+	/** The z-score exit threshold in standard deviations (for the label). */
+	zExitSigma: number | null;
 	/** True when a long-lived position was sampled down for display. */
 	sampled: boolean;
 	points: CapitalPositionPnlPoint[];
@@ -570,6 +574,9 @@ export interface CapitalPositionView {
 	stopPrice: CapitalDecimal | null;
 	targetPrice: CapitalDecimal | null;
 	peakPrice: CapitalDecimal | null;
+	/** Current adaptive z-score thesis-exit price and threshold. */
+	zExitPrice: CapitalDecimal | null;
+	zExitSigma: number | null;
 	openedAtIso: string | null;
 }
 
@@ -920,7 +927,7 @@ export interface CapitalTradeContext {
 /** A unit-price series sent to the bot so it can draw a contextual chart. */
 export interface CapitalAlertChartPoint {
 	capturedAtIso: string;
-	/** Unit price as a plain number, four decimals are enough. */
+	/** Unit price as a plain number; charts render it at the 6dp display standard. */
 	navPerUnit: number;
 }
 

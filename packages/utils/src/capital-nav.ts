@@ -20,6 +20,7 @@
 
 import {
 	absMoney,
+	allocateValue,
 	clampMoney,
 	divideRound,
 	formatMoney,
@@ -254,6 +255,13 @@ export interface InvestorMetricsInput {
 	principal: Money;
 	units: Units;
 	navPerUnit: Money;
+	/**
+	 * Exact fund value and total outstanding units. When supplied, the lot's
+	 * current value is allocated by ownership share instead of multiplying by
+	 * the rounded unit price, so investor values reconcile to NAV.
+	 */
+	fundValue?: Money;
+	fundUnits?: Units;
 	cumulativePayouts: Money;
 	cumulativeFees: Money;
 	openedAt: Date;
@@ -382,7 +390,10 @@ export function xirrCashFlows(input: {
 export function computeInvestorMetrics(
 	input: InvestorMetricsInput,
 ): InvestorMetrics {
-	const currentValue = valueOfUnits(input.navPerUnit, input.units);
+	const currentValue =
+		input.fundValue !== undefined && input.fundUnits !== undefined
+			? allocateValue(input.fundValue, input.fundUnits, input.units)
+			: valueOfUnits(input.navPerUnit, input.units);
 	const totalProfit = currentValue - input.principal + input.cumulativePayouts;
 	const totalPct = totalReturnPct(totalProfit, input.principal);
 	const days = daysBetween(input.openedAt, input.now);

@@ -101,7 +101,7 @@ function magnitudePct(value: number | null, digits = 2): string {
 	return `${value.toFixed(digits)}%`;
 }
 
-function usd(value: string, digits = 4): string {
+function usd(value: string, digits = 6): string {
 	const amount = Number(value);
 	if (!Number.isFinite(amount)) return "—";
 	return `$${amount.toLocaleString("en-US", {

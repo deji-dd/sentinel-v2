@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { formatMoney, formatUnits, parseMoney } from "../src/capital-money";
+import {
+	formatMoney,
+	formatUnits,
+	parseMoney,
+	parseUnits,
+} from "../src/capital-money";
 import {
 	computeDeposit,
 	computeInvestorMetrics,
@@ -110,6 +115,36 @@ describe("capital NAV", () => {
 		expect(metrics.daysInvested).toBe(365);
 		expect(metrics.simpleAnnualizedPct).toBeCloseTo(15, 2);
 		expect(metrics.xirrPct).not.toBeNull();
+	});
+
+	test("allocates lot values by ownership share so investors reconcile to NAV", () => {
+		const fundValue = parseMoney("19304783168.53");
+		const fundUnits = parseUnits("19198090692.124105");
+		const operatorUnits = parseUnits("1000000000");
+		const factionUnits = (fundUnits - operatorUnits) as typeof fundUnits;
+		const common = {
+			navPerUnit: parseMoney("1.005557"),
+			fundValue,
+			fundUnits,
+			cumulativePayouts: parseMoney("0"),
+			cumulativeFees: parseMoney("0"),
+			openedAt: new Date("2026-12-07T17:14:04Z"),
+			now: new Date("2026-12-18T01:07:00Z"),
+		};
+		const operator = computeInvestorMetrics({
+			...common,
+			principal: parseMoney("1000000000"),
+			units: operatorUnits,
+		});
+		const faction = computeInvestorMetrics({
+			...common,
+			principal: parseMoney("18300000000"),
+			units: factionUnits,
+		});
+		expect(operator.currentValue + faction.currentValue).toBe(fundValue);
+		expect(operator.totalProfit + faction.totalProfit).toBe(
+			fundValue - parseMoney("19300000000"),
+		);
 	});
 
 	test("XIRR solves a simple one-year 10% return", () => {

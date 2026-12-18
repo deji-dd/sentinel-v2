@@ -29,6 +29,7 @@ import {
 	daysBetween,
 	floorToUtcBucket,
 	formatMoney,
+	formatNavPerUnit,
 	formatUnits,
 	Logger,
 	moneyFromPriceShares,
@@ -499,7 +500,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 				),
 			),
 	]);
-	const label = formatMoney(nav.navPerUnit);
+	const label = formatNavPerUnit(nav.navPerUnit);
 
 	// New unit-price high / low -------------------------------------------------
 	// A strictly new all-time extreme is already a rare, meaningful event, so it
@@ -522,7 +523,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 				{ name: "Unit price", value: `$${label}`, inline: true },
 				{
 					name: "Previous high",
-					value: `$${formatMoney(high!)}`,
+					value: `$${formatNavPerUnit(high!)}`,
 					inline: true,
 				},
 			],
@@ -545,7 +546,11 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 			`Unit price set a new all-time low at $${label}.`,
 			[
 				{ name: "Unit price", value: `$${label}`, inline: true },
-				{ name: "Previous low", value: `$${formatMoney(low!)}`, inline: true },
+				{
+					name: "Previous low",
+					value: `$${formatNavPerUnit(low!)}`,
+					inline: true,
+				},
 			],
 			await buildChart(book, now, nav.navPerUnit, {
 				granularity: "hourly",
@@ -605,7 +610,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 					{ name: "Now", value: `$${label}`, inline: true },
 					{
 						name: `${move.window} ago`,
-						value: `$${formatMoney(parseMoney(move.nav))}`,
+						value: `$${formatNavPerUnit(parseMoney(move.nav))}`,
 						inline: true,
 					},
 					{ name: "Change", value: signedPct(change), inline: true },
@@ -697,7 +702,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 				insight(
 					book,
 					`Unit price drawdown ${level}%`,
-					`Unit price is ${level}% below its all-time high of $${formatMoney(high)}.`,
+					`Unit price is ${level}% below its all-time high of $${formatNavPerUnit(high)}.`,
 					[
 						{
 							name: "From peak",
@@ -710,7 +715,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 						granularity: "hourly",
 						days: 7,
 						title: `${book === "paper" ? "TEST — " : ""}Unit price — ${level}% drawdown`,
-						subtitle: `Below all-time high $${formatMoney(high)}`,
+						subtitle: `Below all-time high $${formatNavPerUnit(high)}`,
 						reference: { value: high, label: "Peak" },
 					}),
 				);
@@ -795,7 +800,7 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 	const { nav, positions } = await readCurrentNav(book);
 	const bookRow = await getCapitalBook(book);
 	const days = bookRow?.startedAt ? daysBetween(bookRow.startedAt, now) : null;
-	const label = formatMoney(nav.navPerUnit);
+	const label = formatNavPerUnit(nav.navPerUnit);
 	const inceptionReturn = navReturnFromParPct(nav.navPerUnit);
 	// CAGR, not a linear annualization: it is the rate the unit price actually
 	// compounded at, and it matches how the backtests quote returns. A short

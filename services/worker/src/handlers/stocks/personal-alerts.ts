@@ -26,15 +26,16 @@ import type {
 } from "@sentinel/schemas";
 import { tornApi } from "@sentinel/torn-api";
 import {
+	allocateValue,
 	computeInvestorMetrics,
 	computeNav,
 	computeXirr,
 	formatMoney,
+	formatNavPerUnit,
 	Logger,
 	parseMoney,
 	parseUnits,
 	sameCapitalDay,
-	valueOfUnits,
 	xirrCashFlows,
 } from "@sentinel/utils";
 
@@ -380,6 +381,8 @@ async function runReturnAlerts(now: Date): Promise<void> {
 				principal,
 				units,
 				navPerUnit: nav.navPerUnit,
+				fundValue: nav.totalValue,
+				fundUnits: nav.units,
 				cumulativePayouts: investorLots.reduce(
 					(total, lot) => total + parseMoney(lot.cumulativePayouts),
 					0n,
@@ -559,6 +562,8 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 				principal,
 				units,
 				navPerUnit: nav.navPerUnit,
+				fundValue: nav.totalValue,
+				fundUnits: nav.units,
 				cumulativePayouts: payouts,
 				cumulativeFees: fees,
 				openedAt: new Date(firstOpened),
@@ -567,7 +572,11 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 			const flows = investorLots.flatMap((lot) =>
 				xirrCashFlows({
 					rows: ledgerByLot.get(lot.id) ?? [],
-					terminalValue: valueOfUnits(nav.navPerUnit, parseUnits(lot.units)),
+					terminalValue: allocateValue(
+						nav.totalValue,
+						nav.units,
+						parseUnits(lot.units),
+					),
 					now,
 				}),
 			);
@@ -578,7 +587,7 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 			const fields: CapitalAlertField[] = [
 				{
 					name: "Unit price",
-					value: `$${formatMoney(nav.navPerUnit)}`,
+					value: `$${formatNavPerUnit(nav.navPerUnit)}`,
 					inline: true,
 				},
 				{

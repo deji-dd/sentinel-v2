@@ -903,13 +903,6 @@ function broadcastTradeAlert(input: {
 			inline: true,
 		});
 	}
-	if (input.targetPrice !== null) {
-		fields.push({
-			name: "Target",
-			value: input.targetPrice.toFixed(2),
-			inline: true,
-		});
-	}
 	if (!input.filled) {
 		const checkedAt = input.checkedAt
 			? ` Last checked <t:${Math.floor(input.checkedAt.getTime() / 1000)}:R>.`
@@ -2508,8 +2501,8 @@ async function runBook(
 				`risk ${((plan.riskAmount / moneyToNumber(nav.totalValue)) * 100).toFixed(2)}% NAV.`;
 			const rationale =
 				mode === "reversal"
-					? `Reversal score ${score.score.toFixed(1)} (stretch ${score.components.trend.toFixed(0)}, flow ${score.components.timing.toFixed(0)}, risk ${score.components.risk.toFixed(0)}). z ${features.zscore20.toFixed(2)} vs the 20-period mean ${features.sma20.toFixed(2)}; 7d shares ${(features.sharesChange7Pct ?? 0).toFixed(2)}%.${mlNote} Stop ${plan.stopPrice.toFixed(2)}, target ${plan.targetPrice.toFixed(2)}.${sizingNote}`
-					: `Score ${score.score.toFixed(1)} (trend ${score.components.trend.toFixed(0)}, timing ${score.components.timing.toFixed(0)}, risk ${score.components.risk.toFixed(0)}). Stop ${plan.stopPrice.toFixed(2)}, target ${plan.targetPrice.toFixed(2)}.${sizingNote}`;
+					? `Reversal score ${score.score.toFixed(1)} (stretch ${score.components.trend.toFixed(0)}, flow ${score.components.timing.toFixed(0)}, risk ${score.components.risk.toFixed(0)}). z ${features.zscore20.toFixed(2)} vs the 20-period mean ${features.sma20.toFixed(2)}; 7d shares ${(features.sharesChange7Pct ?? 0).toFixed(2)}%.${mlNote} Stop ${plan.stopPrice.toFixed(2)}.${sizingNote}`
+					: `Score ${score.score.toFixed(1)} (trend ${score.components.trend.toFixed(0)}, timing ${score.components.timing.toFixed(0)}, risk ${score.components.risk.toFixed(0)}). Stop ${plan.stopPrice.toFixed(2)}.${sizingNote}`;
 			const alertReason = describeBuyReason(features, mode);
 			const order = await createOrder({
 				book,
@@ -2561,7 +2554,7 @@ async function runBook(
 					price: fillPrice,
 					score: score.score,
 					stopPrice: plan.stopPrice,
-					targetPrice: plan.targetPrice,
+					targetPrice: null,
 					reason: alertReason,
 					filled: true,
 					sizePct: plan.positionPct,
@@ -2580,7 +2573,7 @@ async function runBook(
 					price: features.price,
 					score: score.score,
 					stopPrice: plan.stopPrice,
-					targetPrice: plan.targetPrice,
+					targetPrice: null,
 					minPrice: orderDecimal(order.minPrice),
 					maxPrice: orderDecimal(order.maxPrice),
 					reason: alertReason,

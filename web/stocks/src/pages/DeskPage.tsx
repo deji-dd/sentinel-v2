@@ -566,7 +566,7 @@ function DeskBook({ book }: { book: Book }) {
 						/>
 						<StatCard
 							label="Unit price"
-							value={money(summary.navPerUnit, 4)}
+							value={money(summary.navPerUnit, 6)}
 							hint={`${summary.daysRunning ?? "—"} days running`}
 							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
 						/>
@@ -1362,7 +1362,7 @@ function DeskBook({ book }: { book: Book }) {
 			<div className="mt-4">
 				<SectionCard
 					title="Open positions"
-					description="Frozen entry stop and target from the entry order, plus the since-entry high-water mark. The engine never recomputes the stop. Select a position to see its unrealized P/L since it opened."
+					description="The z-score thesis exit adapts with the rolling 20-day mean and volatility. Select a position to see its unrealized P/L and current z-exit level."
 				>
 					{data?.positions.length ? (
 						<>
@@ -1398,8 +1398,7 @@ function DeskBook({ book }: { book: Book }) {
 												</div>
 												<div className="flex items-center justify-between gap-3 text-[11px]">
 													<span className="tabular text-muted-foreground">
-														{position.shares.toLocaleString()} @{" "}
-														{money(position.averageCost)} ·{" "}
+														@ {money(position.averageCost)} ·{" "}
 														{compactMoney(position.marketValue)}
 													</span>
 													<span
@@ -1434,15 +1433,12 @@ function DeskBook({ book }: { book: Book }) {
 									<TableHeader>
 										<TableRow>
 											<TableHead>Stock</TableHead>
-											<TableHead>Shares</TableHead>
 											<TableHead>Avg cost</TableHead>
 											<TableHead>Price</TableHead>
 											<TableHead>Value</TableHead>
 											<TableHead>Unrealized</TableHead>
 											<TableHead>Weight</TableHead>
-											<TableHead>Stop</TableHead>
-											<TableHead>Target</TableHead>
-											<TableHead>Peak</TableHead>
+											<TableHead>Z-exit</TableHead>
 										</TableRow>
 									</TableHeader>
 									<TableBody>
@@ -1474,9 +1470,6 @@ function DeskBook({ book }: { book: Book }) {
 															{position.stockName}
 														</TableCell>
 														<TableCell className="tabular text-[11px]">
-															{position.shares.toLocaleString()}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
 															{money(position.averageCost)}
 														</TableCell>
 														<TableCell className="tabular text-[11px]">
@@ -1505,24 +1498,14 @@ function DeskBook({ book }: { book: Book }) {
 															{pct(position.weightPct, 1)}
 														</TableCell>
 														<TableCell className="tabular text-[11px]">
-															{position.stopPrice
-																? money(position.stopPrice)
-																: "—"}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{position.targetPrice
-																? money(position.targetPrice)
-																: "—"}
-														</TableCell>
-														<TableCell className="tabular text-[11px]">
-															{position.peakPrice
-																? money(position.peakPrice)
+															{position.zExitPrice
+																? money(position.zExitPrice)
 																: "—"}
 														</TableCell>
 													</TableRow>
 													{expanded ? (
 														<TableRow>
-															<TableCell colSpan={10}>
+															<TableCell colSpan={7}>
 																<PositionPnlDetail
 																	book={book}
 																	position={position}
@@ -1584,7 +1567,7 @@ function DeskBook({ book }: { book: Book }) {
 											{pct(position.realizedPct)}
 										</TableCell>
 										<TableCell className="text-[11px] text-muted-foreground">
-											{position.exitReason ?? "exit"}
+											{exitReasonLabel(position.exitReason)}
 										</TableCell>
 									</TableRow>
 								))}
