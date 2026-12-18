@@ -360,7 +360,7 @@ export async function creditCapitalFeeToOperator(
 		recordedBy: input.recordedBy,
 		note:
 			input.note ?? "Fee automatically reinvested into the operator's fee lot.",
-		metadata: { ...input.metadata, feeReinvestment: true },
+		metadata: { feeReinvestment: true, ...input.metadata },
 	});
 }
 

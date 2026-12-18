@@ -293,6 +293,15 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 					value: `$${formatMoney(parseMoney(obligation.feeAmount))}`,
 					inline: true,
 				},
+				...(parseMoney(obligation.roundingAmount) > 0n
+					? [
+							{
+								name: "Rounding to operator",
+								value: `$${formatMoney(parseMoney(obligation.roundingAmount))}`,
+								inline: true,
+							},
+						]
+					: []),
 				{
 					name: "Net",
 					value: `$${formatMoney(parseMoney(obligation.netAmount))}`,

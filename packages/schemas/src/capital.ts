@@ -458,6 +458,8 @@ export interface CapitalPayoutView {
 	dueAtIso: string;
 	grossAmount: CapitalDecimal;
 	feeAmount: CapitalDecimal;
+	/** Sub-dollar cash remainder retained for the operator. */
+	roundingAmount: CapitalDecimal;
 	netAmount: CapitalDecimal;
 	paidAmount: CapitalDecimal;
 	remainingAmount: CapitalDecimal;

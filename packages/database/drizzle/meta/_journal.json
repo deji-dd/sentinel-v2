@@ -799,6 +799,13 @@
 			"when": 1797556606107,
 			"tag": "0113_capital_money_12dp",
 			"breakpoints": true
+		},
+		{
+			"idx": 114,
+			"version": "7",
+			"when": 1797627616721,
+			"tag": "0114_capital_payout_rounding",
+			"breakpoints": true
 		}
 	]
 }

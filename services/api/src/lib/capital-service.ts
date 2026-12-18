@@ -1695,6 +1695,7 @@ export async function getInvestorPortfolio(
 		dueAtIso: payout.dueAt.toISOString(),
 		grossAmount: payout.grossAmount,
 		feeAmount: payout.feeAmount,
+		roundingAmount: payout.roundingAmount,
 		netAmount: payout.netAmount,
 		paidAmount: payout.paidAmount,
 		remainingAmount: payout.remainingAmount,
@@ -2139,6 +2140,7 @@ export async function payPayout(input: {
 
 		const gross = parseMoney(obligation.grossAmount);
 		const fee = parseMoney(obligation.feeAmount);
+		const rounding = parseMoney(obligation.roundingAmount);
 		const remaining = parseMoney(obligation.remainingAmount);
 		const requested = input.amount ? parseMoney(input.amount) : remaining;
 		const payGross = maxMoney(
@@ -2147,12 +2149,9 @@ export async function payPayout(input: {
 		);
 		if (payGross <= 0n) throw new Error("Payout amount must be positive.");
 
-		const feePaid = feeWaived
-			? 0n
-			: remaining === gross
-				? divideRound(fee * payGross, gross)
-				: divideRound(fee * payGross, gross);
-		const netPaid = payGross - feePaid;
+		const feePaid = feeWaived ? 0n : divideRound(fee * payGross, gross);
+		const roundingPaid = divideRound(rounding * payGross, gross);
+		const netPaid = payGross - feePaid - roundingPaid;
 
 		const nav = computeNav({
 			cash: state.cash,
@@ -2220,6 +2219,20 @@ export async function payPayout(input: {
 				note: "Performance fee.",
 			});
 		}
+		if (roundingPaid > 0n) {
+			await tx.insert(capitalTransactions).values({
+				book: input.book,
+				type: "adjustment",
+				investorId: obligation.investorId,
+				investmentId: investment.id,
+				payoutId: obligation.id,
+				amount: formatMoney(-roundingPaid),
+				source: "manual",
+				occurredAt: now,
+				recordedBy: input.actor,
+				note: "Sub-dollar payout rounding retained for the operator.",
+			});
+		}
 		if (feePaid > 0n) {
 			const feeDeposit = computeDeposit(feePaid, nav.navPerUnit);
 			await creditCapitalFeeToOperator(tx, {
@@ -2231,6 +2244,24 @@ export async function payPayout(input: {
 				source: "manual",
 				recordedBy: input.actor,
 				metadata: { payoutId: obligation.id, kind: "performance_fee" },
+			});
+		}
+		if (roundingPaid > 0n) {
+			const roundingDeposit = computeDeposit(roundingPaid, nav.navPerUnit);
+			await creditCapitalFeeToOperator(tx, {
+				book: input.book,
+				amount: formatMoney(roundingPaid),
+				units: formatUnits(roundingDeposit.unitsIssued),
+				navPerUnit: formatMoney(roundingDeposit.navPerUnit),
+				occurredAt: now,
+				source: "manual",
+				recordedBy: input.actor,
+				note: "Sub-dollar payout rounding reinvested into the operator's fee lot.",
+				metadata: {
+					payoutId: obligation.id,
+					kind: "payout_rounding",
+					feeReinvestment: false,
+				},
 			});
 		}
 
@@ -2275,6 +2306,7 @@ export async function payPayout(input: {
 		dueAtIso: result.dueAt.toISOString(),
 		grossAmount: result.grossAmount,
 		feeAmount: result.feeAmount,
+		roundingAmount: result.roundingAmount,
 		netAmount: result.netAmount,
 		paidAmount: result.paidAmount,
 		remainingAmount: result.remainingAmount,
@@ -2868,6 +2900,7 @@ export async function getCapitalAdminOverview(
 		dueAtIso: payout.dueAt.toISOString(),
 		grossAmount: payout.grossAmount,
 		feeAmount: payout.feeAmount,
+		roundingAmount: payout.roundingAmount,
 		netAmount: payout.netAmount,
 		paidAmount: payout.paidAmount,
 		remainingAmount: payout.remainingAmount,

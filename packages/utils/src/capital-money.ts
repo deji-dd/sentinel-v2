@@ -175,6 +175,13 @@ export function minMoney(a: Money, b: Money): Money {
 	return (a < b ? a : b) as Money;
 }
 
+/** Rounds a money amount down to a whole dollar. */
+export function floorMoney(value: Money): Money {
+	const remainder = value % MONEY_SCALE;
+	const whole = value - remainder;
+	return (remainder < 0n ? whole - MONEY_SCALE : whole) as Money;
+}
+
 /** Integer division with half-up rounding; returns 0 for a zero denominator. */
 export function divideRound(numerator: bigint, denominator: bigint): bigint {
 	if (denominator === 0n) return 0n;

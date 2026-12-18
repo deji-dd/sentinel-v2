@@ -939,7 +939,6 @@ function DeskBook({ book }: { book: Book }) {
 							</SelectContent>
 						</Select>
 						<NumberInput
-							decimals={2}
 							placeholder="Amount"
 							value={depositAmount}
 							onValueChange={setDepositAmount}
@@ -1019,7 +1018,6 @@ function DeskBook({ book }: { book: Book }) {
 							</SelectContent>
 						</Select>
 						<NumberInput
-							decimals={2}
 							placeholder="Amount"
 							value={withdrawAmount}
 							onValueChange={setWithdrawAmount}
