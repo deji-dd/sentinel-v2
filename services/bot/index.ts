@@ -126,12 +126,6 @@ async function main(): Promise<void> {
 		}
 	});
 
-	// Consume durable bot events from Redis (dashboard dispatches, alerts).
-	const botEventWorker = startBotEventWorker(client);
-
-	// Answer synchronous RPC requests (e.g. guild roster fetches) from Redis.
-	const botRpcWorker = startBotRpcWorker(client);
-
 	// Start lightweight internal healthcheck server (bot-events failures are retained, last 100, so they stay visible here).
 	const healthPort = Number(process.env.BOT_HEALTH_PORT) || 3000;
 	const isDiscordReady = () =>
@@ -155,6 +149,14 @@ async function main(): Promise<void> {
 		}),
 	});
 	logger.info(`Healthcheck server listening on port ${healthPort}`);
+
+	// Consumers start only after `client.login()` resolves below. They used
+	// to start before login, so a restart could hand a queued ranked-war
+	// display update to the bot before its Discord client could fetch a
+	// channel; the failed fetch was then mistaken for a deleted channel and
+	// nulled the saved channel selection.
+	let botEventWorker: ReturnType<typeof startBotEventWorker> | null = null;
+	let botRpcWorker: ReturnType<typeof startBotRpcWorker> | null = null;
 
 	let shuttingDown = false;
 	const shutdown = async (signal: string) => {
@@ -181,8 +183,8 @@ async function main(): Promise<void> {
 		try {
 			await raceWithTimeout(
 				Promise.allSettled([
-					botEventWorker.close(),
-					botRpcWorker.close(),
+					botEventWorker?.close(),
+					botRpcWorker?.close(),
 					closeAllQueues(),
 				]),
 				5_000,
@@ -217,7 +219,15 @@ async function main(): Promise<void> {
 		await client.login(token);
 	} catch (error) {
 		logger.error("Failed to connect Discord Bot V2:", error);
+		return;
 	}
+
+	// The Discord client is logged in and ready now, so channel fetches made
+	// while draining the event queue can no longer fail on an uninitialised
+	// REST client.
+	botEventWorker = startBotEventWorker(client);
+	botRpcWorker = startBotRpcWorker(client);
+	logger.info("Bot event and RPC workers started.");
 }
 
 main();
