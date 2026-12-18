@@ -242,9 +242,12 @@ export type {
 	StockTermLot,
 	StockTermSell,
 } from "../../../packages/schemas/src/stocks";
+
 /**
- * Public Blasted Stocks payloads. Type-only, like the stock portfolio contract
- * above, so the shared schema never becomes a runtime dependency of the bundle
- * beyond the few constants that are deliberately imported.
+ * The one Blasted Stocks figure the personal script fetches: the fund's public
+ * unit-price CAGR. Everything else about the fund stays on its website.
  */
-export type { CapitalPublicOverview } from "../../../packages/schemas/src/capital";
+export interface BlastedStocksCagr {
+	success: boolean;
+	cagrPct: number | null;
+}

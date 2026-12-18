@@ -1,4 +1,6 @@
 import {
+	capitalFills,
+	capitalPositions,
 	db,
 	eq,
 	inArray,
@@ -23,6 +25,7 @@ import {
 	normalizeStockLog,
 	readTornStocksPayload,
 	readUserStocksPayload,
+	separatePersonalStockSleeve,
 	STOCK_CATALOG_ITEM_IDS,
 	STOCK_LOG_IDS,
 	type StockEvent,
@@ -30,7 +33,7 @@ import {
 } from "@sentinel/utils";
 import { Elysia } from "elysia";
 
-import { getCapitalPublicOverview } from "../../lib/capital-service";
+import { getCapitalSummary } from "../../lib/capital-service";
 import { authenticateCrimeLedgerRequest } from "./crime-ledger";
 
 /**
@@ -77,6 +80,54 @@ async function loadLedgerState(): Promise<StocksLedgerState> {
 			? record.updatedAt.toISOString()
 			: new Date().toISOString(),
 	};
+}
+
+interface FundSleeveSnapshot {
+	positions: { stockId: number; shares: number }[];
+	sourceLogIds: Set<string>;
+	unavailable: boolean;
+}
+
+/**
+ * What the Blasted Stocks book currently owns on the same Torn account.
+ *
+ * The live fund and the personal benefit blocks share the account, so Torn's
+ * position and the personal log both cover two sleeves. The fund's own book
+ * knows which shares it holds and which fills it matched. Read failures are
+ * reported as a caveat rather than failing the whole personal portfolio.
+ */
+async function loadFundSleeveSnapshot(): Promise<FundSleeveSnapshot> {
+	try {
+		const [positions, fills] = await Promise.all([
+			db
+				.select({
+					stockId: capitalPositions.stockId,
+					shares: capitalPositions.shares,
+				})
+				.from(capitalPositions)
+				.where(eq(capitalPositions.book, "live")),
+			db
+				.select({ sourceLogId: capitalFills.sourceLogId })
+				.from(capitalFills)
+				.where(eq(capitalFills.book, "live")),
+		]);
+		return {
+			positions: positions.filter((position) => position.shares > 0),
+			sourceLogIds: new Set(
+				fills
+					.map((fill) => fill.sourceLogId)
+					.filter((id): id is string => Boolean(id)),
+			),
+			unavailable: false,
+		};
+	} catch (error) {
+		logger.warn(
+			`Could not load the Blasted Stocks book for personal separation: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+		return { positions: [], sourceLogIds: new Set(), unavailable: true };
+	}
 }
 
 /** The live position, with the per-stock bonus block Torn reports alongside it. */
@@ -353,17 +404,25 @@ async function buildPortfolio(
 		}
 	}
 
-	const [positions, events, recordedDividendValues, pointsPrice] =
+	const [positions, events, recordedDividendValues, pointsPrice, fundSleeve] =
 		await Promise.all([
 			loadPositions(),
 			loadStockEvents(),
 			loadRecordedDividendValues(),
 			loadPointsPrice(),
+			loadFundSleeveSnapshot(),
 		]);
-	const itemPrices = await loadItemPrices(events);
+	const personal = separatePersonalStockSleeve({
+		positions,
+		events,
+		recordedDividendValues,
+		fundPositions: fundSleeve.positions,
+		fundSourceLogIds: fundSleeve.sourceLogIds,
+	});
+	const itemPrices = await loadItemPrices(personal.events);
 
 	const positionAsOfIso =
-		positions
+		personal.positions
 			.map((p) => p.updatedAt)
 			.filter((iso): iso is string => Boolean(iso))
 			.sort()
@@ -371,9 +430,9 @@ async function buildPortfolio(
 
 	const portfolio = computeStockPortfolio({
 		asOfSeconds,
-		holdings: positions,
-		events,
-		recordedDividendValues,
+		holdings: personal.positions,
+		events: personal.events,
+		recordedDividendValues: personal.recordedDividendValues,
 		stocks: references.stocks,
 		pointsPrice,
 		itemPricesById: itemPrices.byId,
@@ -383,7 +442,17 @@ async function buildPortfolio(
 		pricesAsOfIso: references.pricesAsOfIso,
 	});
 
-	if (positions.length === 0) {
+	if (fundSleeve.unavailable) {
+		portfolio.warnings.unshift(
+			"Could not read the Blasted Stocks book, so its open positions may still be included in these personal figures.",
+		);
+	} else if (fundSleeve.positions.length > 0) {
+		portfolio.warnings.unshift(
+			`Blasted Stocks' ${fundSleeve.positions.length} open fund position${fundSleeve.positions.length === 1 ? "" : "s"} and its matched fills are excluded from these personal figures.`,
+		);
+	}
+
+	if (personal.positions.length === 0) {
 		portfolio.message =
 			"No stock positions are on record. The list below is what can be bought.";
 	}
@@ -400,18 +469,6 @@ export const stocksLedgerRoutes = new Elysia({ prefix: "/stocks-ledger" })
 		}
 		return {};
 	})
-	// GET /v2/system/stocks-ledger/blasted-stocks — public fund stats for the script
-	.get(
-		"/blasted-stocks",
-		async () => getCapitalPublicOverview("live", "daily"),
-		{
-			detail: {
-				summary: "Blasted Stocks public stats",
-				description:
-					"Returns the public live fund snapshot — unit price, return, CAGR, drawdown, Sharpe/Calmar, fee schedule, performance and closed trades — for the personal script's comparison view. The capital route's origin allowlist does not apply to userscript requests, so this key-authenticated system route proxies the same public data.",
-			},
-		},
-	)
 	// GET /v2/system/stocks-ledger/state — indexing telemetry for the ledger
 	.get("/state", async () => loadLedgerState(), {
 		detail: {
@@ -420,12 +477,30 @@ export const stocksLedgerRoutes = new Elysia({ prefix: "/stocks-ledger" })
 				"Reports how much of the personal log's stock history has been indexed into the stocks ledger.",
 		},
 	})
+	// GET /v2/system/stocks-ledger/blasted-stocks-cagr — just the public fund CAGR
+	.get(
+		"/blasted-stocks-cagr",
+		async () => {
+			const { summary } = await getCapitalSummary("live");
+			return {
+				success: true,
+				cagrPct: summary.cagrSinceInceptionPct,
+			};
+		},
+		{
+			detail: {
+				summary: "Blasted Stocks public CAGR",
+				description:
+					"Returns only the live fund's public unit-price CAGR, so the personal script's Blocks to Buy table can show how each block's Est. yield compares. Every other fund statistic lives on the Blasted Stocks website. The capital route's origin allowlist would reject a userscript request, so this key-authenticated system route exposes the one number.",
+			},
+		},
+	)
 	// GET /v2/system/stocks-ledger/portfolio — current-term holdings, profit and ROI
 	.get("/portfolio", async () => buildPortfolio({}), {
 		detail: {
 			summary: "Personal stock portfolio",
 			description:
-				"Computes the current holding term for every owned stock — cost basis, dividends collected, mark-to-market value, realised and unrealised profit, term ROI and the dividend yield of the next block — plus every increment of every stock as a buy candidate.",
+				"Computes the current holding term for every personally owned stock — cost basis, dividends collected, mark-to-market value, realised and unrealised profit, term ROI and the dividend yield of the next block — plus every increment of every stock as a buy candidate. Blasted Stocks' live open positions and the fills its book matched are excluded from the personal sleeve.",
 		},
 	})
 	// POST /v2/system/stocks-ledger/sync — pull the live position and prices from Torn
