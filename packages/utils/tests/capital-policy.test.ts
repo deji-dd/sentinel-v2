@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+	advanceBuySoftInvalidation,
 	advanceSellSoftInvalidation,
+	BUY_SOFT_INVALID_CHECKS,
 	CAPITAL_BASE_WEIGHT_PCT,
 	CAPITAL_SIZING,
 	capitalExitReasonLabel,
@@ -219,6 +221,60 @@ describe("capital policy", () => {
 		for (const reason of ["position_closed", "withdrawal_covered"] as const) {
 			expect(
 				advanceSellSoftInvalidation({
+					valid: false,
+					reason,
+					priorCount: 0,
+				}),
+			).toEqual({ expire: true, count: 0 });
+		}
+	});
+
+	test("soft buy invalidation needs three consecutive checks", () => {
+		let count = 0;
+		for (let check = 1; check < BUY_SOFT_INVALID_CHECKS; check++) {
+			const decision = advanceBuySoftInvalidation({
+				valid: false,
+				reason: "signal_ineligible",
+				priorCount: count,
+			});
+			expect(decision.expire).toBe(false);
+			count = decision.count;
+		}
+		expect(count).toBe(BUY_SOFT_INVALID_CHECKS - 1);
+		expect(
+			advanceBuySoftInvalidation({
+				valid: false,
+				reason: "signal_ineligible",
+				priorCount: count,
+			}),
+		).toEqual({ expire: true, count: 0 });
+	});
+
+	test("a valid buy recheck clears the soft-invalidation counter", () => {
+		expect(
+			advanceBuySoftInvalidation({
+				valid: true,
+				reason: null,
+				priorCount: 2,
+			}),
+		).toEqual({ expire: false, count: 0 });
+		expect(
+			advanceBuySoftInvalidation({
+				valid: false,
+				reason: "signal_ineligible",
+				priorCount: 0,
+			}),
+		).toEqual({ expire: false, count: 1 });
+	});
+
+	test("hard buy invalidations expire immediately", () => {
+		for (const reason of [
+			"position_open",
+			"price_above_limit",
+			"price_at_or_below_stop",
+		] as const) {
+			expect(
+				advanceBuySoftInvalidation({
 					valid: false,
 					reason,
 					priorCount: 0,
