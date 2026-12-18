@@ -385,6 +385,13 @@ function signedPct(value: number): string {
 	return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
+function usdWithCommas(amount: bigint): string {
+	return `$${moneyToNumber(amount).toLocaleString("en-US", {
+		minimumFractionDigits: 2,
+		maximumFractionDigits: 2,
+	})}`;
+}
+
 type CapitalNavResult = {
 	nav: ReturnType<typeof computeNav>;
 	positions: Awaited<ReturnType<typeof getCapitalState>>["positions"];
@@ -757,7 +764,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 						value: `${deployedPct.toFixed(1)}%`,
 						inline: true,
 					},
-					{ name: "Cash", value: `$${formatMoney(nav.cash)}`, inline: true },
+					{ name: "Cash", value: usdWithCommas(nav.cash), inline: true },
 				],
 			);
 		}

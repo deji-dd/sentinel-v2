@@ -669,6 +669,8 @@ export const capitalPayoutObligations = pgTable(
 		dueAt: timestamp("due_at", { withTimezone: true, mode: "date" }).notNull(),
 		grossAmount: money("gross_amount").notNull(),
 		feeAmount: money("fee_amount").default("0").notNull(),
+		/** Sub-dollar cash-payout remainder retained for the operator. */
+		roundingAmount: money("rounding_amount").default("0").notNull(),
 		netAmount: money("net_amount").notNull(),
 		paidAmount: money("paid_amount").default("0").notNull(),
 		remainingAmount: money("remaining_amount").notNull(),

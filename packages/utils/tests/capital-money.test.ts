@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	addMoney,
 	cagrFromParPct,
+	floorMoney,
 	formatMoney,
 	formatNavPerUnit,
 	formatScaledDecimal,
@@ -32,6 +33,13 @@ describe("capital money", () => {
 	test("rounds half-up on the last retained digit", () => {
 		expect(formatMoney(parseMoney("1.2345678901235"))).toBe("1.234567890124");
 		expect(formatMoney(parseMoney("-1.2345678901235"))).toBe("-1.234567890124");
+	});
+
+	test("floors money to whole dollars without losing the remainder", () => {
+		expect(formatMoney(floorMoney(parseMoney("123.99")))).toBe("123");
+		expect(formatMoney(floorMoney(parseMoney("123")))).toBe("123");
+		expect(formatMoney(floorMoney(parseMoney("0.99")))).toBe("0");
+		expect(formatMoney(floorMoney(parseMoney("-0.01")))).toBe("-1");
 	});
 
 	test("formats the unit price at the six-decimal display standard", () => {

@@ -582,7 +582,8 @@ export function PortfolioPage() {
 											<div className="flex items-center justify-between gap-3 text-[11px]">
 												<span className="tabular text-muted-foreground">
 													Gross {compactMoney(payout.grossAmount)} · Fee{" "}
-													{compactMoney(payout.feeAmount)}
+													{compactMoney(payout.feeAmount)} · Rounding{" "}
+													{compactMoney(payout.roundingAmount)}
 												</span>
 												<span className="tabular shrink-0">
 													Net {compactMoney(payout.netAmount)}
@@ -598,6 +599,7 @@ export function PortfolioPage() {
 												<TableHead>Due</TableHead>
 												<TableHead>Gross</TableHead>
 												<TableHead>Fee</TableHead>
+												<TableHead>Rounding</TableHead>
 												<TableHead>Net</TableHead>
 												<TableHead>Status</TableHead>
 											</TableRow>
@@ -613,6 +615,9 @@ export function PortfolioPage() {
 													</TableCell>
 													<TableCell className="tabular text-[11px]">
 														{compactMoney(payout.feeAmount)}
+													</TableCell>
+													<TableCell className="tabular text-[11px]">
+														{compactMoney(payout.roundingAmount)}
 													</TableCell>
 													<TableCell className="tabular text-[11px]">
 														{compactMoney(payout.netAmount)}
@@ -668,7 +673,6 @@ export function PortfolioPage() {
 										Amount
 									</Label>
 									<NumberInput
-										decimals={2}
 										placeholder="1,000,000"
 										value={amount}
 										onValueChange={(value) => {

@@ -424,6 +424,149 @@ describe("forced payout paths", () => {
 			);
 		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(fee);
 	});
+
+	test("cash payouts round net down to whole dollars and reinvest the remainder for the operator", async () => {
+		const investorId = await createInvestor({
+			displayName: "Rounded Cash Payout",
+			frequency: "monthly",
+			payoutMode: "cash",
+		});
+		const investmentId = await deposit(investorId, "1000000");
+		await db
+			.update(capitalInvestments)
+			.set({
+				openedAt: daysAgo(60),
+				lastPayoutAt: null,
+				nextPayoutAt: daysAgo(1),
+			})
+			.where(eq(capitalInvestments.id, investmentId));
+
+		await buy(STOCK_ID, 100_000, 10);
+		// A $0.000001 price tick gives a $100,000.05 gross gain, a $5,000.0025
+		// fee and a $95,000.0475 net — not a whole-dollar transfer.
+		await setPrice(STOCK_ID, 12.000001);
+
+		await runStockAccountingCycle();
+
+		const [obligation] = await db
+			.select()
+			.from(capitalPayoutObligations)
+			.where(
+				and(
+					eq(capitalPayoutObligations.book, "paper"),
+					eq(capitalPayoutObligations.investmentId, investmentId),
+				),
+			);
+		expect(obligation?.status).toBe("paid");
+
+		const gross = parseMoney(obligation?.grossAmount ?? "0");
+		const fee = parseMoney(obligation?.feeAmount ?? "0");
+		const rounding = parseMoney(obligation?.roundingAmount ?? "0");
+		const net = parseMoney(obligation?.netAmount ?? "0");
+		expect(gross).toBe(parseMoney("100000.05"));
+		expect(fee).toBe(parseMoney("5000.0025"));
+		expect(rounding).toBe(parseMoney("0.0475"));
+		expect(net).toBe(parseMoney("95000"));
+		expect(gross).toBe(fee + rounding + net);
+
+		const rows = await transactionsFor(investmentId);
+		expect(
+			parseMoney(rows.find((row) => row.type === "payout")?.amount ?? "0"),
+		).toBe(-net);
+		expect(
+			parseMoney(rows.find((row) => row.type === "adjustment")?.amount ?? "0"),
+		).toBe(-rounding);
+
+		const [operatorFeeLot] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(
+				and(
+					eq(capitalInvestments.book, "paper"),
+					eq(capitalInvestments.note, CAPITAL_OPERATOR_FEE_LOT_NOTE),
+				),
+			);
+		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(fee + rounding);
+
+		const [lot] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(eq(capitalInvestments.id, investmentId));
+		expect(parseMoney(lot?.cumulativePayouts ?? "0")).toBe(net);
+	});
+
+	test("payPayout retains the stored rounding amount for the operator", async () => {
+		const investorId = await createInvestor({
+			displayName: "Manual Rounding Payout",
+			frequency: "monthly",
+			payoutMode: "cash",
+		});
+		const investmentId = await deposit(investorId, "1000000");
+		const [lot] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(eq(capitalInvestments.id, investmentId));
+		if (!lot) throw new Error("No investment lot.");
+
+		const now = new Date();
+		const [obligation] = await db
+			.insert(capitalPayoutObligations)
+			.values({
+				book: "paper",
+				investmentId,
+				investorId,
+				frequency: "monthly",
+				periodStart: lot.openedAt,
+				periodEnd: now,
+				dueAt: now,
+				grossAmount: "100.75",
+				feeAmount: "0",
+				roundingAmount: "0.75",
+				netAmount: "100",
+				paidAmount: "0",
+				remainingAmount: "100.75",
+				status: "due",
+				highWaterNav: lot.highWaterNav,
+				navAtCreation: lot.navAtDeposit,
+			})
+			.returning();
+		if (!obligation) throw new Error("No payout obligation.");
+
+		const paid = await api("/v2/capital/admin/paper/payouts/pay", {
+			method: "POST",
+			body: { obligationId: obligation.id },
+		});
+		expect(paid.status).toBe(200);
+		const payout = paid.body.payout as {
+			status: string;
+			netAmount: string;
+			roundingAmount: string;
+		};
+		expect(payout.status).toBe("paid");
+		expect(parseMoney(payout.netAmount)).toBe(parseMoney("100"));
+		expect(parseMoney(payout.roundingAmount)).toBe(parseMoney("0.75"));
+
+		const rows = await transactionsFor(investmentId);
+		expect(
+			parseMoney(rows.find((row) => row.type === "payout")?.amount ?? "0"),
+		).toBe(parseMoney("-100"));
+		expect(
+			parseMoney(rows.find((row) => row.type === "adjustment")?.amount ?? "0"),
+		).toBe(parseMoney("-0.75"));
+
+		const [operatorFeeLot] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(
+				and(
+					eq(capitalInvestments.book, "paper"),
+					eq(capitalInvestments.note, CAPITAL_OPERATOR_FEE_LOT_NOTE),
+				),
+			);
+		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(
+			parseMoney("0.75"),
+		);
+	});
 });
 
 describe("forced withdrawal paths", () => {
