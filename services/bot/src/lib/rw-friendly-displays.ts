@@ -23,6 +23,7 @@ import {
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
 import { paginateItems } from "./giveaway-helpers";
 import { logger } from "./logger";
+import { resolveRwDisplayChannel } from "./rw-display-channel";
 
 /**
  * Renders the friendly ranked-war display: the faction's **own** members who
@@ -327,20 +328,31 @@ async function renderRwFriendlyDisplays(
 		return;
 	}
 
-	const channel = (await client.channels
-		.fetch(channelId)
-		.catch(() => null)) as TextChannel | null;
+	const lookup = await resolveRwDisplayChannel(client, channelId);
 
-	if (!channel || !(channel instanceof TextChannel)) {
+	// A failed fetch that is not a definitive "unknown channel" is transient:
+	// keep the saved selection and skip this tick instead of clearing config.
+	if (lookup.status === "error") {
+		logger.warn(
+			`Could not resolve ranked-war friendly display channel ${channelId} for faction ${factionId}; keeping the selection:`,
+			lookup.error,
+		);
+		return;
+	}
+
+	if (lookup.status !== "ok") {
 		await invalidateChannelConfig(
 			factionId,
 			channelId,
-			"is missing or is not a text channel",
+			lookup.status === "missing"
+				? "no longer exists"
+				: "is not a text channel",
 		);
 		await teardownRwFriendlyDisplays(client, factionId, channelId);
 		return;
 	}
 
+	const channel = lookup.channel;
 	const payload = buildFriendlyPayload(
 		factionId,
 		update.factionName,
