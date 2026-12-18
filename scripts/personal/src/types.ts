@@ -242,3 +242,9 @@ export type {
 	StockTermLot,
 	StockTermSell,
 } from "../../../packages/schemas/src/stocks";
+/**
+ * Public Blasted Stocks payloads. Type-only, like the stock portfolio contract
+ * above, so the shared schema never becomes a runtime dependency of the bundle
+ * beyond the few constants that are deliberately imported.
+ */
+export type { CapitalPublicOverview } from "../../../packages/schemas/src/capital";

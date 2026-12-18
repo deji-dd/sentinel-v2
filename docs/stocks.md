@@ -15,6 +15,12 @@ The app lives in `web/stocks`. The API serves it by `Host` header from `services
 
 The public and desk surfaces stay live over `/api/ws/capital` (`view=public|portfolio|admin`, `book=live`). The paper book still exists as an internal test fixture (the API accepts `book=paper` for it), but it is disabled in production and has no UI. The socket pushes a fresh snapshot every 10 seconds and on connect; the page header shows the connection state and last-updated time, so there is no refresh button. The initial REST load remains the fallback when the socket is reconnecting.
 
+### In Blasted's Script
+
+The personal script's Stocks tab is split into **BB income**, **Blasted Stocks**, and **Compare**. The fund view reads the same public live snapshot as the website through the personal-key-authenticated `/v2/system/stocks-ledger/blasted-stocks` proxy (cached locally, with a cached-snapshot warning if a refresh fails), and shows the headline unit-price, return, CAGR, drawdown, Sharpe, Calmar stats, fee schedule, unit-price history and recent closed trades. The proxy exists because the capital route's origin allowlist would reject a userscript's cross-origin request. The public short-track warning follows `CAPITAL_SHORT_TRACK_DAYS`, and Calmar stays withheld below `CAPITAL_CALMAR_MIN_DRAWDOWN_PCT`.
+
+**Compare** puts the one eligible next block per stock beside the fund and ranks them by annualised rate: a BB's `nextToBuyYieldPct` (annual income ÷ cash still needed to finish the block) against the fund's unit-price CAGR. Each BB row shows its difference from the fund, so the reader can see whether it currently beats investing in Blasted Stocks. This is explicitly a headline-return ranking, not a risk-adjusted score — BB blocks have no stored volatility series, so the fund's drawdown and Sharpe are displayed separately. Passive, capped, held and unpriceable blocks are excluded, and the fund stays unranked when its CAGR is unavailable.
+
 ## Data and accounting
 
 - `capital_books` + `capital_book_configs`: live/paper books and typed settings.
