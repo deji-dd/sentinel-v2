@@ -65,6 +65,14 @@ const SWEEP_SCAN_LIMIT = 100;
  */
 const SWEEP_INTERVAL_MS = 15 * 60_000;
 
+/**
+ * How often an unchanged category is edited anyway. Category-level diffing
+ * makes normal repaints touch only the embeds whose input changed; this
+ * occasional full repaint recovers a manually deleted message and bounds
+ * staleness if an edit was lost.
+ */
+const FULL_REFRESH_INTERVAL_MS = 15 * 60_000;
+
 /** Discord refuses to bulk-delete messages older than this. */
 const BULK_DELETE_CUTOFF_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -144,6 +152,21 @@ const lastRenderAtMs = new Map<number, number>();
 /** Last sweep time per `${factionId}:${channelId}`. */
 const lastSweepAtMs = new Map<string, number>();
 
+interface RenderedCategoryState {
+	signature: string;
+	messageId: string;
+	renderedAt: number;
+}
+
+/** Last successfully rendered embed input per `${factionId}:${category}`. */
+const renderedCategoryState = new Map<string, RenderedCategoryState>();
+
+function clearRenderedCategoryState(factionId: number): void {
+	for (const key of renderedCategoryState.keys()) {
+		if (key.startsWith(`${factionId}:`)) renderedCategoryState.delete(key);
+	}
+}
+
 /** Test seam: clears every piece of in-memory state. */
 export function resetRwPrimaryDisplaysState(): void {
 	rosterCache.clear();
@@ -151,6 +174,7 @@ export function resetRwPrimaryDisplaysState(): void {
 	repaintRequested.clear();
 	lastRenderAtMs.clear();
 	lastSweepAtMs.clear();
+	renderedCategoryState.clear();
 }
 
 function customId(
@@ -278,6 +302,7 @@ export async function teardownRwPrimaryDisplays(
 	channelId: string | null,
 ): Promise<number> {
 	const tracked = await loadTrackedMessageIds(factionId);
+	clearRenderedCategoryState(factionId);
 	if (tracked.size === 0) return 0;
 
 	let deleted = 0;
@@ -477,6 +502,28 @@ async function renderRwPrimaryDisplays(
 			);
 
 			const trackedId = tracked.get(category);
+			const stateKey = `${factionId}:${category}`;
+			const signature = JSON.stringify([
+				update.opponentFactionName,
+				update.buckets[category],
+			]);
+			const renderedState = renderedCategoryState.get(stateKey);
+			const unchanged =
+				trackedId !== undefined &&
+				renderedState !== undefined &&
+				renderedState.messageId === trackedId &&
+				renderedState.signature === signature &&
+				Date.now() - renderedState.renderedAt < FULL_REFRESH_INTERVAL_MS;
+
+			if (unchanged) {
+				// The embed and its buttons are byte-for-byte the same. Keep the
+				// message in liveIds so the periodic channel sweep cannot delete
+				// it, but don't spend a Discord PATCH on it.
+				liveIds.add(trackedId);
+				renderedCategories.push(category);
+				continue;
+			}
+
 			if (trackedId) {
 				// Edit by id without a round-trip GET first. A missing message
 				// (unknown-message error) falls through to posting a replacement.
@@ -489,8 +536,16 @@ async function renderRwPrimaryDisplays(
 				if (edited) {
 					liveIds.add(trackedId);
 					renderedCategories.push(category);
+					renderedCategoryState.set(stateKey, {
+						signature,
+						messageId: trackedId,
+						renderedAt: Date.now(),
+					});
 					continue;
 				}
+				// The edit failed: forget the cached render so the next cycle
+				// retries instead of treating this category as up to date.
+				renderedCategoryState.delete(stateKey);
 			}
 
 			const sent = await channel.send({
@@ -500,6 +555,11 @@ async function renderRwPrimaryDisplays(
 			liveIds.add(sent.id);
 			await persistMessageId(factionId, category, sent.id);
 			renderedCategories.push(category);
+			renderedCategoryState.set(stateKey, {
+				signature,
+				messageId: sent.id,
+				renderedAt: Date.now(),
+			});
 		} catch (err) {
 			logger.error(
 				`Failed rendering ranked-war "${category}" display for faction ${factionId}:`,
