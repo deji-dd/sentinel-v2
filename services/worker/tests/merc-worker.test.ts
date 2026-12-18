@@ -14,6 +14,7 @@ import type { FactionMember } from "@sentinel/schemas";
 import * as tornApiModule from "@sentinel/torn-api";
 
 import {
+	mercTargetAlertPostJobId,
 	MercTargetManager,
 	OFFLINE_JITTER_SECONDS,
 } from "../src/handlers/subversive/contract.handler";
@@ -1132,6 +1133,106 @@ describe("MercTargetManager - Claims, 20s Expiration & Reposting", () => {
 		expect(alertReposted?.lastAlertAt).toBe(futureMs);
 		// Old message ID was deleted and cleared pending new bot messageId record
 		expect(alertReposted?.messageId).toBeUndefined();
+	});
+
+	it("reuses one post job id for every retry of an unrecorded alert", async () => {
+		const manager = new MercTargetManager();
+		const nowSec = Math.floor(Date.now() / 1000);
+		const nowMs = Date.now();
+		const queueSpy = spyOn(queueModule, "enqueueBotEvent").mockImplementation(
+			async () => undefined as never,
+		);
+
+		try {
+			for (const elapsed of [0, 11_000, 22_000]) {
+				await manager.processMember(
+					mockContract,
+					"guild-1",
+					"targets",
+					"role-merc-123",
+					createMockMember({ id: 2010 }),
+					nowSec + Math.floor(elapsed / 1000),
+					nowMs + elapsed,
+				);
+			}
+
+			const posts = queueSpy.mock.calls.filter(
+				([action]) => action === "post_merc_target_alert",
+			);
+			expect(posts).toHaveLength(3);
+			// BullMQ uses this third argument as the job id. Reusing it is what
+			// collapses the 10-second retries into a single queued Discord post.
+			expect(new Set(posts.map((call) => call[2])).size).toBe(1);
+			expect(posts[0]?.[2]).toBe(
+				mercTargetAlertPostJobId(mockContract.id, 2010),
+			);
+		} finally {
+			queueSpy.mockRestore();
+		}
+	});
+
+	it("does not stale-repost a target that is still in the hospital lead", async () => {
+		const manager = new MercTargetManager();
+		const nowSec = Math.floor(Date.now() / 1000);
+		const nowMs = Date.now();
+		const member = createMockMember({
+			id: 2011,
+			status: {
+				description: "In hospital for 30 secs",
+				details: null,
+				state: "Hospital",
+				color: "red",
+				until: nowSec + 30,
+			},
+		});
+		const queueSpy = spyOn(queueModule, "enqueueBotEvent").mockImplementation(
+			async () => undefined as never,
+		);
+
+		try {
+			await manager.processMember(
+				mockContract,
+				"guild-1",
+				"targets",
+				"role-merc-123",
+				member,
+				nowSec,
+				nowMs,
+			);
+			manager.recordMessageId(
+				mockContract.id,
+				2011,
+				"msg-hospital-1",
+				"targets",
+			);
+			queueSpy.mockClear();
+
+			// More than a minute has passed since the alert was posted, but the
+			// target still has 30 seconds of hospital left and cannot be hit.
+			const alert = manager.getAlert(mockContract.id, 2011);
+			expect(alert).toBeDefined();
+			if (alert) alert.lastAlertAt = nowMs - 61_000;
+
+			await manager.processMember(
+				mockContract,
+				"guild-1",
+				"targets",
+				"role-merc-123",
+				member,
+				nowSec,
+				nowMs,
+			);
+
+			const reposted = queueSpy.mock.calls.filter(
+				([action]) => action === "post_merc_target_alert",
+			);
+			expect(reposted).toHaveLength(0);
+			expect(manager.getAlert(mockContract.id, 2011)?.messageId).toBe(
+				"msg-hospital-1",
+			);
+		} finally {
+			queueSpy.mockRestore();
+		}
 	});
 
 	it("downs and removes target when attack validator confirms hit", async () => {

@@ -19,7 +19,7 @@ import {
 	normalizeMercStrickenMode,
 	synthesizeMercRuleFromLegacy,
 } from "@sentinel/database";
-import { enqueueBotEvent } from "@sentinel/queue";
+import { enqueueBotEvent, getBotEventQueue } from "@sentinel/queue";
 import type { FactionMember } from "@sentinel/schemas";
 import {
 	getNextSubversiveUserKey,
@@ -90,6 +90,23 @@ export interface MercActiveTargetAlert {
 
 export const OFFLINE_JITTER_SECONDS = 10;
 
+/**
+ * BullMQ job id for a target's alert post.
+ *
+ * Every post request for the same contract target shares this id. BullMQ
+ * refuses to add another job with an id that is already waiting/active, so a
+ * burst of retries (or a stale repost) can never queue more than one copy of
+ * the same Discord alert while the bot is still busy delivering it. Completed
+ * jobs are removed from bot-events, which lets the later stale/claim-expiry
+ * repost reuse the id.
+ */
+export function mercTargetAlertPostJobId(
+	contractId: string,
+	targetId: number,
+): string {
+	return `merc-target-alert-post-${contractId}-${targetId}`;
+}
+
 /** Upper bound on cached BS estimates, evicted in insertion order. */
 const MAX_STATS_CACHE_ENTRIES = 5_000;
 
@@ -116,6 +133,65 @@ export class MercTargetManager {
 
 	private getAlertKey(contractId: string, targetId: number): string {
 		return `${contractId}:${targetId}`;
+	}
+
+	/**
+	 * Queues one target-alert post, idempotently for as long as the bot has
+	 * not consumed it. Retrying a post whose message id has not come back yet
+	 * must not enqueue another copy: the bot's one-at-a-time Discord send
+	 * queue means a large roster can take minutes to drain, and a 10-second
+	 * retry would otherwise multiply the backlog until every target is posted
+	 * many times over (including after it has been hospitalised).
+	 */
+	private enqueueTargetAlertPost(
+		contractId: string,
+		guildId: string,
+		channelName: string,
+		mercRoleId: string | null | undefined,
+		alert: MercActiveTargetAlert,
+	): void {
+		void enqueueBotEvent(
+			"post_merc_target_alert",
+			{
+				guildId,
+				channelName,
+				contractId,
+				mercRoleId,
+				target: this.toTargetPayload(alert),
+			},
+			mercTargetAlertPostJobId(contractId, alert.targetId),
+		).catch((err) => logger.warn("Could not enqueue bot event:", err));
+	}
+
+	/**
+	 * Removes a not-yet-delivered post for a target that is no longer eligible
+	 * (hospitalised, matched no rule, excluded, hit, or contract paused).
+	 * Without this the bot would still post the queued embed after the hit,
+	 * which is exactly the "alert for someone already in hospital" symptom.
+	 * An active job cannot be removed; the bot finishes that one send.
+	 */
+	private cancelQueuedTargetPost(alert: MercActiveTargetAlert): void {
+		const jobId = mercTargetAlertPostJobId(alert.contractId, alert.targetId);
+		void (async () => {
+			try {
+				const queue = getBotEventQueue();
+				const job = await queue.getJob(jobId);
+				if (!job) return;
+				const state = await job.getState();
+				if (
+					state === "waiting" ||
+					state === "delayed" ||
+					state === "prioritized"
+				) {
+					await job.remove();
+				}
+			} catch (err) {
+				logger.warn(
+					`Could not cancel queued target alert for ${alert.targetName} [${alert.targetId}]:`,
+					err,
+				);
+			}
+		})();
 	}
 
 	getActiveAlerts(): MercActiveTargetAlert[] {
@@ -405,6 +481,7 @@ export class MercTargetManager {
 		const alert = this.alerts.get(key);
 		if (!alert) return;
 
+		this.cancelQueuedTargetPost(alert);
 		if (alert.messageId) {
 			void enqueueBotEvent("delete_merc_target_alert", {
 				guildId: alert.guildId,
@@ -421,6 +498,7 @@ export class MercTargetManager {
 	cleanContractTargets(contractId: string): void {
 		for (const [key, alert] of this.alerts.entries()) {
 			if (alert.contractId === contractId) {
+				this.cancelQueuedTargetPost(alert);
 				if (alert.messageId) {
 					void enqueueBotEvent("delete_merc_target_alert", {
 						guildId: alert.guildId,
@@ -604,6 +682,7 @@ export class MercTargetManager {
 			contract.excludedMembers.includes(m.id)
 		) {
 			if (existingAlert) {
+				this.cancelQueuedTargetPost(existingAlert);
 				if (existingAlert.messageId) {
 					void enqueueBotEvent("delete_merc_target_alert", {
 						guildId,
@@ -620,6 +699,7 @@ export class MercTargetManager {
 		// 0b. Revivable check: completely exclude targets who have is_revivable === true
 		if (m.is_revivable) {
 			if (existingAlert) {
+				this.cancelQueuedTargetPost(existingAlert);
 				if (existingAlert.messageId) {
 					void enqueueBotEvent("delete_merc_target_alert", {
 						guildId,
@@ -747,6 +827,7 @@ export class MercTargetManager {
 
 		if (!matchedRule) {
 			if (existingAlert) {
+				this.cancelQueuedTargetPost(existingAlert);
 				if (existingAlert.messageId) {
 					void enqueueBotEvent("delete_merc_target_alert", {
 						guildId,
@@ -869,6 +950,7 @@ export class MercTargetManager {
 		// Target is completely INVALIDATED (e.g. in hospital > 1m, jail, abroad, federal)
 		if (!isOkay && !isHospitalLead) {
 			if (existingAlert) {
+				this.cancelQueuedTargetPost(existingAlert);
 				if (existingAlert.messageId) {
 					void enqueueBotEvent("delete_merc_target_alert", {
 						guildId,
@@ -930,13 +1012,13 @@ export class MercTargetManager {
 
 			this.alerts.set(key, newAlert);
 
-			void enqueueBotEvent("post_merc_target_alert", {
+			this.enqueueTargetAlertPost(
+				contract.id,
 				guildId,
 				channelName,
-				contractId: contract.id,
 				mercRoleId,
-				target: this.toTargetPayload(newAlert),
-			}).catch((err) => logger.warn("Could not enqueue bot event:", err));
+				newAlert,
+			);
 			logger.info(
 				`Dispatched merc target alert for ${newAlert.targetName} [${newAlert.targetId}] to #${channelName}`,
 			);
@@ -1031,22 +1113,26 @@ export class MercTargetManager {
 			nowMs >= existingAlert.lastAlertAt + 10_000
 		) {
 			existingAlert.lastAlertAt = nowMs;
-			void enqueueBotEvent("post_merc_target_alert", {
+			this.enqueueTargetAlertPost(
+				contract.id,
 				guildId,
 				channelName,
-				contractId: contract.id,
 				mercRoleId,
-				target: this.toTargetPayload(existingAlert),
-			}).catch((err) => logger.warn("Could not enqueue bot event:", err));
+				existingAlert,
+			);
 			logger.info(
 				`Retrying unrecorded target alert for ${existingAlert.targetName} [${existingAlert.targetId}] to #${channelName}`,
 			);
 			return;
 		}
 
-		// 6. Stale target check: if open & unhit for 1 minute (60s) -> delete old & repost with role ping
+		// 6. Stale target check: if open, attackable & unhit for 1 minute (60s)
+		// -> delete old & repost with role ping. A target in the one-minute
+		// hospital lead or in ranked-war hit immunity is not attackable yet, so
+		// reposting then just pings everyone about someone they cannot hit.
 		if (
 			existingAlert.status === "open" &&
+			isTargetAttackable &&
 			nowMs >= existingAlert.lastAlertAt + 60_000
 		) {
 			if (existingAlert.messageId) {
@@ -1060,13 +1146,13 @@ export class MercTargetManager {
 
 			existingAlert.lastAlertAt = nowMs;
 
-			void enqueueBotEvent("post_merc_target_alert", {
+			this.enqueueTargetAlertPost(
+				contract.id,
 				guildId,
 				channelName,
-				contractId: contract.id,
 				mercRoleId,
-				target: this.toTargetPayload(existingAlert),
-			}).catch((err) => logger.warn("Could not enqueue bot event:", err));
+				existingAlert,
+			);
 			logger.info(
 				`Reposting stale merc target alert for ${existingAlert.targetName} [${existingAlert.targetId}] to #${channelName}`,
 			);
@@ -1094,13 +1180,13 @@ export class MercTargetManager {
 			existingAlert.lockStartedAt = undefined;
 			existingAlert.lastAlertAt = nowMs;
 
-			void enqueueBotEvent("post_merc_target_alert", {
+			this.enqueueTargetAlertPost(
+				contract.id,
 				guildId,
 				channelName,
-				contractId: contract.id,
 				mercRoleId,
-				target: this.toTargetPayload(existingAlert),
-			}).catch((err) => logger.warn("Could not enqueue bot event:", err));
+				existingAlert,
+			);
 			logger.info(
 				`Claim expired (20s post-cooldown) for ${existingAlert.targetName} [${existingAlert.targetId}], reposting to #${channelName}`,
 			);
