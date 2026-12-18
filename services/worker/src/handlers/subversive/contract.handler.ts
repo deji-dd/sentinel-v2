@@ -674,6 +674,46 @@ export class MercTargetManager {
 	): Promise<void> {
 		const key = this.getAlertKey(contract.id, m.id);
 		const existingAlert = this.alerts.get(key);
+		const targetState = m.status?.state ?? "Okay";
+		const hospUntil = m.status?.until ?? null;
+		const hospRecord = this.hospitalTracker.get(key);
+
+		// Track hospital state for every member, before the eligibility checks
+		// below. A member hospitalised while they do not match a rule (e.g.
+		// idle for 20 of the required 30 minutes) must still have an exit
+		// baseline when they qualify after leaving hospital: the ranked-war
+		// immunity is 60s from that exit even though no alert was posted
+		// during the stay. Recording only after a rule match left exactly
+		// those targets with no cooldown, so they were posted while Torn
+		// still had them immune.
+		if (targetState === "Hospital") {
+			/**
+			 * A recorded exit time means the previous stay has already ended, so a
+			 * member seen in hospital again is on a NEW stay whose exit is what the
+			 * 60-second RW immunity counts from. Keeping the old exit time made every
+			 * stay after the first inherit it, so the cooldown was measured from a
+			 * timestamp minutes in the past and dropped the moment the target left
+			 * hospital again — while Torn still had them immune.
+			 */
+			if (hospRecord?.hospitalExitTime !== undefined) {
+				hospRecord.hospitalExitTime = undefined;
+				if (existingAlert) existingAlert.hospitalExitTime = undefined;
+			}
+
+			if (!hospRecord) {
+				this.hospitalTracker.set(key, {
+					wasInHospital: true,
+					hospitalUntil: hospUntil,
+					lastSeenHospSec: nowSec,
+				});
+			} else {
+				hospRecord.wasInHospital = true;
+				if (hospUntil !== null) {
+					hospRecord.hospitalUntil = hospUntil;
+				}
+				hospRecord.lastSeenHospSec = nowSec;
+			}
+		}
 
 		// 0. Excluded Members check: completely skip and remove alert if member is excluded
 		if (
@@ -841,8 +881,6 @@ export class MercTargetManager {
 		}
 
 		// 3. Hospital and target state handling
-		const targetState = m.status?.state ?? "Okay";
-		const hospUntil = m.status?.until ?? null;
 		const secondsInHosp =
 			hospUntil && hospUntil > nowSec ? hospUntil - nowSec : 0;
 
@@ -870,37 +908,6 @@ export class MercTargetManager {
 		const isHospitalLead =
 			inTornHospital && secondsInHosp <= 60 && secondsInHosp > 0;
 		const isOkay = targetState === "Okay" || hospitalTimerElapsed;
-
-		// Track hospital state persistently across polling ticks even if alert is unposted/deleted
-		const hospRecord = this.hospitalTracker.get(key);
-		if (targetState === "Hospital") {
-			/**
-			 * A recorded exit time means the previous stay has already ended, so a
-			 * member seen in hospital again is on a NEW stay whose exit is what the
-			 * 60-second RW immunity counts from. Keeping the old exit time made every
-			 * stay after the first inherit it, so the cooldown was measured from a
-			 * timestamp minutes in the past and dropped the moment the target left
-			 * hospital again — while Torn still had them immune.
-			 */
-			if (hospRecord?.hospitalExitTime !== undefined) {
-				hospRecord.hospitalExitTime = undefined;
-				if (existingAlert) existingAlert.hospitalExitTime = undefined;
-			}
-
-			if (!hospRecord) {
-				this.hospitalTracker.set(key, {
-					wasInHospital: true,
-					hospitalUntil: hospUntil,
-					lastSeenHospSec: nowSec,
-				});
-			} else {
-				hospRecord.wasInHospital = true;
-				if (hospUntil !== null) {
-					hospRecord.hospitalUntil = hospUntil;
-				}
-				hospRecord.lastSeenHospSec = nowSec;
-			}
-		}
 
 		// Ranked War 60-second cooldown rule:
 		// Dynamic check for active Ranked War (covers contracts created as 'active' OR 'upcoming' that are now active)
