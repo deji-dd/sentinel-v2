@@ -25,14 +25,14 @@ describe("KPI bands", () => {
 		expect(kpiBand(15, CALMAR_BANDS)).toBe("excellent");
 	});
 
-	test("tone is green only from good upward, and short records always warn", () => {
-		expect(kpiBandTone(null, false, SHARPE_BANDS)).toBe("default");
-		expect(kpiBandTone(-0.1, false, SHARPE_BANDS)).toBe("danger");
-		expect(kpiBandTone(3, false, SHARPE_BANDS)).toBe("warning");
-		expect(kpiBandTone(4.5, false, SHARPE_BANDS)).toBe("success");
-		expect(kpiBandTone(19.94, false, CAGR_BANDS)).toBe("success");
-		expect(kpiBandTone(17.2, false, CALMAR_BANDS)).toBe("success");
-		expect(kpiBandTone(11.96, true, SHARPE_BANDS)).toBe("warning");
-		expect(kpiBandTone(20.39, true, CAGR_BANDS)).toBe("warning");
+	test("tone follows the band, regardless of track-record length", () => {
+		expect(kpiBandTone(null, SHARPE_BANDS)).toBe("default");
+		expect(kpiBandTone(-0.1, SHARPE_BANDS)).toBe("danger");
+		expect(kpiBandTone(3, SHARPE_BANDS)).toBe("warning");
+		expect(kpiBandTone(4.5, SHARPE_BANDS)).toBe("success");
+		expect(kpiBandTone(19.94, CAGR_BANDS)).toBe("success");
+		expect(kpiBandTone(17.2, CALMAR_BANDS)).toBe("success");
+		expect(kpiBandTone(11.96, SHARPE_BANDS)).toBe("success");
+		expect(kpiBandTone(20.39, CAGR_BANDS)).toBe("success");
 	});
 });
