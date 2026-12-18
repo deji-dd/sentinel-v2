@@ -1685,6 +1685,80 @@ describe("MercTargetManager - Claims, 20s Expiration & Reposting", () => {
 		expect(claimRes.alert?.lockStartedAt).toBeUndefined();
 	});
 
+	it("applies the 60s RW cooldown when the target was ineligible while hospitalised", async () => {
+		const manager = new MercTargetManager();
+		const nowSec = 1_700_000_000;
+		const nowMs = nowSec * 1000;
+		const contract: MercContract = {
+			...mockContract,
+			id: "contract-hospital-ineligible",
+			warStatusAtCreation: "active",
+			terms: {
+				...mockContract.terms,
+				statuses: { online: false, idle: true, offline: false },
+				idleDurationMinutes: 30,
+				offlineDurationMinutes: null,
+			},
+		};
+
+		// In hospital, and on online status, so no rule matches yet. Before the
+		// fix the hospital tracker was only written after a rule match, so this
+		// stay left no exit baseline behind.
+		const inHospital = createMockMember({
+			id: 5501,
+			last_action: { status: "Online", timestamp: nowSec, relative: "now" },
+			status: {
+				description: "In hospital for 2 mins",
+				details: null,
+				state: "Hospital",
+				color: "red",
+				until: nowSec + 120,
+			},
+		});
+		await manager.processMember(
+			contract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			inHospital,
+			nowSec,
+			nowMs,
+		);
+		expect(manager.getAlert(contract.id, 5501)).toBeUndefined();
+
+		// Out of hospital and now idle long enough to match the contract.
+		const exitSec = nowSec + 121;
+		const exited = createMockMember({
+			id: 5501,
+			last_action: {
+				status: "Idle",
+				timestamp: exitSec - 31 * 60,
+				relative: "31 minutes ago",
+			},
+			status: {
+				description: "Okay",
+				details: null,
+				state: "Okay",
+				color: "green",
+				until: null,
+			},
+		});
+		await manager.processMember(
+			contract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			exited,
+			exitSec,
+			exitSec * 1000,
+		);
+
+		const alert = manager.getAlert(contract.id, 5501);
+		expect(alert).toBeDefined();
+		// The stay ended at nowSec + 120; Torn keeps the target immune for 60s.
+		expect(alert?.rwCooldownUntil).toBe(nowSec + 120 + 60);
+	});
+
 	describe("Offline Jitter Buffer", () => {
 		const offlineOnlyContract: MercContract = {
 			...mockContract,
