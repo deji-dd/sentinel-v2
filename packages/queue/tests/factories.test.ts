@@ -3,10 +3,12 @@ import { EventEmitter } from "node:events";
 
 import {
 	attachQueueErrorHandler,
+	attachQueueJobTimingLogger,
 	ensureBullmqWorkerTier,
 	quantizeTierSeconds,
 	type QueueErrorEmitter,
 	type SentinelQueue,
+	type SentinelWorker,
 } from "../index";
 
 describe("attachQueueErrorHandler", () => {
@@ -65,6 +67,53 @@ describe("quantizeTierSeconds", () => {
 		expect(quantizeTierSeconds(ladder, 30_000)).toBe(30);
 		expect(quantizeTierSeconds(ladder, 65_000)).toBe(60);
 		expect(quantizeTierSeconds(ladder, 0)).toBe(1);
+	});
+});
+
+describe("attachQueueJobTimingLogger", () => {
+	test("records queue wait and run time, warning only past the thresholds", () => {
+		const emitter = new EventEmitter();
+		const debug = spyOn(console, "debug").mockImplementation(() => {});
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
+
+		try {
+			attachQueueJobTimingLogger(
+				emitter as unknown as SentinelWorker,
+				{
+					debug: (message, ...meta) => console.debug(message, ...meta),
+					warn: (message, ...meta) => console.warn(message, ...meta),
+				},
+				{ queueName: "bot-events", slowWaitMs: 1_000, slowRunMs: 5_000 },
+			);
+
+			emitter.emit("completed", {
+				id: "fast",
+				name: "update_merc_target_alert",
+				timestamp: 1_000,
+				processedOn: 1_200,
+				finishedOn: 1_350,
+			});
+			expect(debug).toHaveBeenCalledTimes(1);
+			expect(String(debug.mock.calls[0]?.[0])).toContain(
+				"bot-events job update_merc_target_alert (fast) wait=200ms run=150ms",
+			);
+			expect(warn).not.toHaveBeenCalled();
+
+			emitter.emit("completed", {
+				id: "starved",
+				name: "update_merc_target_alert",
+				timestamp: 1_000,
+				processedOn: 4_000,
+				finishedOn: 6_000,
+			});
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(String(warn.mock.calls[0]?.[0])).toContain(
+				"Slow queue job: bot-events job update_merc_target_alert (starved) wait=3000ms run=2000ms",
+			);
+		} finally {
+			debug.mockRestore();
+			warn.mockRestore();
+		}
 	});
 });
 

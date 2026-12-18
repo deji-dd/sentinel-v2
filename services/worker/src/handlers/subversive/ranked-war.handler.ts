@@ -1,5 +1,5 @@
 import { db, inArray, subversiveTargetFinderTargets } from "@sentinel/database";
-import { enqueueApiEvent, enqueueBotEvent } from "@sentinel/queue";
+import { enqueueApiEvent, enqueueBotBackgroundEvent } from "@sentinel/queue";
 import {
 	type CurrentWarInfo,
 	emptyRwDisplayBuckets,
@@ -852,7 +852,7 @@ async function broadcastRwPrimaryDisplays(
 	for (const factionId of idleFactionIds) {
 		if (!hasRwDisplaysBroadcastState(factionId)) continue;
 
-		void enqueueBotEvent("subversive_rw_displays_update", {
+		void enqueueBotBackgroundEvent("subversive_rw_displays_update", {
 			factionId,
 			opponentFactionId: 0,
 			opponentFactionName: "",
@@ -924,7 +924,7 @@ async function broadcastRwPrimaryDisplays(
 		// during 1s-cycle active wars. The idle "no_war" clear above
 		// deliberately passes no correlationId (always unique) so it can
 		// never be deduped behind a stale active-war update.
-		void enqueueBotEvent(
+		void enqueueBotBackgroundEvent(
 			"subversive_rw_displays_update",
 			payload,
 			`rw-displays:${factionId}:${payload.warId}`,
@@ -975,7 +975,7 @@ async function broadcastRwTravelingDisplays(
 	for (const factionId of idleFactionIds) {
 		if (!hasRwTravelingBroadcastState(factionId)) continue;
 
-		void enqueueBotEvent("subversive_rw_traveling_update", {
+		void enqueueBotBackgroundEvent("subversive_rw_traveling_update", {
 			factionId,
 			factionName: "",
 			opponentFactionId: 0,
@@ -1036,7 +1036,7 @@ async function broadcastRwTravelingDisplays(
 
 		// Same per-faction+war dedupe as the primary displays (see the
 		// comment there).
-		void enqueueBotEvent(
+		void enqueueBotBackgroundEvent(
 			"subversive_rw_traveling_update",
 			payload,
 			`rw-traveling:${factionId}:${payload.warId}`,
@@ -1083,7 +1083,7 @@ async function broadcastRwFriendlyDisplays(
 	for (const factionId of idleFactionIds) {
 		if (!hasRwFriendlyBroadcastState(factionId)) continue;
 
-		void enqueueBotEvent("subversive_rw_friendly_update", {
+		void enqueueBotBackgroundEvent("subversive_rw_friendly_update", {
 			factionId,
 			factionName: "",
 			warState: "no_war",
@@ -1127,7 +1127,7 @@ async function broadcastRwFriendlyDisplays(
 
 		// Same per-faction+war dedupe as the primary displays (see the
 		// comment there).
-		void enqueueBotEvent(
+		void enqueueBotBackgroundEvent(
 			"subversive_rw_friendly_update",
 			payload,
 			`rw-friendly:${factionId}:${snapshot.war.warId}`,

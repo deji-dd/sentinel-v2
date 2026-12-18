@@ -18,7 +18,7 @@
 `[Client / Bot / App] ➔ @sentinel/torn-api ➔ OpenAPI Schema Inferences (@sentinel/schemas)`
 
 - **Crypto Operations**: Uses `node:crypto` AES-256-GCM
-- **Inter-process Transport**: BullMQ queues over Redis (`@sentinel/queue`) — `bot-events`/`api-events`/`worker-events`/`scheduler-events` for fire-and-forget events, `worker-rpc`/`bot-rpc` for request/response, and scheduled cycles split by lane (`sentinel-fast`/`sentinel-standard`/`sentinel-slow`, worker concurrency 4/4/1) with per-worker `scheduled:<workerId>` job-ID dedupe; long one-off jobs (ledger rebuilds, bulk verification) go to the slow lane
+- **Inter-process Transport**: BullMQ queues over Redis (`@sentinel/queue`) — `bot-events`/`api-events`/`worker-events`/`scheduler-events` for fire-and-forget events, `bot-background-events` for heavy, non-interactive Discord repaints (ranked-war displays, merc revivables) so they cannot head-of-line block `bot-events`, `worker-rpc`/`bot-rpc` for request/response, and scheduled cycles split by lane (`sentinel-fast`/`sentinel-standard`/`sentinel-slow`, worker concurrency 4/4/1) with per-worker `scheduled:<workerId>` job-ID dedupe; long one-off jobs (ledger rebuilds, bulk verification) go to the slow lane
 - **Rate Limiting**: Per-process sliding-window RAM limiter (`UserRateLimiter` in `@sentinel/torn-api`, 50/min per user), exercised almost entirely from the worker (scheduler makes no Torn calls). Waits and upstream code-5 breaches are instrumented per process (`tornApi.getRateLimitStats()`, surfaced as `tornRateLimit` on each service's `/health`); only if cross-process breaches appear should this be centralised on Redis (`rate-limiter-flexible`) — see `docs/torn-rate-limiting.md`
 
 ## Strict Coding Guidelines

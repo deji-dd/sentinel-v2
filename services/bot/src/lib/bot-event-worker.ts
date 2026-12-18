@@ -1,5 +1,9 @@
 import { getTargetGuildIds } from "@sentinel/database";
 import {
+	attachQueueJobTimingLogger,
+	BOT_BACKGROUND_EVENT_QUEUE_NAME,
+	BOT_EVENT_QUEUE_NAME,
+	createBotBackgroundEventWorker,
 	createBotEventWorker,
 	enqueueWorkerEvent,
 	type SentinelWorker,
@@ -925,10 +929,34 @@ export async function handleBotEventJob(
  */
 export function startBotEventWorker(client: Client): SentinelWorker {
 	const worker = createBotEventWorker((job) => handleBotEventJob(client, job));
+	attachBotEventWorkerLogging(worker, BOT_EVENT_QUEUE_NAME);
+	return worker;
+}
 
+/**
+ * Start consuming the bot's background repaint queue. Its dedicated
+ * concurrency-1 consumer isolates slow, latest-wins Discord renders
+ * (ranked-war displays, the merc revivables board) from the main bot-events
+ * queue, so merc claim confirmations and target-alert edits are not stuck
+ * behind a 20-second display repaint.
+ */
+export function startBotBackgroundEventWorker(client: Client): SentinelWorker {
+	const worker = createBotBackgroundEventWorker((job) =>
+		handleBotEventJob(client, job),
+	);
+	attachBotEventWorkerLogging(worker, BOT_BACKGROUND_EVENT_QUEUE_NAME);
+	return worker;
+}
+
+function attachBotEventWorkerLogging(
+	worker: SentinelWorker,
+	queueName: string,
+): void {
 	// No local "error" listener: the queue factory's handler already logs
 	// Redis/backend errors once through the Logger — a second listener
 	// here would double-log every outage.
+
+	attachQueueJobTimingLogger(worker, logger, { queueName });
 
 	worker.on("failed", (job, error) => {
 		runWithLogContext(
@@ -938,12 +966,10 @@ export function startBotEventWorker(client: Client): SentinelWorker {
 			},
 			() => {
 				logger.error(
-					`Bot event job failed (retained in bot-events for inspection/retry): ${job?.name ?? "unknown"} (${job?.id ?? "no-id"})`,
+					`Bot event job failed (retained in ${queueName} for inspection/retry): ${job?.name ?? "unknown"} (${job?.id ?? "no-id"})`,
 					error,
 				);
 			},
 		);
 	});
-
-	return worker;
 }

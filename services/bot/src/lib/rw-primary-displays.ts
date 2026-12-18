@@ -56,6 +56,15 @@ const ROSTER_CACHE_TTL_MS = 120_000;
 /** Longest lookback when sweeping stale bot messages. */
 const SWEEP_SCAN_LIMIT = 100;
 
+/**
+ * How often a rendered channel is swept for orphaned bot messages. The
+ * sweep fetches the last 100 messages, so running it on every repaint made
+ * the display job hold the bot-events consumer for ~20 seconds at a time.
+ * Channel cleanup is not latency-sensitive: a 15-minute cadence (plus the
+ * first paint of each channel/war) is enough.
+ */
+const SWEEP_INTERVAL_MS = 15 * 60_000;
+
 /** Discord refuses to bulk-delete messages older than this. */
 const BULK_DELETE_CUTOFF_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -132,6 +141,8 @@ const rosterCache = new Map<number, CachedRoster>();
 const rendersInFlight = new Set<number>();
 const repaintRequested = new Set<number>();
 const lastRenderAtMs = new Map<number, number>();
+/** Last sweep time per `${factionId}:${channelId}`. */
+const lastSweepAtMs = new Map<string, number>();
 
 /** Test seam: clears every piece of in-memory state. */
 export function resetRwPrimaryDisplaysState(): void {
@@ -139,6 +150,7 @@ export function resetRwPrimaryDisplaysState(): void {
 	rendersInFlight.clear();
 	repaintRequested.clear();
 	lastRenderAtMs.clear();
+	lastSweepAtMs.clear();
 }
 
 function customId(
@@ -315,6 +327,9 @@ export async function teardownRwPrimaryDisplays(
 		);
 
 	rosterCache.delete(factionId);
+	for (const key of lastSweepAtMs.keys()) {
+		if (key.startsWith(`${factionId}:`)) lastSweepAtMs.delete(key);
+	}
 	return deleted;
 }
 
@@ -462,24 +477,28 @@ async function renderRwPrimaryDisplays(
 			);
 
 			const trackedId = tracked.get(category);
-			const existing = trackedId
-				? await channel.messages.fetch(trackedId).catch(() => null)
-				: null;
-
-			if (existing) {
-				await existing.edit({
-					embeds: payload.embeds,
-					components: payload.components,
-				});
-				liveIds.add(existing.id);
-			} else {
-				const sent = await channel.send({
-					embeds: payload.embeds,
-					components: payload.components,
-				});
-				liveIds.add(sent.id);
-				await persistMessageId(factionId, category, sent.id);
+			if (trackedId) {
+				// Edit by id without a round-trip GET first. A missing message
+				// (unknown-message error) falls through to posting a replacement.
+				const edited = await channel.messages
+					.edit(trackedId, {
+						embeds: payload.embeds,
+						components: payload.components,
+					})
+					.catch(() => null);
+				if (edited) {
+					liveIds.add(trackedId);
+					renderedCategories.push(category);
+					continue;
+				}
 			}
+
+			const sent = await channel.send({
+				embeds: payload.embeds,
+				components: payload.components,
+			});
+			liveIds.add(sent.id);
+			await persistMessageId(factionId, category, sent.id);
 			renderedCategories.push(category);
 		} catch (err) {
 			logger.error(
@@ -507,7 +526,12 @@ async function renderRwPrimaryDisplays(
 			.catch(() => {});
 	}
 
-	await sweepRwDisplaysChannel(client, channel, liveIds);
+	const sweepKey = `${factionId}:${channel.id}`;
+	const now = Date.now();
+	if (now - (lastSweepAtMs.get(sweepKey) ?? 0) >= SWEEP_INTERVAL_MS) {
+		lastSweepAtMs.set(sweepKey, now);
+		await sweepRwDisplaysChannel(client, channel, liveIds);
+	}
 }
 
 /**

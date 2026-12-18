@@ -142,9 +142,6 @@ export async function updateDibsAlert(
 			.catch(() => null)) as TextChannel | null;
 		if (!channel || !("messages" in channel)) return;
 
-		const message = await channel.messages.fetch(messageId).catch(() => null);
-		if (!message) return;
-
 		const isClaimed = status === "claimed";
 		const claimantDisplay =
 			dibs.claimedBy?.tornId && dibs.claimedBy?.tornName
@@ -178,7 +175,12 @@ export async function updateDibsAlert(
 		);
 
 		const row = buildDibsActionRow(dibs.targetId, status);
-		await message.edit({ embeds: [embed], components: [row] });
+		// Edit by id instead of fetching first: claim/release runs on the same
+		// latency-sensitive path as the merc target buttons.
+		const edited = await channel.messages
+			.edit(messageId, { embeds: [embed], components: [row] })
+			.catch(() => null);
+		if (!edited) return;
 	} catch (err) {
 		logger.warn("Failed to update dibs alert in Discord:", err);
 	}
@@ -198,10 +200,7 @@ export async function deleteDibsAlert(
 			.catch(() => null)) as TextChannel | null;
 		if (!channel || !("messages" in channel)) return;
 
-		const message = await channel.messages.fetch(messageId).catch(() => null);
-		if (message) {
-			await message.delete().catch(() => {});
-		}
+		await channel.messages.delete(messageId).catch(() => {});
 	} catch (err) {
 		logger.warn("Failed deleting downed target dibs alert:", err);
 	}

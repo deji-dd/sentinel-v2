@@ -1,4 +1,9 @@
-import { createApiEventWorker, type SentinelWorker } from "@sentinel/queue";
+import {
+	API_EVENT_QUEUE_NAME,
+	attachQueueJobTimingLogger,
+	createApiEventWorker,
+	type SentinelWorker,
+} from "@sentinel/queue";
 import {
 	isFiniteNumber,
 	isRecord,
@@ -133,6 +138,9 @@ export function startApiEventWorker(): SentinelWorker {
 					error: `Unknown API event action: ${job.name}`,
 				};
 		}
+	});
+	attachQueueJobTimingLogger(worker, logger, {
+		queueName: API_EVENT_QUEUE_NAME,
 	});
 
 	// No local "error" listener: the queue factory's handler already logs

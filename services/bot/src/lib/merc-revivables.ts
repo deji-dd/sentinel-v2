@@ -104,13 +104,12 @@ export async function updateMercRevivablesList(
 	let messageEdited = false;
 	if (contract?.revivablesMessageId) {
 		try {
-			const existingMessage = await channel.messages.fetch(
-				contract.revivablesMessageId,
-			);
-			if (existingMessage) {
-				await existingMessage.edit({ embeds: [embed] });
-				messageEdited = true;
-			}
+			// Edit by id instead of fetching the message first; the GET was a
+			// wasted Discord round-trip on every list refresh.
+			await channel.messages.edit(contract.revivablesMessageId, {
+				embeds: [embed],
+			});
+			messageEdited = true;
 		} catch {
 			// Message was deleted or unreachable, will post a new one below
 		}
@@ -150,9 +149,6 @@ export async function deleteMercRevivablesEmbed(
 	if (!channel) return;
 
 	try {
-		const message = await channel.messages.fetch(contract.revivablesMessageId);
-		if (message) {
-			await message.delete();
-		}
+		await channel.messages.delete(contract.revivablesMessageId);
 	} catch {}
 }

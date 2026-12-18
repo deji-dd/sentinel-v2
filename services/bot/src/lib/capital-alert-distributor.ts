@@ -292,8 +292,7 @@ async function deleteCapitalAlertMessage(
 	try {
 		const channel = await client.channels.fetch(channelId).catch(() => null);
 		if (!channel?.isSendable()) return;
-		const message = await channel.messages.fetch(messageId).catch(() => null);
-		await message?.delete().catch(() => null);
+		await channel.messages.delete(messageId).catch(() => null);
 	} catch (error) {
 		logger.warn(
 			`Could not delete replaced capital alert message ${messageId}: ${error instanceof Error ? error.message : String(error)}`,
