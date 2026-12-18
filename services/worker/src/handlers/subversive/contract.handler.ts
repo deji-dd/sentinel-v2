@@ -681,6 +681,8 @@ export class MercTargetManager {
 		const targetState = m.status?.state ?? "Okay";
 		const hospUntil = m.status?.until ?? null;
 		const hospRecord = this.hospitalTracker.get(key);
+		const hospitalTimerElapsed =
+			targetState === "Hospital" && hospUntil !== null && hospUntil <= nowSec;
 
 		// Track hospital state for every member, before the eligibility checks
 		// below. A member hospitalised while they do not match a rule (e.g.
@@ -716,6 +718,43 @@ export class MercTargetManager {
 					hospRecord.hospitalUntil = hospUntil;
 				}
 				hospRecord.lastSeenHospSec = nowSec;
+			}
+		}
+
+		// A hospital exit starts the ranked-war hit immunity even when the member
+		// does not currently match a rule. Record that exit on the tick it is
+		// observed (or from the elapsed timer when the roster snapshot is a tick
+		// late), instead of waiting until the target becomes valid: a target that
+		// has already been out of hospital for over a minute must not get a fresh
+		// 60s cooldown because it later matches a rule (e.g. goes offline), and one
+		// that becomes valid mid-immunity keeps only the time that is left.
+		if (targetState !== "Hospital" || hospitalTimerElapsed) {
+			const stayOver =
+				Boolean(hospRecord?.wasInHospital) ||
+				Boolean(existingAlert?.wasInHospital);
+			if (stayOver) {
+				const scheduledUntil =
+					hospRecord?.hospitalUntil ?? existingAlert?.hospitalUntil;
+				const exitTime =
+					hospRecord?.hospitalExitTime ??
+					existingAlert?.hospitalExitTime ??
+					(hospitalTimerElapsed
+						? (hospUntil ?? nowSec)
+						: scheduledUntil && scheduledUntil <= nowSec
+							? scheduledUntil
+							: nowSec);
+				if (hospRecord) hospRecord.hospitalExitTime = exitTime;
+				if (existingAlert) existingAlert.hospitalExitTime = exitTime;
+
+				if (nowSec >= exitTime + 60) {
+					// The immunity is already over. Forget the stay so a later rule match
+					// cannot resurrect it as a fresh cooldown.
+					this.hospitalTracker.delete(key);
+					if (existingAlert) {
+						existingAlert.wasInHospital = false;
+						existingAlert.hospitalExitTime = undefined;
+					}
+				}
 			}
 		}
 
@@ -906,9 +945,6 @@ export class MercTargetManager {
 		 * invalid target deleted the alert and silently dropped the mercenary's
 		 * claim, then re-posted the same target as open a second later.
 		 */
-		const hospitalTimerElapsed =
-			targetState === "Hospital" && hospUntil !== null && hospUntil <= nowSec;
-
 		const isHospitalLead =
 			inTornHospital && secondsInHosp <= 60 && secondsInHosp > 0;
 		const isOkay = targetState === "Okay" || hospitalTimerElapsed;

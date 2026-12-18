@@ -33,6 +33,7 @@
  * trained `testBaseRate` they are compared to.
  */
 import {
+	capitalOperatingBooks,
 	disableCapitalMlOnHealthBreach,
 	getActiveCapitalMlModel,
 	getCapitalConfig,
@@ -544,9 +545,9 @@ export async function runCapitalMlHealthCycle(
 	};
 }
 
-/** Health-check cycle for both books; one book failing never skips the other. */
+/** Health-check cycle for the operating books; one failing never skips another. */
 export async function runCapitalMlHealthCycles(): Promise<void> {
-	for (const book of ["paper", "live"] as const) {
+	for (const book of capitalOperatingBooks()) {
 		try {
 			await runCapitalMlHealthCycle(book);
 		} catch (error) {

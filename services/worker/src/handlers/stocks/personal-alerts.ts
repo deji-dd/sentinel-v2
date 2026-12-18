@@ -4,6 +4,7 @@ import {
 	capitalInvestments,
 	capitalInvestorContacts,
 	capitalInvestors,
+	capitalOperatingBooks,
 	capitalPayoutObligations,
 	db,
 	eq,
@@ -327,7 +328,7 @@ async function runReturnAlerts(now: Date): Promise<void> {
 	const states = (previous?.details ?? {}) as Record<string, ReturnState>;
 	let changed = false;
 
-	for (const book of ["live", "paper"] as const) {
+	for (const book of capitalOperatingBooks()) {
 		const state = await getCapitalState(book);
 		const nav = computeNav({
 			cash: state.cash,
@@ -660,11 +661,11 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 	});
 }
 
-/** Runs the opt-in investor digest for both books, isolated per book. */
+/** Runs the opt-in investor digest for the operating books, isolated per book. */
 export async function runCapitalInvestorDigests(
 	now = new Date(),
 ): Promise<void> {
-	for (const book of ["live", "paper"] as const) {
+	for (const book of capitalOperatingBooks()) {
 		try {
 			await runInvestorDigests(book, now);
 		} catch (error) {
@@ -679,7 +680,7 @@ export async function runCapitalPersonalAlertsCycle(
 	now = new Date(),
 ): Promise<void> {
 	try {
-		for (const book of ["live", "paper"] as const) {
+		for (const book of capitalOperatingBooks()) {
 			try {
 				await runPayoutAlerts(book, now);
 			} catch (error) {

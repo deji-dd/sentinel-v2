@@ -1,3 +1,4 @@
+import { capitalOperatingBooks } from "@sentinel/database";
 import type {
 	CapitalAdminOverview,
 	CapitalBook,
@@ -66,7 +67,9 @@ function parseView(value: string | undefined): CapitalLiveView | null {
 }
 
 function parseBook(value: string | undefined): CapitalBook {
-	return value === "paper" ? "paper" : "live";
+	return value === "paper" && capitalOperatingBooks().includes("paper")
+		? "paper"
+		: "live";
 }
 
 function parseGranularity(

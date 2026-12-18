@@ -13,7 +13,7 @@ Public disclosure is **rates only**, a fixed policy in code rather than a settin
 
 The app lives in `web/stocks`. The API serves it by `Host` header from `services/api/src/middleware/static-spa.ts`; DNS/TLS for the subdomain is an external deployment prerequisite.
 
-The public and desk surfaces stay live over `/api/ws/capital` (`view=public|portfolio|admin`, `book=live`). The paper book still exists as an internal test fixture (the API accepts `book=paper` for it), but it is disabled in production and has no UI. The socket pushes a fresh snapshot every 10 seconds and on connect; the page header shows the connection state and last-updated time, so there is no refresh button. The initial REST load remains the fallback when the socket is reconnecting.
+The public and desk surfaces stay live over `/api/ws/capital` (`view=public|portfolio|admin`, `book=live`). The paper book exists only as an internal test fixture (`NODE_ENV=test`): production no longer seeds, schedules, or serves it and rejects `book=paper`. The socket pushes a fresh snapshot every 10 seconds and on connect; the page header shows the connection state and last-updated time, so there is no refresh button. The initial REST load remains the fallback when the socket is reconnecting.
 
 ### In Blasted's Script
 
@@ -292,9 +292,9 @@ An alert for an **open** (unfilled) order carries a `Limit` field with the store
 
 ## The internal paper book
 
-The paper book is retained only as an isolated test fixture: the API and worker test suites use it as a sandbox, and its history is kept for research. It has no UI and `capital_book_configs.engine_enabled = false` in production, so the engine skips it there.
+The paper book is retained only as an isolated test fixture (`NODE_ENV=test`). Production seeds only the live book, the accounting and alert cycles iterate only the operating books, and migration `0115_teardown_paper_book` removes the paper history and book/config rows. The API and worker test suites still use paper as a sandbox. It has no UI.
 
-`POST /v2/capital/admin/paper/reset` (owner-only, no UI) deletes every paper investor, lot, position, order, fill, payout, snapshot, engine run, ML prediction and audit row. It recreates the paper operator investor with no lot and no cash, and resets the book's `started_at`. The live book is never touched.
+`POST /v2/capital/admin/paper/reset` (owner-only, no UI) deletes every paper investor, lot, position, order, fill, payout, snapshot, engine run, ML prediction and audit row. It recreates the paper operator investor with no lot and no cash, and resets the book's `started_at`. The route is available only to the test fixture; in production it returns 404. The live book is never touched.
 
 ## Enabling live
 

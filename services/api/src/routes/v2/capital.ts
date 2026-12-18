@@ -7,6 +7,7 @@ import {
 	capitalInvestments,
 	capitalInvestorContacts,
 	capitalInvestors,
+	capitalOperatingBooks,
 	capitalPaymentIntents,
 	capitalPayoutObligations,
 	capitalWithdrawalRequests,
@@ -133,11 +134,18 @@ function parseBook(
 	value: string | undefined,
 	set: { status?: number | string },
 ): CapitalBook | null {
-	if (!isCapitalBook(value)) {
+	if (!isCapitalBook(value) || !capitalOperatingBooks().includes(value)) {
 		set.status = 400;
 		return null;
 	}
 	return value;
+}
+
+/** Paper links are only honoured by the isolated test fixture. */
+function publicBook(value: string | undefined): CapitalBook {
+	return value === "paper" && capitalOperatingBooks().includes("paper")
+		? "paper"
+		: "live";
 }
 
 function asDate(value: unknown): Date {
@@ -199,7 +207,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		"/public",
 		async ({ query }) =>
 			getCapitalPublicOverview(
-				query.book === "paper" ? "paper" : "live",
+				publicBook(query.book),
 				query.granularity === "minute"
 					? "minute"
 					: query.granularity === "hourly"
@@ -264,7 +272,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		"/public/positions/:stockId/pnl-history",
 		async ({ params, query }) =>
 			getCapitalPublicPositionPnlHistory(
-				query.book === "paper" ? "paper" : "live",
+				publicBook(query.book),
 				params.stockId,
 			),
 		{
@@ -1449,6 +1457,10 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		if (!isOwner(user)) {
 			set.status = 403;
 			return { success: false, error: "Admin access required." };
+		}
+		if (!capitalOperatingBooks().includes("paper")) {
+			set.status = 404;
+			return { success: false, error: "Not found." };
 		}
 		// Clears every paper row and seeds nothing. The owner adds investors and
 		// records their deposits on the desk. The live book is never touched.
