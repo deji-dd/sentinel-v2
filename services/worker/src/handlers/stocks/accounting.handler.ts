@@ -6,6 +6,7 @@ import {
 	capitalInvestors,
 	capitalMarketLatest,
 	capitalNavSnapshots,
+	capitalOperatingBooks,
 	capitalPaymentIntents,
 	capitalPayoutObligations,
 	capitalPositions,
@@ -735,11 +736,14 @@ const MINUTE_RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
 export async function runStockAccountingCycle(): Promise<void> {
 	try {
 		await ensureCapitalBooks();
-		await generatePayouts("live");
-		await generatePayouts("paper");
-		await recordSnapshots("live");
-		await recordSnapshots("paper");
-		for (const book of ["live", "paper"] as const) {
+		const books = capitalOperatingBooks();
+		for (const book of books) {
+			await generatePayouts(book);
+		}
+		for (const book of books) {
+			await recordSnapshots(book);
+		}
+		for (const book of books) {
 			try {
 				await evaluateCapitalOrderOutcomes(book);
 			} catch (error) {

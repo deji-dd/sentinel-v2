@@ -658,6 +658,140 @@ describe("MercTargetManager - RW immunity lock", () => {
 		);
 	});
 
+	it("does not apply a cooldown when a target that was already out of hospital later becomes valid", async () => {
+		const manager = new MercTargetManager();
+		const offlineContract: MercContract = {
+			...warContract,
+			id: "contract-rw-offline",
+			terms: {
+				...warContract.terms,
+				statuses: { online: false, idle: false, offline: true },
+				offlineDurationMinutes: null,
+			},
+		};
+
+		// Long stay: the target is hospitalised with a timer 15 minutes out, so
+		// the scheduled hospital end is far in the future when it meds out early.
+		await manager.processMember(
+			offlineContract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			createMockMember({
+				id: 6005,
+				last_action: { status: "Online", timestamp: T0, relative: "now" },
+				status: statusOf("Hospital", T0 + 900),
+			}),
+			T0,
+			T0 * 1000,
+		);
+
+		// Meds out at T0+10 but is still online, so it does not match the rule.
+		await manager.processMember(
+			offlineContract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			createMockMember({
+				id: 6005,
+				last_action: { status: "Online", timestamp: T0 + 10, relative: "now" },
+				status: statusOf("Okay", null),
+			}),
+			T0 + 10,
+			(T0 + 10) * 1000,
+		);
+
+		// More than a minute after the exit it goes offline and finally matches.
+		// The immunity from that exit is over, so there must be no cooldown.
+		await manager.processMember(
+			offlineContract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			createMockMember({
+				id: 6005,
+				last_action: {
+					status: "Offline",
+					timestamp: T0 + 80,
+					relative: "20 seconds ago",
+				},
+				status: statusOf("Okay", null),
+			}),
+			T0 + 100,
+			(T0 + 100) * 1000,
+		);
+
+		const alert = manager.getAlert(offlineContract.id, 6005);
+		expect(alert).toBeDefined();
+		expect(alert?.rwCooldownUntil ?? null).toBeNull();
+	});
+
+	it("keeps only the remaining immunity when a target becomes valid mid-cooldown", async () => {
+		const manager = new MercTargetManager();
+		const offlineContract: MercContract = {
+			...warContract,
+			id: "contract-rw-offline-mid",
+			terms: {
+				...warContract.terms,
+				statuses: { online: false, idle: false, offline: true },
+				offlineDurationMinutes: null,
+			},
+		};
+
+		await manager.processMember(
+			offlineContract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			createMockMember({
+				id: 6006,
+				last_action: { status: "Online", timestamp: T0, relative: "now" },
+				status: statusOf("Hospital", T0 + 900),
+			}),
+			T0,
+			T0 * 1000,
+		);
+
+		// Meds out at T0+10 and stays online for 20 seconds, so no rule matches.
+		await manager.processMember(
+			offlineContract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			createMockMember({
+				id: 6006,
+				last_action: { status: "Online", timestamp: T0 + 10, relative: "now" },
+				status: statusOf("Okay", null),
+			}),
+			T0 + 10,
+			(T0 + 10) * 1000,
+		);
+
+		// It goes offline at T0+30 and matches. The 60s immunity from the T0+10
+		// exit ends at T0+70, leaving 40 seconds rather than a fresh 60.
+		await manager.processMember(
+			offlineContract,
+			"guild-1",
+			"targets",
+			"role-merc-123",
+			createMockMember({
+				id: 6006,
+				last_action: {
+					status: "Offline",
+					timestamp: T0 + 15,
+					relative: "15 seconds ago",
+				},
+				status: statusOf("Okay", null),
+			}),
+			T0 + 30,
+			(T0 + 30) * 1000,
+		);
+
+		expect(manager.getAlert(offlineContract.id, 6006)?.rwCooldownUntil).toBe(
+			T0 + 70,
+		);
+	});
+
 	it("keeps a running lock and the claim on a tick that cannot evaluate it", async () => {
 		const manager = new MercTargetManager();
 

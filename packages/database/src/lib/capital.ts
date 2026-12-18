@@ -60,6 +60,21 @@ export function isCapitalBook(value: unknown): value is CapitalBook {
 	return value === "live" || value === "paper";
 }
 
+const LIVE_ONLY_BOOK_IDS: readonly CapitalBook[] = ["live"];
+
+/**
+ * Books a running service operates on.
+ *
+ * Paper is retired in production. Tests keep the isolated paper fixture so
+ * payout/accounting/engine paths can be exercised without touching live money;
+ * production only ever seeds, schedules, and serves the live book.
+ */
+export function capitalOperatingBooks(): readonly CapitalBook[] {
+	return process.env.NODE_ENV === "test"
+		? CAPITAL_BOOK_IDS
+		: LIVE_ONLY_BOOK_IDS;
+}
+
 /** The Drizzle transaction type used by the capital primitives. */
 export type CapitalTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -88,12 +103,13 @@ function asString(value: unknown): string {
 }
 
 /**
- * Seeds the two books and their default configs.
+ * Seeds the operating books and their default configs.
  *
  * Called on API/scheduler boot and before any book read, so a fresh database
- * (or a migration that predates the seed) does not require a manual step. Each
- * book also gets its operator investor: the owner's own capital and the
- * destination for reinvested fees.
+ * (or a migration that predates the seed) does not require a manual step.
+ * Production seeds only the live book; the paper book exists only as a test
+ * fixture. Each book also gets its operator investor: the owner's own capital
+ * and the destination for reinvested fees.
  */
 let capitalBooksReady: Promise<void> | null = null;
 
@@ -117,23 +133,24 @@ export function ensureCapitalBooks(): Promise<void> {
 }
 
 async function seedCapitalBooks(): Promise<void> {
+	const books = capitalOperatingBooks();
+
 	await db
 		.insert(capitalBooks)
-		.values([
-			{ book: "live", displayName: "Blasted Stocks" },
-			{ book: "paper", displayName: "Paper Book" },
-		])
+		.values(
+			books.map((book) => ({
+				book,
+				displayName: book === "live" ? "Blasted Stocks" : "Paper Book",
+			})),
+		)
 		.onConflictDoNothing();
 
 	await db
 		.insert(capitalBookConfigs)
-		.values([{ book: "live" }, { book: "paper" }])
+		.values(books.map((book) => ({ book })))
 		.onConflictDoNothing();
 
-	await Promise.all([
-		ensureCapitalOperator("live"),
-		ensureCapitalOperator("paper"),
-	]);
+	await Promise.all(books.map((book) => ensureCapitalOperator(book)));
 }
 
 /**
