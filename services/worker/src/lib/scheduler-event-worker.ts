@@ -1,7 +1,9 @@
 import {
 	armWorkerForceRun,
+	attachQueueJobTimingLogger,
 	createSchedulerEventWorker,
 	type JobResult,
+	SCHEDULER_EVENT_QUEUE_NAME,
 	type SentinelWorker,
 } from "@sentinel/queue";
 import { isNonEmptyString, isRecord } from "@sentinel/schemas";
@@ -101,6 +103,9 @@ export async function processSchedulerEvent(job: {
  */
 export function startSchedulerEventWorker(): SentinelWorker {
 	const worker = createSchedulerEventWorker(processSchedulerEvent);
+	attachQueueJobTimingLogger(worker, logger, {
+		queueName: SCHEDULER_EVENT_QUEUE_NAME,
+	});
 
 	// No local "error" listener: the queue factory's handler already logs
 	// Redis/backend errors once through the Logger — a second listener

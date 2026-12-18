@@ -60,9 +60,10 @@ function fakeQueue(jobs: FakeJob[]) {
 }
 
 describe("ADMIN_QUEUE_NAMES registry", () => {
-	test("covers all nine queues, including bot-rpc", () => {
+	test("covers all ten queues, including bot-rpc", () => {
 		const expected: string[] = [
 			"api-events",
+			"bot-background-events",
 			"bot-events",
 			"bot-rpc",
 			"scheduler-events",

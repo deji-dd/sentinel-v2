@@ -298,6 +298,53 @@ export function createWorker(
 	return worker;
 }
 
+export interface QueueJobTimingLogger {
+	debug(message: string, ...meta: unknown[]): void;
+	warn(message: string, ...meta: unknown[]): void;
+}
+
+export interface QueueJobTimingOptions {
+	/** Queue name included in every timing line. */
+	queueName: string;
+	/** Warn when a job waited this long for a worker slot. */
+	slowWaitMs?: number;
+	/** Warn when a job's handler ran this long. */
+	slowRunMs?: number;
+}
+
+export const QUEUE_SLOW_WAIT_LOG_MS = 2_000;
+export const QUEUE_SLOW_RUN_LOG_MS = 5_000;
+
+/**
+ * Log every completed job's queue wait (time from enqueue to a worker
+ * picking it up) and handler run time. Fast jobs are debug-only; a job
+ * that waited or ran past its threshold logs a warning. This is the signal
+ * that exposes a single-concurrency consumer being starved by one slow
+ * neighbour, which otherwise looks like an inexplicably delayed Discord
+ * edit with no timing visible anywhere.
+ */
+export function attachQueueJobTimingLogger(
+	worker: SentinelWorker,
+	logger: QueueJobTimingLogger,
+	options: QueueJobTimingOptions,
+): void {
+	const slowWaitMs = options.slowWaitMs ?? QUEUE_SLOW_WAIT_LOG_MS;
+	const slowRunMs = options.slowRunMs ?? QUEUE_SLOW_RUN_LOG_MS;
+
+	worker.on("completed", (job) => {
+		const startedAt = job.processedOn ?? job.timestamp;
+		const waitMs = Math.max(0, startedAt - job.timestamp);
+		const runMs = Math.max(0, (job.finishedOn ?? Date.now()) - startedAt);
+		const detail = `${options.queueName} job ${job.name} (${job.id ?? "no-id"}) wait=${waitMs}ms run=${runMs}ms`;
+
+		if (waitMs >= slowWaitMs || runMs >= slowRunMs) {
+			logger.warn(`Slow queue job: ${detail}`);
+			return;
+		}
+		logger.debug(detail);
+	});
+}
+
 /**
  * Create the consumer side worker for one lane, with that lane's
  * concurrency bound (fast 4 / standard 4 / slow 1). Lanes are separate
@@ -456,11 +503,12 @@ export type EventProcessor = (
 
 /**
  * A named fire-and-forget event queue: the {@link createLazyEventQueue}
- * surface plus its queue name. This is the factory the four named event
- * queues (`api-events`, `bot-events`, `worker-events`, `scheduler-events`)
- * are built from in `event-queues.ts` — each is one `createNamedEventQueue`
- * call plus its name constant, instead of a bespoke wrapper module
- * re-declaring the same get/enqueue/createWorker trio.
+ * surface plus its queue name. This is the factory the named event queues
+ * (`api-events`, `bot-events`, `bot-background-events`, `worker-events`,
+ * `scheduler-events`) are built from in `event-queues.ts` — each is one
+ * `createNamedEventQueue` call plus its name constant, instead of a
+ * bespoke wrapper module re-declaring the same get/enqueue/createWorker
+ * trio.
  */
 export function createNamedEventQueue(
 	queueName: string,

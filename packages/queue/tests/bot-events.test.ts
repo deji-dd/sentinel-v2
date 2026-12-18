@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+	BOT_BACKGROUND_EVENT_QUEUE_NAME,
 	BOT_EVENT_QUEUE_NAME,
+	enqueueBotBackgroundEvent,
 	enqueueBotEvent,
 	type JobEnvelope,
 	type SentinelQueue,
@@ -71,5 +73,27 @@ describe("enqueueBotEvent", () => {
 
 	test("targets the bot-events queue", () => {
 		expect(BOT_EVENT_QUEUE_NAME).toBe("bot-events");
+	});
+});
+
+describe("enqueueBotBackgroundEvent", () => {
+	test("targets the bot-background-events queue and retains failures", async () => {
+		const fake = createFakeQueue();
+
+		await enqueueBotBackgroundEvent(
+			"subversive_rw_displays_update",
+			{ factionId: 1 },
+			"rw-displays:1:war-1",
+			{ createQueue: () => fake.queue },
+		);
+
+		expect(BOT_BACKGROUND_EVENT_QUEUE_NAME).toBe("bot-background-events");
+		expect(fake.addCalls).toHaveLength(1);
+		const call = fake.addCalls[0];
+		expect(call?.name).toBe("subversive_rw_displays_update");
+		expect(call?.options.jobId).toBe("rw-displays:1:war-1");
+		expect(call?.options.attempts).toBe(1);
+		expect(call?.options.removeOnComplete).toBe(true);
+		expect(call?.options.removeOnFail).toEqual({ count: 100 });
 	});
 });

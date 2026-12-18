@@ -1,4 +1,9 @@
-import { createBotRpcWorker, type SentinelWorker } from "@sentinel/queue";
+import {
+	attachQueueJobTimingLogger,
+	BOT_RPC_QUEUE_NAME,
+	createBotRpcWorker,
+	type SentinelWorker,
+} from "@sentinel/queue";
 import {
 	type GuildMemberVerificationInput,
 	isNonEmptyString,
@@ -79,6 +84,9 @@ export async function handleBotRpcJob(
  */
 export function startBotRpcWorker(client: Client): SentinelWorker {
 	const worker = createBotRpcWorker((job) => handleBotRpcJob(client, job));
+	attachQueueJobTimingLogger(worker, logger, {
+		queueName: BOT_RPC_QUEUE_NAME,
+	});
 
 	// No local "error" listener: the queue factory's handler already logs
 	// Redis/backend errors once through the Logger — a second listener

@@ -5,8 +5,10 @@ import {
 } from "./constants";
 import {
 	API_EVENT_QUEUE_NAME,
+	BOT_BACKGROUND_EVENT_QUEUE_NAME,
 	BOT_EVENT_QUEUE_NAME,
 	getApiEventQueue,
+	getBotBackgroundEventQueue,
 	getBotEventQueue,
 	getSchedulerEventQueue,
 	getWorkerEventQueue,
@@ -49,6 +51,7 @@ import {
 /** Every BullMQ queue name in the system, in registry order. */
 export const ADMIN_QUEUE_NAMES = [
 	BOT_EVENT_QUEUE_NAME,
+	BOT_BACKGROUND_EVENT_QUEUE_NAME,
 	API_EVENT_QUEUE_NAME,
 	WORKER_EVENT_QUEUE_NAME,
 	SCHEDULER_EVENT_QUEUE_NAME,
@@ -78,6 +81,7 @@ export function isAdminQueueName(name: string): name is AdminQueueName {
 export function getAllSentinelQueues(): Record<AdminQueueName, SentinelQueue> {
 	return {
 		[BOT_EVENT_QUEUE_NAME]: getBotEventQueue(),
+		[BOT_BACKGROUND_EVENT_QUEUE_NAME]: getBotBackgroundEventQueue(),
 		[API_EVENT_QUEUE_NAME]: getApiEventQueue(),
 		[WORKER_EVENT_QUEUE_NAME]: getWorkerEventQueue(),
 		[SCHEDULER_EVENT_QUEUE_NAME]: getSchedulerEventQueue(),
@@ -98,6 +102,8 @@ export function getAdminQueue(name: AdminQueueName): SentinelQueue {
 	switch (name) {
 		case BOT_EVENT_QUEUE_NAME:
 			return getBotEventQueue();
+		case BOT_BACKGROUND_EVENT_QUEUE_NAME:
+			return getBotBackgroundEventQueue();
 		case API_EVENT_QUEUE_NAME:
 			return getApiEventQueue();
 		case WORKER_EVENT_QUEUE_NAME:

@@ -8,7 +8,7 @@ import {
 } from "./factories";
 
 /**
- * The four named fire-and-forget event queues, all built by the one
+ * The named fire-and-forget event queues, all built by the one
  * {@link createNamedEventQueue} factory. BullMQ delivers each job to a
  * single consumer, which is why each consuming process gets its own
  * queue; the wrappers differ only in name, retention, and the
@@ -21,6 +21,13 @@ import {
  * inspection/manual retry — a blind automatic retry could post the same
  * Discord message twice, so no retries, but the failure record stays
  * visible in the bot's `/health`.
+ *
+ * The bot has two consumers: `bot-events` carries request/response-ish
+ * work (alerts, edits, syncs) and must stay responsive, while
+ * `bot-background-events` carries non-interactive repaints that can take
+ * tens of seconds (ranked-war display edits and the merc revivables
+ * board). Keeping those on their own queue stops one slow repaint from
+ * head-of-line blocking every claim update behind it.
  */
 
 export const API_EVENT_QUEUE_NAME = "api-events";
@@ -100,6 +107,50 @@ export function createBotEventWorker(
 	processor: BotEventProcessor,
 ): SentinelWorker {
 	return botEvents.createEventWorker(processor);
+}
+
+/**
+ * Bot background events: non-interactive, latest-wins Discord repaints.
+ * Consumed by a dedicated worker so a slow display render cannot block
+ * interactive bot events such as merc claim confirmations and target-alert
+ * edits. Failures share bot-events' retained-set behaviour.
+ */
+export const BOT_BACKGROUND_EVENT_QUEUE_NAME = "bot-background-events";
+
+export type BotBackgroundEventJobData<TData = unknown> = EventJobData<TData>;
+export type BotBackgroundEventProcessor = EventProcessor;
+export type BotBackgroundEventEnqueueOptions = EventQueueEnqueueOptions;
+
+const botBackgroundEvents = createNamedEventQueue(
+	BOT_BACKGROUND_EVENT_QUEUE_NAME,
+	{ removeOnFail: { count: 100 } },
+);
+
+/** Shared producer queue for bot background events. Created lazily so importing this package never opens a Redis connection. */
+export function getBotBackgroundEventQueue(): SentinelQueue {
+	return botBackgroundEvents.getQueue();
+}
+
+/** Enqueue one non-interactive bot repaint event. */
+export async function enqueueBotBackgroundEvent<TData = unknown>(
+	action: string,
+	data: TData,
+	correlationId?: string,
+	options?: BotBackgroundEventEnqueueOptions,
+) {
+	return await botBackgroundEvents.enqueue(
+		action,
+		data,
+		correlationId,
+		options,
+	);
+}
+
+/** Create the consumer side worker for the bot-background-events queue. */
+export function createBotBackgroundEventWorker(
+	processor: BotBackgroundEventProcessor,
+): SentinelWorker {
+	return botBackgroundEvents.createEventWorker(processor);
 }
 
 /**

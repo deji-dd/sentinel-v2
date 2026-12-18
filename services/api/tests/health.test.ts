@@ -35,6 +35,7 @@ describe("Elysia API Server - Health & In-House Session Auth", () => {
 		} as never;
 		for (const getter of [
 			"getApiEventQueue",
+			"getBotBackgroundEventQueue",
 			"getBotEventQueue",
 			"getWorkerEventQueue",
 			"getWorkerRpcQueue",

@@ -230,6 +230,9 @@ describe("capital personal alert delivery", () => {
 				fetch: async () => ({
 					isSendable: () => true,
 					messages: {
+						delete: async (id: string) => {
+							deleted.push(id);
+						},
 						fetch: async (id: string) => ({
 							delete: async () => {
 								deleted.push(id);

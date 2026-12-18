@@ -19,7 +19,11 @@ import {
 	normalizeMercStrickenMode,
 	synthesizeMercRuleFromLegacy,
 } from "@sentinel/database";
-import { enqueueBotEvent, getBotEventQueue } from "@sentinel/queue";
+import {
+	enqueueBotBackgroundEvent,
+	enqueueBotEvent,
+	getBotEventQueue,
+} from "@sentinel/queue";
 import type { FactionMember } from "@sentinel/schemas";
 import {
 	getNextSubversiveUserKey,
@@ -1209,7 +1213,6 @@ interface TornFactionMembersResponse {
 
 let lastTrackedSummaryKey = "";
 let lastTrackedLogTime = 0;
-let lastExpiredTokenCheck = 0;
 let lastContractsQueryLogTime = 0;
 const revivablesUpdateTracker = new Map<
 	string,
@@ -1273,14 +1276,6 @@ export async function runMercContractTrackingCycle(
 ): Promise<number> {
 	const nowMs = Date.now();
 	const nowSec = Math.floor(nowMs / 1000);
-
-	// Periodically trigger bot to auto-archive channels for expired contract creation links
-	if (nowMs >= lastExpiredTokenCheck + 30_000) {
-		lastExpiredTokenCheck = nowMs;
-		void enqueueBotEvent("check_expired_merc_tokens", {}).catch((err) =>
-			logger.warn("Could not enqueue bot event:", err),
-		);
-	}
 
 	// 1. Fetch active, upcoming, and paused contracts
 	const contractsQueryStart = Date.now();
@@ -1593,7 +1588,7 @@ export async function runMercContractTrackingCycle(
 						lastSentAt: nowMs,
 					});
 
-					void enqueueBotEvent("update_merc_revivables_list", {
+					void enqueueBotBackgroundEvent("update_merc_revivables_list", {
 						guildId: contract.guildId,
 						contractId: contract.id,
 						channelName: channelConfig.revivables,

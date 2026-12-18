@@ -1,9 +1,11 @@
 import { closeDatabase } from "@sentinel/database";
 import {
+	BOT_BACKGROUND_EVENT_QUEUE_NAME,
 	BOT_EVENT_QUEUE_NAME,
 	BOT_RPC_QUEUE_NAME,
 	closeAllQueues,
 	createHealthServer,
+	getBotBackgroundEventQueue,
 	getBotEventQueue,
 	getRpcQueue,
 	getRpcStats,
@@ -26,7 +28,10 @@ import { guildCreateEvent } from "./src/events/guild-create";
 import { guildMemberAddEvent } from "./src/events/guild-member-add";
 import { interactionCreateEvent } from "./src/events/interaction-create";
 import { readyEvent } from "./src/events/ready";
-import { startBotEventWorker } from "./src/lib/bot-event-worker";
+import {
+	startBotBackgroundEventWorker,
+	startBotEventWorker,
+} from "./src/lib/bot-event-worker";
 import { startBotRpcWorker } from "./src/lib/bot-rpc-worker";
 import { isDirectorUser } from "./src/lib/director-auth";
 import { handleArmoryStorageChatMessage } from "./src/lib/elims-armory-storage";
@@ -135,6 +140,7 @@ async function main(): Promise<void> {
 		service: "sentinel-bot",
 		queues: {
 			[BOT_EVENT_QUEUE_NAME]: getBotEventQueue(),
+			[BOT_BACKGROUND_EVENT_QUEUE_NAME]: getBotBackgroundEventQueue(),
 			[BOT_RPC_QUEUE_NAME]: getRpcQueue(),
 		},
 		degraded: () => !isDiscordReady(),
@@ -156,6 +162,9 @@ async function main(): Promise<void> {
 	// channel; the failed fetch was then mistaken for a deleted channel and
 	// nulled the saved channel selection.
 	let botEventWorker: ReturnType<typeof startBotEventWorker> | null = null;
+	let botBackgroundEventWorker: ReturnType<
+		typeof startBotBackgroundEventWorker
+	> | null = null;
 	let botRpcWorker: ReturnType<typeof startBotRpcWorker> | null = null;
 
 	let shuttingDown = false;
@@ -184,6 +193,7 @@ async function main(): Promise<void> {
 			await raceWithTimeout(
 				Promise.allSettled([
 					botEventWorker?.close(),
+					botBackgroundEventWorker?.close(),
 					botRpcWorker?.close(),
 					closeAllQueues(),
 				]),
@@ -226,8 +236,9 @@ async function main(): Promise<void> {
 	// while draining the event queue can no longer fail on an uninitialised
 	// REST client.
 	botEventWorker = startBotEventWorker(client);
+	botBackgroundEventWorker = startBotBackgroundEventWorker(client);
 	botRpcWorker = startBotRpcWorker(client);
-	logger.info("Bot event and RPC workers started.");
+	logger.info("Bot event, background-event and RPC workers started.");
 }
 
 main();

@@ -879,9 +879,6 @@ export async function updateMercTargetAlert(
 		const channel = await resolveChannelByName(client, guildId, channelName);
 		if (!channel) return;
 
-		const message = await channel.messages.fetch(messageId).catch(() => null);
-		if (!message) return;
-
 		const targetProfileUrl = `https://www.torn.com/profiles.php?XID=${target.targetId}`;
 		let desc = `Target: [${target.targetName} [${target.targetId}]](${targetProfileUrl})\nLevel ${target.targetLevel} | Estimated BS: ${formatStats(target.estimatedBs)}`;
 
@@ -948,7 +945,12 @@ export async function updateMercTargetAlert(
 			target.targetId,
 			target.status,
 		);
-		await message.edit({ embeds: [embed], components: [row] });
+		// Edit by id rather than fetch-then-edit: the extra GET is one more
+		// Discord round-trip on the latency-sensitive claim/release path.
+		const edited = await channel.messages
+			.edit(messageId, { embeds: [embed], components: [row] })
+			.catch(() => null);
+		if (!edited) return;
 	} catch (err) {
 		logger.warn("Failed to update mercenary target alert:", err);
 	}
@@ -966,11 +968,7 @@ export async function deleteMercTargetAlert(
 	try {
 		const channel = await resolveChannelByName(client, guildId, channelName);
 		if (!channel) return;
-
-		const message = await channel.messages.fetch(messageId).catch(() => null);
-		if (message) {
-			await message.delete().catch(() => {});
-		}
+		await channel.messages.delete(messageId).catch(() => {});
 	} catch (err) {
 		logger.warn("Failed to delete mercenary target alert:", err);
 	}
@@ -1388,6 +1386,15 @@ export async function handleMercClaimButton(
 	if (!contractId || !targetId || Number.isNaN(targetId)) return;
 
 	try {
+		// Acknowledge within Discord's 3-second window before doing the API
+		// round-trip and worker RPC, so a slow dependency cannot turn the
+		// interaction into "This interaction failed".
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+	} catch {
+		return;
+	}
+
+	try {
 		const res = await fetch(`${API_BASE_URL}/v2/merc/targets/claim-discord`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -1401,22 +1408,19 @@ export async function handleMercClaimButton(
 
 		const json = (await res.json()) as { success?: boolean; error?: string };
 		if (json.success) {
-			await interaction.reply({
+			await interaction.editReply({
 				content:
 					"Target claim confirmed. You have 20 seconds to initiate attack once the target exits hospital and Ranked War cooldown concludes.",
-				flags: MessageFlags.Ephemeral,
 			});
 		} else {
-			await interaction.reply({
+			await interaction.editReply({
 				content: json.error || "Unable to claim target.",
-				flags: MessageFlags.Ephemeral,
 			});
 		}
 	} catch {
 		await interaction
-			.reply({
+			.editReply({
 				content: "Internal error processing claim. Please try again.",
-				flags: MessageFlags.Ephemeral,
 			})
 			.catch(() => {});
 	}
@@ -1434,6 +1438,12 @@ export async function handleMercReleaseButton(
 	if (!contractId || !targetId || Number.isNaN(targetId)) return;
 
 	try {
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+	} catch {
+		return;
+	}
+
+	try {
 		const res = await fetch(`${API_BASE_URL}/v2/merc/targets/release-discord`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -1446,21 +1456,18 @@ export async function handleMercReleaseButton(
 
 		const json = (await res.json()) as { success?: boolean; error?: string };
 		if (json.success) {
-			await interaction.reply({
+			await interaction.editReply({
 				content: "Target claim released.",
-				flags: MessageFlags.Ephemeral,
 			});
 		} else {
-			await interaction.reply({
+			await interaction.editReply({
 				content: json.error || "Unable to release claim.",
-				flags: MessageFlags.Ephemeral,
 			});
 		}
 	} catch {
 		await interaction
-			.reply({
+			.editReply({
 				content: "Internal error processing release.",
-				flags: MessageFlags.Ephemeral,
 			})
 			.catch(() => {});
 	}

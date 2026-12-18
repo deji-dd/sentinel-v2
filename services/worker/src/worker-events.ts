@@ -1,4 +1,9 @@
-import { createWorkerEventWorker, type SentinelWorker } from "@sentinel/queue";
+import {
+	attachQueueJobTimingLogger,
+	createWorkerEventWorker,
+	type SentinelWorker,
+	WORKER_EVENT_QUEUE_NAME,
+} from "@sentinel/queue";
 import {
 	isFiniteNumber,
 	isMercTargetMessageRecordedPayload,
@@ -89,6 +94,9 @@ export async function handleWorkerEventJob(job: {
  */
 export function startWorkerEventConsumer(): SentinelWorker {
 	const worker = createWorkerEventWorker(handleWorkerEventJob);
+	attachQueueJobTimingLogger(worker, logger, {
+		queueName: WORKER_EVENT_QUEUE_NAME,
+	});
 
 	// No local "error" listener: the queue factory's handler already logs
 	// Redis/backend errors once through the Logger — a second listener

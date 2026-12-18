@@ -527,16 +527,17 @@ async function renderBoard(
 ): Promise<void> {
 	try {
 		const trackedId = await loadTrackedMessageId(factionId, category);
-		const existing = trackedId
-			? await channel.messages.fetch(trackedId).catch(() => null)
-			: null;
-
-		if (existing) {
-			await existing.edit(board);
-		} else {
-			const sent = await channel.send(board);
-			await persistMessageId(factionId, category, sent.id);
+		if (trackedId) {
+			// Edit by id without a round-trip GET first; a deleted message
+			// falls through to posting a replacement below.
+			const edited = await channel.messages
+				.edit(trackedId, board)
+				.catch(() => null);
+			if (edited) return;
 		}
+
+		const sent = await channel.send(board);
+		await persistMessageId(factionId, category, sent.id);
 	} catch (err) {
 		logger.error(
 			`Failed rendering ranked-war travel board ${category} for faction ${factionId}:`,

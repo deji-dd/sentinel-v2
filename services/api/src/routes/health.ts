@@ -1,9 +1,11 @@
 import {
 	API_EVENT_QUEUE_NAME,
+	BOT_BACKGROUND_EVENT_QUEUE_NAME,
 	BOT_EVENT_QUEUE_NAME,
 	buildQueueHealthPayload,
 	FAST_QUEUE_NAME,
 	getApiEventQueue,
+	getBotBackgroundEventQueue,
 	getBotEventQueue,
 	getFastQueue,
 	getQueueHealthCounts,
@@ -39,6 +41,7 @@ async function healthResponse(set: { status?: number | string }) {
 	const queues = await getQueueHealthCounts({
 		[API_EVENT_QUEUE_NAME]: getApiEventQueue(),
 		[BOT_EVENT_QUEUE_NAME]: getBotEventQueue(),
+		[BOT_BACKGROUND_EVENT_QUEUE_NAME]: getBotBackgroundEventQueue(),
 		[WORKER_EVENT_QUEUE_NAME]: getWorkerEventQueue(),
 		[WORKER_RPC_QUEUE_NAME]: getWorkerRpcQueue(),
 		[SCHEDULER_EVENT_QUEUE_NAME]: getSchedulerEventQueue(),

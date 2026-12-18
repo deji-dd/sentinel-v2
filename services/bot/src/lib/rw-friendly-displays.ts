@@ -362,22 +362,23 @@ async function renderRwFriendlyDisplays(
 
 	try {
 		const trackedId = await loadTrackedMessageId(factionId);
-		const existing = trackedId
-			? await channel.messages.fetch(trackedId).catch(() => null)
-			: null;
-
-		if (existing) {
-			await existing.edit({
-				embeds: payload.embeds,
-				components: payload.components,
-			});
-		} else {
-			const sent = await channel.send({
-				embeds: payload.embeds,
-				components: payload.components,
-			});
-			await persistMessageId(factionId, sent.id);
+		if (trackedId) {
+			// Edit by id without a round-trip GET first; a deleted message
+			// falls through to posting a replacement below.
+			const edited = await channel.messages
+				.edit(trackedId, {
+					embeds: payload.embeds,
+					components: payload.components,
+				})
+				.catch(() => null);
+			if (edited) return;
 		}
+
+		const sent = await channel.send({
+			embeds: payload.embeds,
+			components: payload.components,
+		});
+		await persistMessageId(factionId, sent.id);
 	} catch (err) {
 		logger.error(
 			`Failed rendering ranked-war friendly display for faction ${factionId}:`,
