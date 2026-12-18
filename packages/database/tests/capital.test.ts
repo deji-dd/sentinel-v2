@@ -376,8 +376,8 @@ describe("risk context", () => {
 		});
 
 		const context = await getCapitalRiskContext("paper", now, 3);
-		expect(context.peakNavPerUnit).toBe("1.000000");
-		expect(context.dayStartNavPerUnit).toBe("1.000000");
+		expect(context.peakNavPerUnit).toBe("1.000000000000");
+		expect(context.dayStartNavPerUnit).toBe("1.000000000000");
 		expect(context.stoppedOutStockIds).toContain(COOLDOWN_STOCK_ID);
 
 		const older = await getCapitalRiskContext("paper", now, 0);

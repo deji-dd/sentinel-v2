@@ -66,17 +66,10 @@ function formatAxisTime(
 }
 
 /**
- * Decimals that keep ticks distinguishable over the plotted span. The unit price
- * is stored with six decimals, so a tight domain can need more than the four
- * decimals used for display elsewhere.
+ * The unit-price display standard is fixed six decimals on every surface, so
+ * axis ticks, tooltips and the high/low summary all read at the same precision.
  */
-function navDecimals(domain: [number, number] | ["auto", "auto"]): number {
-	const [lower, upper] = domain;
-	if (typeof lower !== "number" || typeof upper !== "number") return 4;
-	const span = Math.abs(upper - lower);
-	if (!Number.isFinite(span) || span <= 0) return 4;
-	return Math.min(6, Math.max(4, Math.ceil(-Math.log10(span)) + 1));
-}
+const NAV_DECIMALS = 6;
 
 /** Format a NAV value with the precision the current domain needs. */
 function formatNav(value: number | string, decimals: number): string {
@@ -139,16 +132,23 @@ function movingAverage(data: ChartPoint[], window: number): (number | null)[] {
  * days, exponentiated back to price space. A straight line in log space is a
  * constant compound growth rate, which suits a compounding unit price far
  * better than a linear fit on price levels.
+ *
+ * The line is anchored at the actual first unit price in view rather than the
+ * fitted intercept, so it starts where the series starts (the least-squares
+ * intercept can sit slightly above or below the first observation).
  */
 function logTrendSeries(data: ChartPoint[]): (number | null)[] {
 	const origin = data[0]?.ts ?? 0;
 	const samples = data
 		.map((point) => ({
+			ts: point.ts,
 			days: (point.ts - origin) / 86_400_000,
 			nav: point.nav,
 		}))
 		.filter((sample) => Number.isFinite(sample.nav) && sample.nav > 0);
 	if (samples.length < 2) return data.map(() => null);
+	const anchor = samples[0];
+	if (!anchor) return data.map(() => null);
 	let sumX = 0;
 	let sumY = 0;
 	let sumXY = 0;
@@ -166,10 +166,10 @@ function logTrendSeries(data: ChartPoint[]): (number | null)[] {
 		return data.map(() => null);
 	}
 	const slope = (count * sumXY - sumX * sumY) / denominator;
-	const intercept = (sumY - slope * sumX) / count;
+	// Pin the line to the first observed price while keeping the fitted slope.
 	return data.map((point) => {
-		const days = (point.ts - origin) / 86_400_000;
-		const value = Math.exp(intercept + slope * days);
+		const days = (point.ts - anchor.ts) / 86_400_000;
+		const value = anchor.nav * Math.exp(slope * days);
 		return Number.isFinite(value) ? value : null;
 	});
 }
@@ -183,24 +183,65 @@ function drawdownSeries(data: ChartPoint[]): { ts: number; dd: number }[] {
 	});
 }
 
+/** One period of the selected tab: minute, hour or day. */
+const PERIOD_MS: Record<CapitalPerformanceGranularity, number> = {
+	minute: 60_000,
+	hourly: 3_600_000,
+	daily: 86_400_000,
+};
+
+const GROWTH_PERIOD: Record<
+	CapitalPerformanceGranularity,
+	{ label: string; suffix: string; title: string }
+> = {
+	minute: {
+		label: "Minute growth",
+		suffix: "/min",
+		title:
+			"Compound growth per minute from the first to the last unit price in view.",
+	},
+	hourly: {
+		label: "Hourly growth",
+		suffix: "/hr",
+		title:
+			"Compound growth per hour from the first to the last unit price in view.",
+	},
+	daily: {
+		label: "Daily growth",
+		suffix: "/day",
+		title:
+			"Compound growth per day from the first to the last unit price in view.",
+	},
+};
+
 /**
- * Compound daily growth rate (%) between the first and last positive unit
- * price in view. Uses elapsed calendar time, so it is comparable across minute,
- * hourly and daily granularities and over short intraday spans.
+ * Compound growth rate (%) per period of the selected granularity, between the
+ * first and last positive unit price in view. Uses elapsed time, so the stat
+ * always matches the minute/hourly/daily tab the user is looking at.
  */
-function dailyGrowthPct(data: ChartPoint[]): number | null {
+function periodGrowthPct(
+	data: ChartPoint[],
+	granularity: CapitalPerformanceGranularity,
+): number | null {
 	const valid = data.filter(
 		(point) => Number.isFinite(point.nav) && point.nav > 0,
 	);
 	const first = valid[0];
 	const last = valid[valid.length - 1];
 	if (!first || !last) return null;
-	const days = (last.ts - first.ts) / 86_400_000;
-	if (!Number.isFinite(days) || days <= 0) return null;
+	const periods = (last.ts - first.ts) / PERIOD_MS[granularity];
+	if (!Number.isFinite(periods) || periods <= 0) return null;
 	const factor = last.nav / first.nav;
 	if (!Number.isFinite(factor) || factor <= 0) return null;
-	const growth = (factor ** (1 / days) - 1) * 100;
+	const growth = (factor ** (1 / periods) - 1) * 100;
 	return Number.isFinite(growth) ? growth : null;
+}
+
+function formatPeriodGrowth(value: number | null, suffix: string): string {
+	if (value === null) return "—";
+	const abs = Math.abs(value);
+	const decimals = abs >= 0.01 ? 3 : abs >= 0.001 ? 4 : abs >= 0.0001 ? 5 : 6;
+	return `${value > 0 ? "+" : ""}${value.toFixed(decimals)}${suffix}`;
 }
 
 export function PerformanceChart({
@@ -222,7 +263,7 @@ export function PerformanceChart({
 	}));
 	const coarsePointer = useCoarsePointer();
 	const yDomain = navDomain(points);
-	const decimals = navDecimals(yDomain);
+	const decimals = NAV_DECIMALS;
 	if (data.length < 2) {
 		const desc =
 			granularity === "minute"
@@ -233,6 +274,15 @@ export function PerformanceChart({
 		return <EmptyState title="Not enough history yet" description={desc} />;
 	}
 
+	const yTickWidth = Math.max(
+		58,
+		Math.max(
+			Math.abs(typeof yDomain[0] === "number" ? yDomain[0] : 0),
+			Math.abs(typeof yDomain[1] === "number" ? yDomain[1] : 0),
+		).toFixed(decimals).length *
+			6 +
+			12,
+	);
 	const maWindow = Math.min(
 		MA_WINDOWS[granularity],
 		Math.max(2, Math.floor(data.length / 4)),
@@ -240,7 +290,8 @@ export function PerformanceChart({
 	const ma = showDetails ? movingAverage(data, maWindow) : null;
 	const logTrend = showDetails ? logTrendSeries(data) : null;
 	const drawdown = showDetails ? drawdownSeries(data) : null;
-	const dailyGrowth = showDetails ? dailyGrowthPct(data) : null;
+	const periodGrowth = showDetails ? periodGrowthPct(data, granularity) : null;
+	const growthPeriod = GROWTH_PERIOD[granularity];
 	const maxDrawdown = drawdown
 		? drawdown.reduce((worst, point) => Math.min(worst, point.dd), 0)
 		: 0;
@@ -309,7 +360,7 @@ export function PerformanceChart({
 							tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
 							tickLine={false}
 							axisLine={false}
-							width={52}
+							width={yTickWidth}
 							tickMargin={4}
 							domain={yDomain}
 							tickFormatter={(value) => formatNav(value, decimals)}
@@ -476,20 +527,18 @@ export function PerformanceChart({
 			) : null}
 			{showDetails ? (
 				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground">
-					<span title="Compound daily growth rate from the first to the last unit price in view.">
-						Daily growth{" "}
+					<span title={growthPeriod.title}>
+						{growthPeriod.label}{" "}
 						<span
 							className={`tabular ${
-								dailyGrowth === null || dailyGrowth === 0
+								periodGrowth === null || periodGrowth === 0
 									? "text-muted-foreground"
-									: dailyGrowth > 0
+									: periodGrowth > 0
 										? "text-success"
 										: "text-destructive"
 							}`}
 						>
-							{dailyGrowth === null
-								? "—"
-								: `${dailyGrowth > 0 ? "+" : ""}${dailyGrowth.toFixed(3)}%/day`}
+							{formatPeriodGrowth(periodGrowth, `%${growthPeriod.suffix}`)}
 						</span>
 					</span>
 					<span>

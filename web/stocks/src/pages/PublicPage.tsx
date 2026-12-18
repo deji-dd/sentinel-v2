@@ -36,6 +36,7 @@ import {
 	apiBaseUrl,
 	apiFetch,
 	compactMoney,
+	exitReasonLabel,
 	money,
 	pct,
 	ratio,
@@ -195,7 +196,7 @@ function BookOverview({ book }: { book: Book }) {
 						/>
 						<StatCard
 							label="Unit price"
-							value={money(summary.navPerUnit, 4)}
+							value={money(summary.navPerUnit, 6)}
 							hint={`${summary.daysRunning ?? "—"} days running`}
 							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
 						/>
@@ -379,7 +380,7 @@ function BookOverview({ book }: { book: Book }) {
 														{position.holdingDays}d
 													</span>
 													<span className="truncate">
-														{position.exitReason ?? "exit"}
+														{exitReasonLabel(position.exitReason)}
 													</span>
 												</div>
 											</li>

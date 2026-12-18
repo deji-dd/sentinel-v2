@@ -149,7 +149,7 @@ export function buildCapitalNavChartConfig(
 				y: {
 					ticks: {
 						color: "#94a3b8",
-						callback: (value) => Number(value).toFixed(4),
+						callback: (value) => Number(value).toFixed(6),
 					},
 					grid: { color: "rgba(51, 65, 85, 0.5)" },
 				},

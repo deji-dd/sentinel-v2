@@ -61,10 +61,13 @@ function formatAxisTime(value: number | string): string {
  * the axis must cross it (and the zero line below must sit inside the plot)
  * whether the position is currently up or down.
  */
-function pctDomain(points: PnlDatum[]): [number, number] {
-	const values = points
-		.map((point) => point.pct)
-		.filter((value): value is number => value !== null);
+function pctDomain(points: PnlDatum[], extra: number[] = []): [number, number] {
+	const values = [
+		...points
+			.map((point) => point.pct)
+			.filter((value): value is number => value !== null),
+		...extra.filter((value) => Number.isFinite(value)),
+	];
 	const min = Math.min(...values, 0);
 	const max = Math.max(...values, 0);
 	const pad = (max - min) * 0.08 || 0.1;
@@ -131,10 +134,18 @@ function withBreakEvenCrossings(points: PnlDatum[]): PnlDatum[] {
 	return result;
 }
 
+export interface PnlChartLevels {
+	averageCost?: string | null;
+	zExitPrice?: string | null;
+	zExitSigma?: number | null;
+}
+
 export function PositionPnlChart({
 	points,
+	levels,
 }: {
 	points: CapitalPositionPnlPoint[];
+	levels?: PnlChartLevels;
 }) {
 	const rawData: PnlDatum[] = points.map((point) => {
 		const value = point.unrealizedPnlPct;
@@ -164,6 +175,33 @@ export function PositionPnlChart({
 		);
 	}
 	const coarsePointer = useCoarsePointer();
+	const lastPoint = data[data.length - 1];
+	const averageCost =
+		Number(levels?.averageCost) ||
+		(lastPoint && lastPoint.pct !== null
+			? lastPoint.price / (1 + lastPoint.pct / 100)
+			: Number.NaN);
+	const levelPct = (price: string | null | undefined): number | null => {
+		if (!price || !Number.isFinite(averageCost) || averageCost <= 0) {
+			return null;
+		}
+		const parsed = Number(price);
+		if (!Number.isFinite(parsed) || parsed <= 0) return null;
+		return (parsed / averageCost - 1) * 100;
+	};
+	const levelLines = [
+		{
+			key: "zExit",
+			label:
+				levels?.zExitSigma !== null && levels?.zExitSigma !== undefined
+					? `Z-exit +${levels.zExitSigma.toFixed(1)}σ`
+					: "Z-exit",
+			price: levels?.zExitPrice ?? null,
+			pct: levelPct(levels?.zExitPrice),
+			color: "var(--warning)",
+			position: "insideTopRight" as const,
+		},
+	].filter((line): line is typeof line & { pct: number } => line.pct !== null);
 	return (
 		<div className="h-56 w-full">
 			<ResponsiveContainer width="100%" height="100%">
@@ -193,7 +231,10 @@ export function PositionPnlChart({
 						axisLine={false}
 						width={52}
 						tickMargin={4}
-						domain={pctDomain(data)}
+						domain={pctDomain(
+							data,
+							levelLines.map((line) => line.pct),
+						)}
 						tickFormatter={(value) => `${Number(value).toFixed(2)}%`}
 					/>
 					<Tooltip
@@ -214,6 +255,22 @@ export function PositionPnlChart({
 							fontSize: 11,
 						}}
 					/>
+					{levelLines.map((line) => (
+						<ReferenceLine
+							key={line.key}
+							y={line.pct}
+							stroke={line.color}
+							strokeOpacity={0.8}
+							strokeWidth={1}
+							strokeDasharray="3 4"
+							label={{
+								value: `${line.label} ${money(line.price)}`,
+								position: line.position,
+								fill: line.color,
+								fontSize: 10,
+							}}
+						/>
+					))}
 					<Area
 						type="monotone"
 						dataKey="pos"

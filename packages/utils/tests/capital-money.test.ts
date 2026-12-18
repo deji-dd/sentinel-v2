@@ -4,6 +4,7 @@ import {
 	addMoney,
 	cagrFromParPct,
 	formatMoney,
+	formatNavPerUnit,
 	formatScaledDecimal,
 	formatUnits,
 	maxDrawdownPct,
@@ -29,8 +30,13 @@ describe("capital money", () => {
 	});
 
 	test("rounds half-up on the last retained digit", () => {
-		expect(formatMoney(parseMoney("1.23455"))).toBe("1.2346");
-		expect(formatMoney(parseMoney("-1.23455"))).toBe("-1.2346");
+		expect(formatMoney(parseMoney("1.2345678901235"))).toBe("1.234567890124");
+		expect(formatMoney(parseMoney("-1.2345678901235"))).toBe("-1.234567890124");
+	});
+
+	test("formats the unit price at the six-decimal display standard", () => {
+		expect(formatNavPerUnit(parseMoney("1.00561422874"))).toBe("1.005614");
+		expect(formatNavPerUnit(parseMoney("1"))).toBe("1.000000");
 	});
 
 	test("supports fund-scale values", () => {

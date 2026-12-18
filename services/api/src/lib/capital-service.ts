@@ -73,10 +73,12 @@ import {
 	isCapitalSignalMode,
 } from "@sentinel/schemas";
 import {
+	allocateValue,
 	cadenceChangeNextPayoutAt,
 	cagrFromParPct,
 	CAPITAL_SIZING,
 	computeDeposit,
+	computeFeatures,
 	computeInvestorMetrics,
 	computeNav,
 	computeWithdrawal,
@@ -85,6 +87,7 @@ import {
 	divideRound,
 	floorToUtcBucket,
 	formatMoney,
+	formatNavPerUnit,
 	formatUnits,
 	type InvestorLedgerRow,
 	makeReferenceCode,
@@ -98,7 +101,6 @@ import {
 	parseUnits,
 	sharpeFromValues,
 	unitsForRedemption,
-	valueOfUnits,
 	xirrCashFlows,
 } from "@sentinel/utils";
 
@@ -301,7 +303,7 @@ async function loadPerformance(
 		.limit(limit);
 	return rows.reverse().map((row) => ({
 		capturedAtIso: row.capturedAt.toISOString(),
-		navPerUnit: row.navPerUnit,
+		navPerUnit: formatNavPerUnit(parseMoney(row.navPerUnit)),
 		returnPct: row.returnPct ?? 0,
 		aum: row.totalValue,
 		investorCount: row.investorCount,
@@ -589,6 +591,78 @@ async function loadHoldings(
 		.sort((a, b) => b.weightPct - a.weightPct);
 }
 
+interface ZExitLevel {
+	price: string;
+	sigma: number;
+}
+
+/**
+ * Current adaptive z-score exit price for each open stock, using the same
+ * rolling 20-daily-close mean/std and current quote as the engine.
+ */
+async function loadZExitLevels(
+	book: CapitalBook,
+	positions: Array<{ stockId: number; price: string }>,
+): Promise<Map<number, ZExitLevel>> {
+	const levels = new Map<number, ZExitLevel>();
+	if (positions.length === 0) return levels;
+	const config = await getCapitalConfig(book);
+	if (config.signalMode !== "reversal") return levels;
+	const stockIds = [...new Set(positions.map((position) => position.stockId))];
+	const cutoff = new Date(Date.now() - 120 * 86_400_000);
+	const daily = await db
+		.select({
+			stockId: capitalMarketCandles.stockId,
+			bucketStart: capitalMarketCandles.bucketStart,
+			open: capitalMarketCandles.open,
+			high: capitalMarketCandles.high,
+			low: capitalMarketCandles.low,
+			close: capitalMarketCandles.close,
+			shares: capitalMarketCandles.shares,
+		})
+		.from(capitalMarketCandles)
+		.where(
+			and(
+				eq(capitalMarketCandles.intervalMinutes, 1_440),
+				gte(capitalMarketCandles.bucketStart, cutoff),
+				inArray(capitalMarketCandles.stockId, stockIds),
+			),
+		)
+		.orderBy(desc(capitalMarketCandles.bucketStart));
+	const byStock = new Map<number, typeof daily>();
+	for (const row of daily) {
+		const list = byStock.get(row.stockId) ?? [];
+		if (list.length < 20) list.push(row);
+		byStock.set(row.stockId, list);
+	}
+	for (const position of positions) {
+		const rows = byStock.get(position.stockId);
+		if (!rows?.length) continue;
+		const features = computeFeatures({
+			stockId: position.stockId,
+			price: Number(position.price),
+			candles: rows.map((row) => ({
+				timestamp: row.bucketStart.getTime() / 1000,
+				open: Number(row.open),
+				high: Number(row.high),
+				low: Number(row.low),
+				close: Number(row.close),
+				shares: row.shares ?? null,
+			})),
+			regimeOn: true,
+		});
+		if (!features || features.sd20 <= 0) continue;
+		const sigma = config.reversalExitSigma;
+		const exit = features.sma20 + sigma * features.sd20;
+		if (!Number.isFinite(exit) || exit <= 0) continue;
+		levels.set(position.stockId, {
+			price: formatMoney(parseMoney(exit.toFixed(6))),
+			sigma,
+		});
+	}
+	return levels;
+}
+
 async function loadPositions(
 	book: CapitalBook,
 	stockMap: Map<number, { name: string; acronym: string }>,
@@ -616,7 +690,7 @@ async function loadPositions(
 		)
 		.where(eq(capitalPositions.book, book));
 
-	return rows
+	const mapped = rows
 		.filter(
 			(row) =>
 				row.shares > 0 && isDisclosable(row.stockId, latestFills, cutoff),
@@ -655,10 +729,35 @@ async function loadPositions(
 				stopPrice: showDollars ? row.stopPrice : null,
 				targetPrice: showDollars ? row.targetPrice : null,
 				peakPrice: showDollars ? row.peakPrice : null,
+				zExitPrice: null as string | null,
+				zExitSigma: null as number | null,
 				openedAtIso: iso(row.openedAt),
 			};
+		});
+	const zExits = showDollars
+		? await loadZExitLevels(
+				book,
+				mapped.map((position) => ({
+					stockId: position.stockId,
+					price: position.price,
+				})),
+			)
+		: new Map<number, ZExitLevel>();
+	return mapped
+		.map((position) => {
+			const zExit = zExits.get(position.stockId);
+			return {
+				...position,
+				zExitPrice: zExit?.price ?? null,
+				zExitSigma: zExit?.sigma ?? null,
+			};
 		})
-		.sort((a, b) => b.weightPct - a.weightPct);
+		.sort((a, b) => {
+			const aPct = a.unrealizedPnlPct ?? Number.NEGATIVE_INFINITY;
+			const bPct = b.unrealizedPnlPct ?? Number.NEGATIVE_INFINITY;
+			if (aPct !== bPct) return bPct - aPct;
+			return b.weightPct - a.weightPct;
+		});
 }
 
 /**
@@ -672,7 +771,7 @@ async function loadPositions(
  */
 async function loadLotXirrFlows(
 	lots: ReadonlyArray<{ id: string; units: string }>,
-	navPerUnit: bigint,
+	nav: { navPerUnit: bigint; totalValue: bigint; units: bigint },
 	now: Date,
 ): Promise<Map<string, Array<{ at: Date; amount: number }>>> {
 	const ledger = await getCapitalLotLedgerRows(lots.map((lot) => lot.id));
@@ -695,7 +794,11 @@ async function loadLotXirrFlows(
 			lot.id,
 			xirrCashFlows({
 				rows,
-				terminalValue: valueOfUnits(navPerUnit, parseUnits(lot.units)),
+				terminalValue: allocateValue(
+					nav.totalValue,
+					nav.units,
+					parseUnits(lot.units),
+				),
 				now,
 			}),
 		);
@@ -705,7 +808,7 @@ async function loadLotXirrFlows(
 
 async function loadPublicInvestors(
 	book: CapitalBook,
-	navPerUnit: bigint,
+	nav: { navPerUnit: bigint; totalValue: bigint; units: bigint },
 	showDollars = true,
 ): Promise<CapitalPublicInvestor[]> {
 	// Public rows carry metrics only (no name), so they are anonymous by
@@ -734,7 +837,7 @@ async function loadPublicInvestors(
 	const now = new Date();
 	const flowsByLot = await loadLotXirrFlows(
 		lots.filter((lot) => lot.status === "active"),
-		navPerUnit,
+		nav,
 		now,
 	);
 
@@ -761,7 +864,9 @@ async function loadPublicInvestors(
 				const metrics = computeInvestorMetrics({
 					principal: parseMoney(lot.principal),
 					units: parseUnits(lot.units),
-					navPerUnit,
+					navPerUnit: nav.navPerUnit,
+					fundValue: nav.totalValue,
+					fundUnits: nav.units,
 					cumulativePayouts: parseMoney(lot.cumulativePayouts),
 					cumulativeFees: parseMoney(lot.cumulativeFees),
 					openedAt: lot.openedAt,
@@ -977,6 +1082,8 @@ async function buildPositionPnlHistory(
 		openedAtIso: null,
 		entryPrice: null,
 		currentPrice: null,
+		zExitPrice: null,
+		zExitSigma: null,
 		sampled: false,
 		points: [],
 		warnings: [warning],
@@ -1104,12 +1211,74 @@ async function buildPositionPnlHistory(
 		}
 	}
 
+	// The z-score exit is not frozen on the buy: it moves with the rolling
+	// 20-day mean and standard deviation. Recompute the current +exitSigma
+	// price so the desk can see how far the position is from that exit.
+	let zExitPrice: string | null = null;
+	let zExitSigma: number | null = null;
+	if (mode === "admin") {
+		const config = await getCapitalConfig(book);
+		if (config.signalMode === "reversal") {
+			const [latest] = await db
+				.select({ price: capitalMarketLatest.price })
+				.from(capitalMarketLatest)
+				.where(eq(capitalMarketLatest.stockId, stockId))
+				.limit(1);
+			const daily = await db
+				.select({
+					bucketStart: capitalMarketCandles.bucketStart,
+					open: capitalMarketCandles.open,
+					high: capitalMarketCandles.high,
+					low: capitalMarketCandles.low,
+					close: capitalMarketCandles.close,
+					shares: capitalMarketCandles.shares,
+				})
+				.from(capitalMarketCandles)
+				.where(
+					and(
+						eq(capitalMarketCandles.stockId, stockId),
+						eq(capitalMarketCandles.intervalMinutes, 1_440),
+					),
+				)
+				.orderBy(desc(capitalMarketCandles.bucketStart))
+				.limit(20);
+			const price = Number(
+				latest?.price ??
+					displayPoints[displayPoints.length - 1]?.price ??
+					Number.NaN,
+			);
+			const sigma = config.reversalExitSigma;
+			const features = computeFeatures({
+				stockId,
+				price,
+				candles: daily.map((row) => ({
+					timestamp: row.bucketStart.getTime() / 1000,
+					open: Number(row.open),
+					high: Number(row.high),
+					low: Number(row.low),
+					close: Number(row.close),
+					shares: row.shares ?? null,
+				})),
+				regimeOn: true,
+			});
+			if (features && features.sd20 > 0) {
+				const zExit = features.sma20 + sigma * features.sd20;
+				if (Number.isFinite(zExit) && zExit > 0) {
+					zExitPrice = formatMoney(parseMoney(zExit.toFixed(6)));
+					zExitSigma = sigma;
+				}
+			}
+		}
+	}
+
 	return {
 		...identity,
 		success: true,
 		openedAtIso: openedAt.toISOString(),
 		entryPrice,
 		currentPrice: displayPoints[displayPoints.length - 1]?.price ?? null,
+		zExitPrice,
+		zExitSigma,
 		sampled,
 		points: displayPoints,
 		warnings,
@@ -1229,7 +1398,7 @@ export async function getCapitalSummary(book: CapitalBook): Promise<{
 			daysRunning: days,
 			aum: formatMoney(nav.totalValue),
 			positionsValue: formatMoney(nav.positionsValue),
-			navPerUnit: formatMoney(nav.navPerUnit),
+			navPerUnit: formatNavPerUnit(nav.navPerUnit),
 			unitsOutstanding: formatUnits(nav.units),
 			investedCapital: invested,
 			cash: formatMoney(nav.cash),
@@ -1264,7 +1433,7 @@ export async function getCapitalPublicOverview(
 			granularity,
 		),
 		loadPublicClosedBook(book, stockMap, disclosure.cutoff, showDollars),
-		loadPublicInvestors(book, nav.navPerUnit, showDollars),
+		loadPublicInvestors(book, nav, showDollars),
 	]);
 
 	return {
@@ -1366,6 +1535,8 @@ export async function getInvestorPortfolio(
 	investorId: string,
 	shared?: {
 		navPerUnit: bigint;
+		totalValue: bigint;
+		units: bigint;
 		performance: CapitalPerformancePoint[];
 	},
 ): Promise<CapitalInvestorPortfolio> {
@@ -1425,11 +1596,9 @@ export async function getInvestorPortfolio(
 		)
 		.orderBy(desc(capitalWithdrawalRequests.requestedAt));
 
-	const { nav } = shared
-		? { nav: { navPerUnit: shared.navPerUnit } }
-		: await loadNav(book);
+	const nav = shared ?? (await loadNav(book)).nav;
 	const now = new Date();
-	const flowsByLot = await loadLotXirrFlows(lots, nav.navPerUnit, now);
+	const flowsByLot = await loadLotXirrFlows(lots, nav, now);
 	const investorView = toInvestorView(investor, contacts);
 	const lotViews: CapitalLotView[] = lots.map((lot) => {
 		const principal = parseMoney(lot.principal);
@@ -1438,6 +1607,8 @@ export async function getInvestorPortfolio(
 			principal,
 			units,
 			navPerUnit: nav.navPerUnit,
+			fundValue: nav.totalValue,
+			fundUnits: nav.units,
 			cumulativePayouts: parseMoney(lot.cumulativePayouts),
 			cumulativeFees: parseMoney(lot.cumulativeFees),
 			openedAt: lot.openedAt,
@@ -1457,8 +1628,8 @@ export async function getInvestorPortfolio(
 			payoutMode: lot.payoutMode === "reinvest" ? "reinvest" : "cash",
 			principal: lot.principal,
 			units: lot.units,
-			navAtDeposit: lot.navAtDeposit,
-			highWaterNav: lot.highWaterNav,
+			navAtDeposit: formatNavPerUnit(parseMoney(lot.navAtDeposit)),
+			highWaterNav: formatNavPerUnit(parseMoney(lot.highWaterNav)),
 			currentValue: formatMoney(metrics.currentValue),
 			profit: formatMoney(metrics.currentValue - principal),
 			totalProfit: formatMoney(metrics.totalProfit),
@@ -1628,7 +1799,12 @@ export async function getInvestorPortfolios(
 
 	const { nav } = await loadNav(book);
 	const performance = await loadPerformance(book, 90);
-	const shared = { navPerUnit: nav.navPerUnit, performance };
+	const shared = {
+		navPerUnit: nav.navPerUnit,
+		totalValue: nav.totalValue,
+		units: nav.units,
+		performance,
+	};
 	const results = await Promise.all(
 		linked.map(async (entry) => ({
 			role: entry.role,
@@ -1911,7 +2087,7 @@ export async function createDepositLot(input: {
 
 		return {
 			investmentId: investment.id,
-			navPerUnit: formatMoney(deposit.navPerUnit),
+			navPerUnit: formatNavPerUnit(deposit.navPerUnit),
 		};
 	});
 }
@@ -2609,7 +2785,7 @@ export async function getCapitalAdminOverview(
 
 	const { nav } = await loadNav(book);
 	const now = new Date();
-	const flowsByLot = await loadLotXirrFlows(lots, nav.navPerUnit, now);
+	const flowsByLot = await loadLotXirrFlows(lots, nav, now);
 	const investorRows: CapitalInvestorAdminRow[] = investors.map((investor) => {
 		const investorLots = lots.filter((lot) => lot.investorId === investor.id);
 		const investorContacts = contacts.filter(
@@ -2630,6 +2806,8 @@ export async function getCapitalAdminOverview(
 				principal: parseMoney(lot.principal),
 				units: parseUnits(lot.units),
 				navPerUnit: nav.navPerUnit,
+				fundValue: nav.totalValue,
+				fundUnits: nav.units,
 				cumulativePayouts: parseMoney(lot.cumulativePayouts),
 				cumulativeFees: parseMoney(lot.cumulativeFees),
 				openedAt: lot.openedAt,

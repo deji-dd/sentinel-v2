@@ -912,7 +912,7 @@ describe("capital API", () => {
 			};
 		};
 		expect(body.intent.frequency).toBe("weekly");
-		expect(body.intent.expectedAmount).toBe("5000000.000000");
+		expect(body.intent.expectedAmount).toBe("5000000.000000000000");
 		expect(body.intent.referenceCode.startsWith("DEP-")).toBe(true);
 	});
 

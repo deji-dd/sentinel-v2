@@ -28,7 +28,7 @@ import {
  * helpers in `@sentinel/utils` before a value is persisted.
  */
 
-const money = (name: string) => numeric(name, { precision: 38, scale: 6 });
+const money = (name: string) => numeric(name, { precision: 38, scale: 12 });
 const unit = (name: string) => numeric(name, { precision: 30, scale: 10 });
 const price = (name: string) => numeric(name, { precision: 24, scale: 6 });
 

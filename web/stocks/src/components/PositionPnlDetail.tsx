@@ -119,13 +119,22 @@ export function PositionPnlDetail({
 						<div className="h-56 w-full animate-pulse rounded bg-muted" />
 					}
 				>
-					<PositionPnlChart points={history.points} />
+					<PositionPnlChart
+						points={history.points}
+						levels={{
+							averageCost: position.averageCost,
+							zExitPrice: history.zExitPrice,
+							zExitSigma: history.zExitSigma,
+						}}
+					/>
 				</Suspense>
 			</div>
 			<p className="mt-2 text-[11px] text-muted-foreground">
 				{history.sampled
-					? "Marked to market from the stock's 1-minute closes and the position's fills (average cost), sampled evenly so long-lived positions stay light. The dashed line is break-even ($0)."
-					: "Marked to market each minute from the stock's 1-minute closes and the position's fills (average cost). The dashed line is break-even ($0)."}
+					? "Marked to market from the stock's 1-minute closes and the position's fills (average cost), sampled evenly so long-lived positions stay light."
+					: "Marked to market each minute from the stock's 1-minute closes and the position's fills (average cost)."}{" "}
+				Dashed lines mark break-even and the current adaptive z-score exit when
+				reversal mode is active.
 			</p>
 		</div>
 	);

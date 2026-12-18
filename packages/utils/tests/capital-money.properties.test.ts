@@ -5,6 +5,7 @@ import * as fc from "fast-check";
 import {
 	absMoney,
 	formatMoney,
+	MONEY_SCALE,
 	mulBps,
 	navFromValueUnits,
 	parseMoney,
@@ -93,10 +94,9 @@ describe("money arithmetic invariants", () => {
 	test("fractional basis points are exact, not truncated", () => {
 		fc.assert(
 			fc.property(fc.integer({ min: 0, max: 100_000 }), (hundredths) => {
-				// $10,000 × (hundredths/100) bps = hundredths/100 dollars,
-				// i.e. hundredths × 100 in scaled money units.
+				// $10,000 × (hundredths/100) bps = hundredths/100 dollars.
 				const fee = mulBps(parseMoney("10000"), hundredths / 100);
-				return fee === BigInt(hundredths) * 100n;
+				return fee === BigInt(hundredths) * (MONEY_SCALE / 100n);
 			}),
 		);
 	});
