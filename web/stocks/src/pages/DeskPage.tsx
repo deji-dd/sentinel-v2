@@ -70,7 +70,13 @@ import {
 	tctDate,
 	tctTime,
 } from "../lib/api";
-import { calmarDisplay, riskRatioTone } from "../lib/kpi";
+import {
+	CAGR_BANDS,
+	CALMAR_BANDS,
+	calmarDisplay,
+	kpiBandTone,
+	SHARPE_BANDS,
+} from "../lib/kpi";
 import { useCapitalLive } from "../lib/live";
 import {
 	loadChartDetails,
@@ -585,14 +591,12 @@ function DeskBook({ book }: { book: Book }) {
 							label="CAGR"
 							value={pct(summary.cagrSinceInceptionPct)}
 							hint={cagrHint}
-							tone={
-								shortTrackRecord
-									? "warning"
-									: (summary.cagrSinceInceptionPct ?? 0) >= 0
-										? "success"
-										: "danger"
-							}
-							help={`Compound annual growth rate: the steady yearly rate that would turn $1.00 into today's unit price. It compounds, so it is comparable across different time spans and matches how the strategy's backtests are quoted. Under ${CAPITAL_SHORT_TRACK_DAYS} days the record is too short to trust, so it is labelled short rather than hidden.`}
+							tone={kpiBandTone(
+								summary.cagrSinceInceptionPct,
+								shortTrackRecord,
+								CAGR_BANDS,
+							)}
+							help={`Compound annual growth rate: the steady yearly rate that would turn $1.00 into today's unit price. It compounds, so it is comparable across different time spans and matches how the strategy's backtests are quoted. Rough bands, relative to the strategy's 5.5-year backtest: below 10% weak, 10–15% decent, 15–20% good, above 20% excellent. Under ${CAPITAL_SHORT_TRACK_DAYS} days the record is too short to trust, so it is labelled short rather than hidden.`}
 						/>
 						<StatCard
 							label="Max drawdown"
@@ -604,18 +608,19 @@ function DeskBook({ book }: { book: Book }) {
 							label="Sharpe"
 							value={ratio(summary.sharpeSinceInception)}
 							hint={sharpeHint}
-							tone={riskRatioTone(
+							tone={kpiBandTone(
 								summary.sharpeSinceInception,
 								shortTrackRecord,
+								SHARPE_BANDS,
 							)}
-							help="How much return the fund earned per unit of ups-and-downs (volatility), annualized with no risk-free rate. Higher is better. Rough bands: below 1 is weak, 1–2 is decent, 2–3 is good, above 3 is excellent. A short track record flatters it, so read it together with days running."
+							help="How much return the fund earned per unit of ups-and-downs (volatility), annualized with no risk-free rate. Higher is better. Rough bands, relative to this game rather than real-world funds: below 3 weak, 3–4.5 decent, 4.5–6 good, above 6 excellent. The 5.5-year backtest scores about 5.6 and the equal-weight index about 3.5; a short track record flatters it, so read it together with days running."
 						/>
 						<StatCard
 							label="Calmar"
 							value={ratio(calmar)}
 							hint={calmarHint}
-							tone={riskRatioTone(calmar, shortTrackRecord)}
-							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Above 1 means the yearly return beats the worst fall; above 3 is strong. It jumps around when the drawdown is tiny, which a young fund's often is, so it is only shown once the drawdown is meaningful."
+							tone={kpiBandTone(calmar, shortTrackRecord, CALMAR_BANDS)}
+							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Rough bands, relative to the strategy's 5.5-year backtest: below 5 weak, 5–10 decent, 10–15 good, above 15 excellent. It jumps around when the drawdown is tiny, which a young fund's often is, so it is only shown once the drawdown is meaningful."
 						/>
 						<StatCard
 							label="Distributions"
