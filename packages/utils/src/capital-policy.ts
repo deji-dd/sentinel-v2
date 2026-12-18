@@ -217,6 +217,14 @@ export type CapitalSellOrderInvalidReason =
  */
 export const SELL_SOFT_INVALID_CHECKS = 3;
 
+/**
+ * Consecutive soft-invalid checks before a buy alert is withdrawn. The entry
+ * score is a threshold on a moving price, so a sub-cent move near the cutoff
+ * can flip eligibility off and on; the same grace the sell side gets keeps a
+ * flicker from cancelling an order the owner is in the middle of executing.
+ */
+export const BUY_SOFT_INVALID_CHECKS = 3;
+
 export interface SellSoftInvalidationDecision {
 	/** True once the order should be expired and its alert cancelled. */
 	expire: boolean;
@@ -242,6 +250,28 @@ export function advanceSellSoftInvalidation(input: {
 	}
 	const next = Math.max(0, input.priorCount) + 1;
 	const required = input.requiredChecks ?? SELL_SOFT_INVALID_CHECKS;
+	if (next < required) return { expire: false, count: next };
+	return { expire: true, count: 0 };
+}
+
+/**
+ * Applies one revalidation check to the soft-invalidation counter for a buy
+ * order. Only `signal_ineligible` gets the grace period; price and position
+ * reasons are hard invalidations and expire immediately. A still-valid check
+ * resets the counter.
+ */
+export function advanceBuySoftInvalidation(input: {
+	valid: boolean;
+	reason: CapitalBuyOrderInvalidReason | null;
+	priorCount: number;
+	requiredChecks?: number;
+}): SellSoftInvalidationDecision {
+	if (input.valid) return { expire: false, count: 0 };
+	if (input.reason !== "signal_ineligible") {
+		return { expire: true, count: 0 };
+	}
+	const next = Math.max(0, input.priorCount) + 1;
+	const required = input.requiredChecks ?? BUY_SOFT_INVALID_CHECKS;
 	if (next < required) return { expire: false, count: next };
 	return { expire: true, count: 0 };
 }

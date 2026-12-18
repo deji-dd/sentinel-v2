@@ -41,6 +41,7 @@ import type {
 } from "@sentinel/schemas";
 import { tornApi } from "@sentinel/torn-api";
 import {
+	advanceBuySoftInvalidation,
 	advanceSellSoftInvalidation,
 	CAPITAL_CONFIDENCE,
 	CAPITAL_ENTRY_STOP,
@@ -1294,6 +1295,7 @@ const OPEN_ORDER_STATUSES = [
  * `advanceSellSoftInvalidation` in `@sentinel/utils`.
  */
 const sellSoftInvalidCount = new Map<string, number>();
+const buySoftInvalidCount = new Map<string, number>();
 
 function describeBuyInvalidation(
 	reason: CapitalBuyOrderInvalidReason | null,
@@ -1489,6 +1491,11 @@ async function revalidateBuyOrders(input: {
 			buyOrderAlertState.delete(key);
 		}
 	}
+	for (const key of buySoftInvalidCount.keys()) {
+		if (key.startsWith(`${input.book}:`) && !openBuyKeys.has(key)) {
+			buySoftInvalidCount.delete(key);
+		}
+	}
 
 	for (const order of input.openOrders) {
 		if (order.side !== "buy") continue;
@@ -1507,6 +1514,28 @@ async function revalidateBuyOrders(input: {
 		});
 
 		if (!validity.valid) {
+			// Soft invalidation: the entry score sits on a price threshold, so a
+			// tiny move can flip eligibility off and on. Hold the alert for a
+			// few consecutive checks while the lease keeps rolling, giving the
+			// owner time to execute and the Torn fill log time to arrive. Price
+			// and position invalidations remain immediate.
+			const softInvalid = advanceBuySoftInvalidation({
+				valid: validity.valid,
+				reason: validity.reason,
+				priorCount: buySoftInvalidCount.get(key) ?? 0,
+			});
+			if (!softInvalid.expire) {
+				buySoftInvalidCount.set(key, softInvalid.count);
+				await db
+					.update(capitalOrders)
+					.set({
+						expiresAt: new Date(input.now.getTime() + input.orderLeaseMs),
+						updatedAt: input.now,
+					})
+					.where(eq(capitalOrders.id, order.id));
+				continue;
+			}
+			buySoftInvalidCount.delete(key);
 			await db
 				.update(capitalOrders)
 				.set({
@@ -1575,6 +1604,7 @@ async function revalidateBuyOrders(input: {
 		}
 
 		// Still a valid entry: roll the lease and refresh the message.
+		buySoftInvalidCount.delete(key);
 		await db
 			.update(capitalOrders)
 			.set({
