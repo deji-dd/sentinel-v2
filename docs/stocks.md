@@ -4,12 +4,12 @@ Managed Torn City stock trading fund. Code prefix: `capital`. Host: `stocks.blas
 
 ## Surfaces
 
-- `/` — public fund page for the live book: the **unit price**, completed trades with their realized return, the closed positions and the fee schedule. Eight at-a-glance stats (Amount Invested/private, unit price, unit price return, CAGR, max drawdown, Sharpe, Calmar and distributions), each with a plain-language tooltip, plus a unit-price history chart (Minute 24h / Hourly 7d / Daily tabs, Hourly by default, with a persisted **Details** toggle that overlays a moving average, blue-toned high/low markers and a drawdown strip (the drawdown strip has its own hover tooltip)). Below the `sm` breakpoint the closed-positions and investors tables render as two-line lists (ticker tag first, long names truncated, figures on a second line) instead of horizontally scrolling tables, and both charts use numeric time axes with thinned short ticks so the full range fits the viewport without scrolling or squashing. The CAGR card is always shown; under `CAPITAL_SHORT_TRACK_DAYS` (30) it carries a "Short track record · N days" warning rather than being withheld. Sharpe and Calmar are toned as warnings while the track record is short, and Calmar shows a dash until max drawdown reaches `CAPITAL_CALMAR_MIN_DRAWDOWN_PCT` (0.5%). The selected chart granularity and Details toggle persist in `localStorage`; help tips open as tap disclosures and chart tooltips use click triggers on coarse-pointer devices. Recent trades are no longer shown on the public page, and the former `/v2/capital/public/trades` endpoint has been removed. The retired `/paper` link redirects here. The shareable card at `https://stocks.blasted-labs.tech/card.png` (or `/card.svg`, `?theme=dark|light`) on the stocks host, with the canonical API paths `/v2/capital/public/card.png|svg` as the origin, shows the unit price, since-inception return, CAGR, max drawdown, Sharpe, Calmar, investor count and a daily unit-price sparkline — never cash figures. SVG and PNG revalidate every load (`no-cache` plus an ETag hashed from the rendered SVG) and the rendered SVG is memoized in-process for 30s; forums that cache hotlinked images still need a changing `?v=` query to refetch. Forums and Discord should embed the PNG, since neither renders SVG inline.
+- `/` — public fund page for the live book: the **unit price**, completed trades with their realized return, the closed positions and the fee schedule. Eight at-a-glance stats (Amount Invested/private, unit price, unit price return, CAGR, max drawdown, Sharpe, Calmar and distributions), each with a plain-language tooltip, plus a unit-price history chart (Minute 24h / Hourly 7d / Daily tabs, Hourly by default, with a persisted **Details** toggle that overlays a moving average, blue-toned high/low markers and a drawdown strip (the drawdown strip has its own hover tooltip)). Below the `sm` breakpoint the closed-positions and investors tables render as two-line lists (ticker tag first, long names truncated, figures on a second line) instead of horizontally scrolling tables, and both charts use numeric time axes with thinned short ticks so the full range fits the viewport without scrolling or squashing. The CAGR card is always shown; under `CAPITAL_SHORT_TRACK_DAYS` (30) it carries a "Short track record · N days" warning rather than being withheld. Sharpe and Calmar are toned as warnings while the track record is short, and Calmar shows a dash until max drawdown reaches `CAPITAL_CALMAR_MIN_DRAWDOWN_PCT` (0.5%). The selected chart granularity and Details toggle persist in `localStorage`; help tips open as viewport-clamped tap popovers and chart tooltips use click triggers on coarse-pointer devices. Recent trades are no longer shown on the public page, and the former `/v2/capital/public/trades` endpoint has been removed. The retired `/paper` link redirects here. The shareable card at `https://stocks.blasted-labs.tech/card.png` (or `/card.svg`, `?theme=dark|light`) on the stocks host, with the canonical API paths `/v2/capital/public/card.png|svg` as the origin, shows the unit price, since-inception return, CAGR, max drawdown, Sharpe, Calmar, investor count and a daily unit-price sparkline — never cash figures. SVG and PNG revalidate every load (`no-cache` plus an ETag hashed from the rendered SVG) and the rendered SVG is memoized in-process for 30s; forums that cache hotlinked images still need a changing `?v=` query to refetch. Forums and Discord should embed the PNG, since neither renders SVG inline.
 
 Public disclosure is **rates only**, a fixed policy in code rather than a setting: unit price, returns, drawdown, Sharpe/Calmar, percentages and the fee schedule are shown, but AUM, invested capital, cash, position sizes/cost basis/stops and targets, per-lot dollars, trade notionals and per-position P/L charts are withheld. The public book publishes **only completed trades**: open positions and entry fills are never shown. A trade appears once its position has fully closed and the closing fill is older than 24 hours; all active funded live investors (operator, personal and faction) are listed anonymously by return only, with names, contacts and payout settings withheld; the "Closed positions" section shows realized return as a percentage of total buy cost, the public overview's `trades` payload contains only those closing fills, and the P/L history endpoint serves closed terms only. The page states this in plain language. Paper is an internal fixture and keeps full disclosure. There is no public entry/exit signal registration — shipping the live order flow as a subscription would both erase the delayed-disclosure protection and, as an automated trading service, run against Torn's automation rules.
 
 - `/portfolio` — Discord-authenticated investor view: lots, payouts, withdrawals, and personal alert preferences (payout notices and total-return milestones, both on by default). One account can hold several portfolios at once — personal lots, a faction it administers, an operator position — and a portfolio selector switches between them; the lots, payout history, withdrawal form and alert preferences all follow the selection. Personal alerts link back here. A **Send test alert** button DMs the signed-in user through the same path real alerts use, so anyone can check the bot can reach them. Below `sm` the payout history renders as two-line list rows (status + due date, gross/fee/net) instead of a scrolling table, matching the public page. The fund-performance chart pins the viewer's first deposit ("You started") and later deposits as dated markers.
-- `/desk` — owner/admin desk for the live book. It carries everything the public page withholds: cash/deployed/portfolio/retained-fee cards, the eight public performance cards, the shareable card links, a unit-price history chart (Minute/Hourly/Daily, fed by `/v2/capital/admin/:book/performance`, same Details toggle), open positions with frozen stops/targets and an expandable unrealized P/L chart (`/v2/capital/admin/:book/positions/:stockId/pnl-history`, unfiltered and open-term aware, unlike the public endpoint), closed positions, the full investor table (principal, value, profit, XIRR plus cadence/payout controls), investor creation (including faction investors with several admin contacts), contact management, deposits, payouts and withdrawals. Investor and contact forms ask only for Torn/faction IDs; display names are resolved from Torn (falling back to ID labels), and contacts require a Torn ID. The Open orders card (accept/cancel actions and their API endpoints) and Settings card (and its save endpoint) were removed; the fee schedule is shown read-only under "How the fund works". Below `sm` the positions, investors, closed-positions and recent-trades tables render as two-line lists. The retired `/desk/paper` link redirects here.
+- `/desk` — owner/admin desk for the live book. It carries everything the public page withholds: cash/deployed/portfolio/retained-fee cards, the eight public performance cards, the shareable card links, a unit-price history chart (Minute/Hourly/Daily, fed by `/v2/capital/admin/:book/performance`, same Details toggle), open positions with frozen stops/targets and an expandable unrealized P/L chart (`/v2/capital/admin/:book/positions/:stockId/pnl-history`, unfiltered and open-term aware, unlike the public endpoint), closed positions, the full investor table (principal, value, profit, XIRR plus cadence/payout controls), investor creation (including faction investors with several admin contacts), contact management, deposits, payouts and withdrawals. Investor and contact forms ask only for Torn/faction IDs; display names are resolved from Torn (falling back to ID labels), and contacts require a Torn ID. The Open orders card (accept/cancel actions and their API endpoints) and Settings card (and its save endpoint) were removed; the fee schedule is shown read-only under "How the fund works". Below `sm` the positions, investors, closed-positions and recent-trades tables render as multi-line lists (the closed-position list keeps ticker/name, return, dates, exit and realized P/L on separate wrapping rows). The retired `/desk/paper` link redirects here.
 
 The app lives in `web/stocks`. The API serves it by `Host` header from `services/api/src/middleware/static-spa.ts`; DNS/TLS for the subdomain is an external deployment prerequisite.
 
@@ -112,25 +112,40 @@ the six buy candidates that used to receive an identical 12.5% now receive
 Two units are easy to conflate and worth stating plainly:
 
 - **z-score** is `(price − SMA20) / σ20` over the last 20 daily closes. It is a volatility-normalised distance from the stock's own recent mean, not a percentage move: a quiet stock can be 1.25σ below its mean at −0.8%, a noisy one at −6%. The engine buys at z ≤ −1.25 and exits at z ≥ +1.
-- **R** is the initial risk per share, `entry price − frozen stop price`. It is not a fixed 2% target. Because the stop is `clamp(2.5 × ATR, 2%, 2.5%)` and Torn's daily ATR is ~0.55%, 2.5 × ATR ≈ 1.4% is below the floor, so the 2% floor binds for most names — hence 1R ≈ 2% of the entry price, +2R ≈ +4%, and −1R is the stop. With a 7–12% NAV position that is roughly 0.14–0.25% of the fund per trade, which is why the 0.5% `risk_per_trade_pct` never binds.
+- **R** is the initial risk per share, `entry price − frozen stop price`. It is not a fixed 2% target. Because the stop is `clamp(2.5 × ATR, 2%, 2.5%)` and Torn's daily ATR is ~0.55%, 2.5 × ATR ≈ 1.4% is below the floor, so the 2% floor binds for most names — hence 1R ≈ 2% of the entry price, +2R ≈ +4%, and −1R is the stop. With a 4–12% NAV position that is roughly 0.08–0.25% of the fund per trade, which is why the 0.5% `risk_per_trade_pct` never binds.
 
 Position count and per-name weight are **code-level policy**, not dashboard
 settings (`packages/utils/src/capital-policy.ts`):
 
-- **7 to 12 slots, scaled with NAV.** At inception the book runs 7 slots at a
-  12% per-name cap (7 × 12% = 84%, under the 85% equity cap). As NAV grows the
-  slot count grows with it — one slot per ~1/7th growth over the first funded
-  snapshot — up to 12. The per-name cap falls to `min(12%, 85% / slots)`
-  (7.08% at 12 slots), so the book still fits under the equity cap.
-  `capitalSlotPolicy` in `packages/utils/src/capital-policy.ts` owns the rule.
-  The anchor is the first non-zero NAV snapshot, not a hard-coded dollar
-  amount, so a later deposit adds slots instead of diluting the existing
-  positions while the new cash sits idle. The old fixed 7-slot cap could not
-  absorb new capital at all; a fixed 12 × 12.5% = 150% was capped at ~6–7
-  positions by `max_equity_pct`, leaving the other five slots decorative.
-- The per-name cap is the hard 12%; the effective cap for a cycle is the slot
-  policy value. Confidence sizing derives its base from that cap, so the
-  strongest signal still reaches the cap and a weak one uses a third of it.
+- **No position-count cap; the exposure budget is the limit.** At most 85% of
+  NAV may be invested and no single name may exceed 12%. Full-size positions
+  therefore number about seven (7 × 12% = 84%), but confidence-sized positions
+  can be smaller, so the book may hold more than seven names. A deposit simply
+  leaves more room under the 85% cap: the engine keeps adding non-duplicate
+  names while free cash and the budget allow. It never opens a second position
+  in a stock that already has an open position or a buy order. The old 7–12
+  slot ladder grew slots with NAV only until 12; past that ceiling a deposit
+  stayed in cash and triggered the idle-cash alert.
+  The corrected prod-candle replay (35 stocks, 70,591 daily bars, 2021-04-15 to
+  2026-12-18, at the prod entry threshold of −1.25σ) puts this variant at
+  19.94% CAGR / 5.57 Sharpe / 1.16% max drawdown / 78.4% win / +0.42R over
+  2,305 trades at 74.7% average deployment. The old 7-slot baseline at the
+  same entry threshold is 20.38% / 5.80 / 1.18% / 79.4% / +0.50R over 1,507
+  trades at 66.1% deployment; the 10- and 12-slot variants fall to 17.08% and
+  15.15% CAGR. Removing the cap trades a little CAGR and average R for
+  meaningfully more deployment. The harness previously converted money at
+  10^4 while the ledger is scaled at 10^12, which silently made every variant
+  trade nothing; fixed in `scripts/capital-ladder-backtest.ts`.
+  Under the same no-cap rule the tactic comparison is: reversal −1.25 (live)
+  19.94% CAGR / 5.57 Sharpe / 1.16% max DD; reversal −1.5 20.34% / 5.71 /
+  1.37%; reversal score 72 20.04% / 5.64 / 1.14%; dual 19.82% / 5.49 / 1.29%;
+  flow-tilt 19.70% / 5.50 / 1.32%; FLOW ≥+2% 14.41% / 4.05 / 1.68%. A daily-bar
+  momentum proxy is far worse (−23.45% CAGR / −11.68 Sharpe), but live momentum
+  scores hourly features, so this daily replay is not a like-for-like measure
+  of that mode. Reversal variants still occupy the top of the table.
+- The per-name cap is the hard 12%. Confidence sizing derives its base from
+  that cap (8%), so the strongest signal still reaches the cap and a weak one
+  uses a third of it.
 - Entry stop = `clamp(2.5 × ATR, 2%, 2.5%)`. Torn daily ATR is ~0.55%, so the 2%
   floor binds for most names. The stop, target and **initial risk are frozen on
   the position at entry** (`capital_positions.stop_price/target_price/entry_price`);
@@ -143,13 +158,12 @@ settings (`packages/utils/src/capital-policy.ts`):
   "peak" from the 30-day high, which could be a pre-entry price and trigger a
   trail on a position that never made a new high.
 - Time stop after 20 days without +1R.
-- Confidence sizing: `0.5 + score/100` → 0.5–1.5× on a base of `slot cap / 1.5`
+- Confidence sizing: `0.5 + score/100` → 0.5–1.5× on a base of `per-name cap / 1.5`
   (8% when the cap is 12%). The entry floor is 65, so the _effective_ range is
   1.15–1.5× of that base, not the full 0.5–1.5× it implies at score 0.
   Rescaling over 65–100 was tested and rejected: it cuts deployment to ~40% of
   NAV and CAGR from 18.3% to 10.5% because the low-score names it halves are
-  still profitable. At 12 slots the base falls with the cap, so the confidence
-  spread is preserved instead of being clipped by the per-name cap.
+  still profitable.
 - The thesis (z-score) exit is **not** gated behind +1R. Gating it was tested:
   average R rises from +0.49 to +0.63, but CAGR falls from 18.3% to 16.0% and
   the 20-day time stops go from 121 to 372. The early z-exit is where the
@@ -266,7 +280,7 @@ Buy fields add **Signal** (z, RSI, 7-day share flow), **Score parts** (stretch/f
 
 **Personal alerts.** Investors receive their own DMs via `capital_personal_alert`: a payout notice when an obligation becomes due and another when it is paid (cash or compounded), plus total-return milestone crossings at +10/+25/+50% and −10/−20%. The opt-in daily digest includes the investor's XIRR (money-weighted) alongside total return. Recipients resolve from `capital_access`, the primary contact, the `tornUsers` cache, then a live Torn `/user` lookup of `discord.discordID` (the API's `resolveTornUser` had been reading `discord_id` and is fixed). Paper-book personal alerts exist only in test environments and go to the owner, silenced by the same `alertsEnabled` mute as every other paper message. `/portfolio` has per-category toggles; both categories default on. Every embed carries an **Open portfolio** button. A rejected DM (`50007`/`50278`) is recorded in `capital_alert_delivery`; `/portfolio` then shows resolution steps with a bot-DM deep link and a Discord privacy-settings link. The flag clears on the next successful delivery, so the hint is self-healing.
 
-Beyond trades and risk, `stocks:alerts` sends `insight` alerts for the live book: a new unit-price high/low (beating the old extreme by at least 0.02%), a ±0.05% 1-hour or ±0.15% 1-day move, since-inception return crossings at +1/+2/+5/+10% and −1/−2/−5%, 0.5/1/2% drawdowns from the all-time high, idle cash below 50% deployed and a position above 15% of NAV. The thresholds are calibrated to the near-par NAV series the books actually produce. The `stocks:daily_digest` worker sends the separate 07:00 UTC digest for the last complete accounting day (unit price, "Yesterday" change, since-inception return, indicative CAGR labelled short-track under 30 days, open positions and deployment), keyed by the reported day so a manual trigger and the 07:00 cron cannot both send the same day's digest. Paper versions (test environments only) are prefixed `TEST` and colored yellow. Moves, return milestones and drawdowns are **rising-edge alerts**: the first evaluation seeds the condition's state, then an alert needs a genuine false→true crossing. They re-arm only after the condition falls to half its trigger (hysteresis), so a unit price parked around 1% does not re-alert on every sub-cent oscillation; the per-kind cooldown is only a backstop. Both the cooldown timestamps and the edge memory persist in `worker_state` across restarts. Highs/lows, moves, return milestones, drawdowns and the digest carry a unit-price history chart (hourly for short windows, daily for the digest), and trade alerts carry a price/z-score chart. Both are drawn in the bot with Chart.js on a server-side canvas (plus annotation lines for reference levels and entry/exit markers), replacing the hand-built SVG renderer. Exposure alerts stay text-only.
+Beyond trades and risk, `stocks:alerts` sends `insight` alerts for the live book: a new unit-price high/low (beating the old extreme by at least 0.02%), a ±0.05% 1-hour or ±0.15% 1-day move, since-inception return crossings at +1/+2/+5/+10% and −1/−2/−5%, 0.5/1/2% drawdowns from the all-time high, idle cash below 50% deployed and a position above 15% of NAV. The idle-cash alert is suppressed for 10 minutes after a deposit while entries settle, so a transient post-deposit cash balance does not consume its six-hour cooldown. The thresholds are calibrated to the near-par NAV series the books actually produce. The `stocks:daily_digest` worker sends the separate 07:00 UTC digest for the last complete accounting day (unit price, "Yesterday" change, since-inception return, indicative CAGR labelled short-track under 30 days, open positions and deployment), keyed by the reported day so a manual trigger and the 07:00 cron cannot both send the same day's digest. Paper versions (test environments only) are prefixed `TEST` and colored yellow. Moves, return milestones and drawdowns are **rising-edge alerts**: the first evaluation seeds the condition's state, then an alert needs a genuine false→true crossing. They re-arm only after the condition falls to half its trigger (hysteresis), so a unit price parked around 1% does not re-alert on every sub-cent oscillation; the per-kind cooldown is only a backstop. Both the cooldown timestamps and the edge memory persist in `worker_state` across restarts. Highs/lows, moves, return milestones, drawdowns and the digest carry a unit-price history chart (hourly for short windows, daily for the digest), and trade alerts carry a price/z-score chart. Both are drawn in the bot with Chart.js on a server-side canvas (plus annotation lines for reference levels and entry/exit markers), replacing the hand-built SVG renderer. Exposure alerts stay text-only.
 
 An alert for an **open** (unfilled) order carries a `Limit` field with the stored execution band (buy orders only). Open alerts have no expiry timestamp: each engine cycle re-runs the entry screen for buys and the exit decision for sells at the current price and, while it still holds, rolls the order's lease forward; buy messages are also replaced (delete + resend, at most every 5 minutes or after a 0.25% price move) with the current price and `(still valid)` in the title. When the signal stops qualifying (buy), the price rises above the order's ceiling or reaches the stop (buy), or the exit setup no longer holds (sell), the order is closed and the alert is replaced with a cancellation naming the reason. For a sell whose setup merely flickers off (`exit_no_longer_indicated`), the order is held for up to three consecutive engine checks before cancellation while its lease keeps rolling. Sell alerts keep a reminder cadence derived from `order_validity_minutes` (15/30/45 minutes for a 60-minute configuration) as a throttle, not as a validity window. A paper auto-fill (internal test book) is already filled and gets a single alert.
 
@@ -327,15 +341,14 @@ and withdrawal quotes.
 - Signals need self-recorded candle history: `d7` needs ~7 days, `d30` ~30 days.
 - An off-recommendation buy recorded as an **error trade** is flagged `is_unplanned`; the engine uses half the normal stop distance and exits immediately if the setup does not qualify, otherwise it manages the position normally with a tighter risk budget.
 - Payout/withdrawal log matches currently verify the transfer and alert the owner; the desk confirmation records the ledger settlement.
-- Rule thresholds are configured defaults; the slot policy, per-name weight,
-  max equity and risk-per-trade are fixed policy and are not editable on the
-  desk. Re-run `scripts/capital-ladder-backtest.ts` before changing them; the
-  10-slot (8.5%) and 12-slot (7.08%) variants are included for the breadth
-  trade-off.
-- Dynamic slots change entries only. Existing positions keep their original
-  size until they exit; the engine does not rebalance a position up or down.
-- Slots are anchored on the first funded snapshot, so a large withdrawal does
-  not shrink the slot count below 7, and a reset re-anchors the book.
+- Rule thresholds are configured defaults; per-name weight, max equity and
+  risk-per-trade are fixed policy and are not editable on the desk. Re-run
+  `scripts/capital-ladder-backtest.ts` before changing them; the 10-slot
+  (8.5%) and 12-slot (7.08%) variants remain in the backtest as historical
+  breadths, but the live engine no longer enforces a slot count.
+- Removing the slot ladder changes entries only. Existing positions keep their
+  original size until they exit; the engine does not rebalance a position up
+  or down.
 - `risk_per_trade_pct = 0.5` never binds: even a 12% weight × a ~2.05% stop is
   0.20–0.23% of NAV per name, so portfolio heat is ~1.5%, not 3.5%. The weight
   cap, not the risk budget, is the real sizing constraint.

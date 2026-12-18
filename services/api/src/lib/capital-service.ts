@@ -2663,10 +2663,9 @@ export function toCapitalSettings(
 		// effective values rather than a stale database column.
 		minCashReservePct: CAPITAL_SIZING.minCashReservePct,
 		maxEquityPct: CAPITAL_SIZING.maxEquityPct,
-		// Hard cap; `capitalSlotPolicy` lowers the effective weight as slots grow.
+		// Hard per-name cap. Position count is not capped separately; the
+		// equity budget below is the aggregate limit.
 		maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
-		// Ceiling; the engine runs between `minPositions` and this value.
-		maxPositions: CAPITAL_SIZING.maxPositions,
 		riskPerTradePct: CAPITAL_SIZING.riskPerTradePct,
 		stopAtrMultiplier: config.stopAtrMultiplier,
 		stopMinPct: config.stopMinPct,

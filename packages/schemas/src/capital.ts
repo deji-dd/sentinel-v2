@@ -731,7 +731,6 @@ export interface CapitalSettings {
 	minCashReservePct: number;
 	maxEquityPct: number;
 	maxStockWeightPct: number;
-	maxPositions: number;
 	riskPerTradePct: number;
 	stopAtrMultiplier: number;
 	stopMinPct: number;

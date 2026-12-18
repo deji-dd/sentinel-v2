@@ -17,6 +17,7 @@ import {
 import { Checkbox } from "./ui/checkbox";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { Label } from "./ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Spinner as SpinnerIcon } from "./ui/spinner";
 import {
 	Tooltip,
@@ -158,10 +159,10 @@ export function StatCard({
 	return (
 		<Card className="gap-1.5 py-4">
 			<CardContent className="px-4">
-				<p className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+				<div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
 					{label}
 					{help ? <HelpTip>{help}</HelpTip> : null}
-				</p>
+				</div>
 				<p className={cn("mt-1 tabular text-xl font-semibold", toneClass)}>
 					{value}
 				</p>
@@ -265,21 +266,25 @@ export function CheckboxField({
 
 export function HelpTip({ children }: { children: ReactNode }) {
 	const coarse = useCoarsePointer();
-	// Touch has no hover: a <details> disclosure opens on tap with no JS, while
-	// mouse users keep the lighter hover tooltip.
+	// Touch has no hover, so the help opens on tap. Use a portalled Popover
+	// rather than an absolutely positioned panel: the portal escapes card
+	// clipping and Radix shifts it inside the viewport on narrow screens.
 	if (coarse) {
 		return (
-			<details className="group relative inline-block">
-				<summary
-					aria-label="More information"
-					className="inline-flex size-6 cursor-pointer list-none items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden"
-				>
-					<Info className="size-3.5" />
-				</summary>
-				<div className="absolute right-0 z-50 mt-1 w-72 max-w-[calc(100vw-3rem)] rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed text-card-foreground shadow-md">
-					{children}
-				</div>
-			</details>
+			<Popover>
+				<PopoverTrigger asChild>
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-xs"
+						className="text-muted-foreground"
+						aria-label="More information"
+					>
+						<Info />
+					</Button>
+				</PopoverTrigger>
+				<PopoverContent>{children}</PopoverContent>
+			</Popover>
 		);
 	}
 	return (

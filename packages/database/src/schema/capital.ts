@@ -79,6 +79,7 @@ export const capitalBookConfigs = pgTable("capital_book_configs", {
 	maxStockWeightPct: doublePrecision("max_stock_weight_pct")
 		.default(12)
 		.notNull(),
+	/** Legacy column; position count is no longer capped (the equity budget is). */
 	maxPositions: integer("max_positions").default(7).notNull(),
 
 	riskPerTradePct: doublePrecision("risk_per_trade_pct").default(0.5).notNull(),

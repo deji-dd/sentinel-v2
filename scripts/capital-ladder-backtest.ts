@@ -23,11 +23,13 @@ import {
 	CAPITAL_EXIT,
 	CAPITAL_SIZING,
 	type CapitalCandle,
+	type CapitalSignalMode,
 	computeFeatures,
 	confidenceMultiplier,
 	entryStopDistance,
 	evaluateExit,
 	formatMoney,
+	parseMoney,
 	planEntry,
 	scoreStock,
 } from "../packages/utils";
@@ -62,11 +64,14 @@ interface Variant {
 	entrySigma: number;
 	/** Alternative entry alpha; all still use the same exit ladder. */
 	strategy: "reversal" | "flow" | "dual" | "flow_tilt";
+	/** Scoring/exit mode: reversal uses the z-score exit, momentum the thesis exit. */
+	signalMode: CapitalSignalMode;
 	minEntryScore: number;
 	confidence: boolean;
 	/** Rescale confidence over minEntryScore..100 instead of 0..100. */
 	confidenceRescale: boolean;
-	maxPositions: number;
+	/** `null` means no count cap; the exposure budget is the only limit. */
+	maxPositions: number | null;
 	maxStockWeightPct: number;
 	riskPerTradePct: number;
 }
@@ -87,10 +92,11 @@ const BASE: Omit<Variant, "name"> = {
 	zExitMinR: 0,
 	entrySigma: 1,
 	strategy: "reversal",
+	signalMode: "reversal",
 	minEntryScore: 65,
 	confidence: true,
 	confidenceRescale: false,
-	maxPositions: CAPITAL_SIZING.minPositions,
+	maxPositions: 7,
 	maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
 	riskPerTradePct: CAPITAL_SIZING.riskPerTradePct,
 };
@@ -112,6 +118,13 @@ const VARIANTS: Variant[] = [
 		maxPositions: 12,
 		maxStockWeightPct: 20,
 	},
+	{
+		...BASE,
+		// Matches prod `capital_book_configs.reversal_entry_sigma` (1.25).
+		name: "live: no position cap (entry -1.25)",
+		maxPositions: null,
+		entrySigma: 1.25,
+	},
 	{ ...BASE, name: "current (entry -1.0, z-exit +1.0)" },
 	{
 		...BASE,
@@ -122,9 +135,8 @@ const VARIANTS: Variant[] = [
 	{
 		...BASE,
 		name: "current + 12 slots (7.08% weight)",
-		maxPositions: CAPITAL_SIZING.maxPositions,
-		maxStockWeightPct:
-			CAPITAL_SIZING.maxEquityPct / CAPITAL_SIZING.maxPositions,
+		maxPositions: 12,
+		maxStockWeightPct: CAPITAL_SIZING.maxEquityPct / 12,
 	},
 	{ ...BASE, name: "current + z-exit only at +1R", zExitMinR: 1 },
 	{ ...BASE, name: "entry -1.25", entrySigma: 1.25 },
@@ -215,6 +227,84 @@ const VARIANTS: Variant[] = [
 		name: "FLOW-TILT reversal (flow 50%)",
 		entrySigma: 1.25,
 		strategy: "flow_tilt",
+	},
+	// Full tactic comparison under the live no-cap / fixed 12% rule.
+	{
+		...BASE,
+		name: "no-cap: reversal -1.0",
+		entrySigma: 1,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal -1.5",
+		entrySigma: 1.5,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal score 72",
+		entrySigma: 1.25,
+		minEntryScore: 72,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal z-exit 1.5σ",
+		entrySigma: 1.25,
+		reversalExitSigma: 1.5,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal z-exit +1R",
+		entrySigma: 1.25,
+		zExitMinR: 1,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal -1.5 + z-exit +1R",
+		entrySigma: 1.5,
+		zExitMinR: 1,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: FLOW >= +1%",
+		entrySigma: 1.25,
+		strategy: "flow",
+		minEntryScore: 1,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: FLOW >= +2%",
+		entrySigma: 1.25,
+		strategy: "flow",
+		minEntryScore: 2,
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: DUAL z20 -1.25 + z5 -1",
+		entrySigma: 1.25,
+		strategy: "dual",
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: FLOW-TILT reversal",
+		entrySigma: 1.25,
+		strategy: "flow_tilt",
+		maxPositions: null,
+	},
+	{
+		...BASE,
+		name: "no-cap: momentum (daily proxy)",
+		entrySigma: 1.25,
+		signalMode: "momentum",
+		maxPositions: null,
 	},
 ];
 
@@ -436,7 +526,7 @@ function selectCandidate(
 		return { eligible: scored.eligible && flow >= 60, score };
 	}
 	const scored = scoreStock(features, {
-		mode: "reversal",
+		mode: variant.signalMode,
 		minEntryScore: variant.minEntryScore,
 		maxRsi: 75,
 		overboughtSigma: 2,
@@ -564,7 +654,7 @@ function simulate(
 			const feeRate = (SALE_FEE_BPS + SLIPPAGE_BPS) / 10_000;
 			const risk = Math.max(0.01, position.riskPerShare);
 			const score = scoreStock(features, {
-				mode: "reversal",
+				mode: variant.signalMode,
 				minEntryScore: variant.minEntryScore,
 				maxRsi: 75,
 				overboughtSigma: 2,
@@ -597,7 +687,7 @@ function simulate(
 					score,
 					daysHeld,
 					scaledOut: position.scaledOut,
-					mode: "reversal",
+					mode: variant.signalMode,
 					meanPrice: features.sma20,
 					zscore20: zAt(price),
 					reversalExitSigma: variant.reversalExitSigma,
@@ -783,13 +873,21 @@ function simulate(
 
 		if (equityPct < 85) {
 			for (const candidate of candidates) {
-				if (positions.size >= variant.maxPositions) break;
+				if (
+					variant.maxPositions !== null &&
+					positions.size >= variant.maxPositions
+				) {
+					break;
+				}
 				const features = candidate.features;
 				if (!features) continue;
 				const multiplier = sizeMultiplier(candidate.score, variant);
 				const plan = planEntry({
-					nav: formatMoney(BigInt(Math.round(nav * 10_000))),
-					freeCash: formatMoney(BigInt(Math.round(freeCash * 10_000))),
+					// Money is scaled by 10^12 (not the old 4-decimal scale); passing
+					// 10_000 here made NAV look ~$1,500 and blocked every entry on
+					// the 10M minimum notional.
+					nav: formatMoney(parseMoney(nav.toFixed(6))),
+					freeCash: formatMoney(parseMoney(freeCash.toFixed(6))),
 					price: features.price,
 					atr: features.atr,
 					existingWeightPct: 0,
