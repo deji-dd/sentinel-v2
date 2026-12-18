@@ -29,6 +29,7 @@ export * from "./src/oil-rig-render";
 export * from "./src/oil-rig-upgrades";
 export * from "./src/stock-catalog";
 export * from "./src/stock-portfolio";
+export * from "./src/stock-sleeve";
 export * from "./src/subversive-factions";
 export * from "./src/target-utils";
 export * from "./src/torn-status";

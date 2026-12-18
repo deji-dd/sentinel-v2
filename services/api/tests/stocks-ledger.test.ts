@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import {
+	and,
+	capitalPositions,
 	db,
 	eq,
 	POINTS_MARKET_PRICE_KEY,
@@ -110,6 +112,14 @@ async function restorePointsPrice(): Promise<void> {
 async function cleanup(): Promise<void> {
 	await db.delete(userStocks).where(eq(userStocks.id, TEST_STOCK_ID_STR));
 	await db.delete(tornStocks).where(eq(tornStocks.id, TEST_STOCK_ID_STR));
+	await db
+		.delete(capitalPositions)
+		.where(
+			and(
+				eq(capitalPositions.book, "live"),
+				eq(capitalPositions.stockId, TEST_STOCK_ID),
+			),
+		);
 }
 
 async function seed(): Promise<void> {
@@ -175,24 +185,19 @@ describe("Stock portfolio route", () => {
 		expect(typeof data.updatedAt).toBe("string");
 	});
 
-	test("GET /v2/system/stocks-ledger/blasted-stocks proxies the public fund snapshot", async () => {
+	test("GET /v2/system/stocks-ledger/blasted-stocks-cagr returns only the fund CAGR", async () => {
 		const response = await app.handle(
-			new Request("http://localhost/v2/system/stocks-ledger/blasted-stocks"),
+			new Request(
+				"http://localhost/v2/system/stocks-ledger/blasted-stocks-cagr",
+			),
 		);
 		expect(response.status).toBe(200);
-		const overview = (await response.json()) as {
-			success: boolean;
-			summary: { book: string; navPerUnit: string };
-			performance: unknown[];
-			closedPositions: unknown[];
-			feeSchedule: unknown[];
-		};
-		expect(overview.success).toBe(true);
-		expect(overview.summary.book).toBe("live");
-		expect(typeof overview.summary.navPerUnit).toBe("string");
-		expect(Array.isArray(overview.performance)).toBe(true);
-		expect(Array.isArray(overview.closedPositions)).toBe(true);
-		expect(Array.isArray(overview.feeSchedule)).toBe(true);
+		const body = (await response.json()) as Record<string, unknown>;
+		expect(body.success).toBe(true);
+		expect(Object.keys(body).sort()).toEqual(["cagrPct", "success"]);
+		expect(body.cagrPct === null || typeof body.cagrPct === "number").toBe(
+			true,
+		);
 	});
 
 	test("GET /portfolio lists the whole catalogue even with nothing held", async () => {
@@ -258,5 +263,25 @@ describe("Stock portfolio route", () => {
 		const portfolio = await getPortfolio("?energy=5000&nerve=80000");
 		expect(portfolio.success).toBe(true);
 		expect(portfolio.pointsPrice).toBeGreaterThan(0);
+	});
+
+	test("subtracts Blasted Stocks' open shares from the personal holding", async () => {
+		await seed();
+		await db
+			.insert(capitalPositions)
+			.values({ book: "live", stockId: TEST_STOCK_ID, shares: 400 })
+			.onConflictDoUpdate({
+				target: [capitalPositions.book, capitalPositions.stockId],
+				set: { shares: 400 },
+			});
+
+		const portfolio = await getPortfolio();
+		const holding = portfolio.holdings.find((h) => h.stockId === TEST_STOCK_ID);
+
+		expect(holding?.shares).toBe(SHARES - 400);
+		expect(holding?.marketValue).toBe((SHARES - 400) * MARKET_PRICE);
+		expect(
+			portfolio.warnings.some((warning) => warning.includes("Blasted Stocks")),
+		).toBe(true);
 	});
 });

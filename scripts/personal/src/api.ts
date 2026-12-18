@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS, POLLING_CONFIG, STORAGE_KEYS } from "./config";
 import type {
 	BattlestatsAnalyticsResponse,
 	BattlestatsLedgerState,
-	CapitalPublicOverview,
+	BlastedStocksCagr,
 	CompanyHistoryResponse,
 	CompanyStateResponse,
 	CompanyWeeklyLogsResponse,
@@ -234,27 +234,22 @@ export class BlastedApiClient {
 	}
 
 	/**
-	 * Public Blasted Stocks fund snapshot.
-	 *
-	 * This personal-key-authenticated system route proxies the same public data
-	 * the fund page reads: rates (unit price, return, CAGR, drawdown,
-	 * Sharpe/Calmar) and the closed-trade record, never private holdings or cash
-	 * amounts. Calling the capital route directly would trip its browser-origin
-	 * allowlist for a userscript request, even though the data itself is public.
+	 * Blasted Stocks' headline unit-price CAGR, used only to label the personal
+	 * buy table's comparison column. All other fund stats stay on the website.
 	 */
-	public async getBlastedStocksOverview(): Promise<CapitalPublicOverview> {
-		const data = await this.request<CapitalPublicOverview>(
-			"/v2/system/stocks-ledger/blasted-stocks",
+	public async getBlastedStocksCagr(): Promise<BlastedStocksCagr> {
+		const data = await this.request<BlastedStocksCagr>(
+			"/v2/system/stocks-ledger/blasted-stocks-cagr",
 		);
-		GM_setValue(STORAGE_KEYS.cachedBlastedStocks, JSON.stringify(data));
+		GM_setValue(STORAGE_KEYS.cachedBlastedStocksCagr, JSON.stringify(data));
 		return data;
 	}
 
-	public getCachedBlastedStocksOverview(): CapitalPublicOverview | null {
-		const raw = GM_getValue<string>(STORAGE_KEYS.cachedBlastedStocks, "");
+	public getCachedBlastedStocksCagr(): BlastedStocksCagr | null {
+		const raw = GM_getValue<string>(STORAGE_KEYS.cachedBlastedStocksCagr, "");
 		if (!raw) return null;
 		try {
-			return JSON.parse(raw) as CapitalPublicOverview;
+			return JSON.parse(raw) as BlastedStocksCagr;
 		} catch {
 			return null;
 		}
