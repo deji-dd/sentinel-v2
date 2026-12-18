@@ -60,11 +60,9 @@ export function kpiBand(
 
 export function kpiBandTone(
 	value: number | null,
-	shortTrackRecord: boolean,
 	thresholds: KpiBandThresholds,
 ): KpiTone {
 	if (value === null) return "default";
-	if (shortTrackRecord) return "warning";
 	if (value < 0) return "danger";
 	const band = kpiBand(value, thresholds);
 	return band === "good" || band === "excellent" ? "success" : "warning";
