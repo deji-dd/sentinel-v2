@@ -86,6 +86,20 @@ export function daysBetween(from: Date, to: Date): number {
 	return Math.floor(delta / DAY_MS);
 }
 
+/**
+ * Whole accounting days between two instants.
+ *
+ * Unlike `daysBetween`, which counts elapsed 24-hour periods from the exact
+ * timestamp, this rolls at 00:00 UTC. Use it for the fund's "days running"
+ * and CAGR track record so they agree with the daily snapshots, payout
+ * calendar and every other accounting-day boundary.
+ */
+export function capitalDaysBetween(from: Date, to: Date): number {
+	const delta = capitalDayStart(to).getTime() - capitalDayStart(from).getTime();
+	if (!Number.isFinite(delta) || delta <= 0) return 0;
+	return Math.floor(delta / DAY_MS);
+}
+
 /** Clamps an arbitrary timestamp into a UTC bucket boundary. */
 export function floorToUtcBucket(at: Date, bucketMinutes: number): Date {
 	if (!Number.isFinite(bucketMinutes) || bucketMinutes <= 0) {

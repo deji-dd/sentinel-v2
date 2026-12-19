@@ -73,6 +73,19 @@ interface Variant {
 	/** `null` means no count cap; the exposure budget is the only limit. */
 	maxPositions: number | null;
 	maxStockWeightPct: number;
+	maxEquityPct: number;
+	minCashReservePct: number;
+	/**
+	 * Whether a held name may be added to when it is below its confidence
+	 * target weight. "eligible" only tops up while the entry signal still
+	 * qualifies; "always" rebalances toward the target without the signal.
+	 */
+	topUp: "off" | "eligible" | "always";
+	/** Skip top-ups smaller than this many percentage points of NAV. */
+	topUpMinGapPct: number;
+	/** Synthetic inflow schedule for testing a deposit-diluted book. */
+	depositEveryDays: number | null;
+	depositPctOfNav: number;
 	riskPerTradePct: number;
 }
 
@@ -97,7 +110,17 @@ const BASE: Omit<Variant, "name"> = {
 	confidence: true,
 	confidenceRescale: false,
 	maxPositions: 7,
-	maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
+	// Frozen comparison baseline: the 12%/85%/15% policy that preceded the
+	// 2026-12-19 growth change, so every earlier table remains reproducible.
+	// The current live policy is the explicit "40% cap + 100% + top-up always"
+	// variant below.
+	maxStockWeightPct: 12,
+	maxEquityPct: 85,
+	minCashReservePct: 15,
+	topUp: "off",
+	topUpMinGapPct: 0.5,
+	depositEveryDays: null,
+	depositPctOfNav: 0,
 	riskPerTradePct: CAPITAL_SIZING.riskPerTradePct,
 };
 
@@ -306,6 +329,357 @@ const VARIANTS: Variant[] = [
 		signalMode: "momentum",
 		maxPositions: null,
 	},
+	// Target-weight top-ups: add to an existing name when it is below the
+	// confidence target weight (12% cap / 1.5 × score multiplier). Each
+	// position keeps its original entry, stop and target; added shares join
+	// the same exit ladder.
+	{
+		...BASE,
+		name: "no-cap: reversal + top-up (signal)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		topUp: "eligible",
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal + top-up (always)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		topUp: "always",
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal + top-up (signal, 1% gap)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		topUp: "eligible",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: reversal + top-up (always, 1% gap)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	// Deposit-dilution test: 25% of NAV arrives every 90 trading days. Returns
+	// are unitised (time-weighted) so the inflows themselves do not move CAGR.
+	{
+		...BASE,
+		name: "no-cap + 25% deposit/90d (no top-up)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		depositEveryDays: 90,
+		depositPctOfNav: 25,
+	},
+	{
+		...BASE,
+		name: "no-cap + 25% deposit/90d + top-up (signal)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		topUp: "eligible",
+		depositEveryDays: 90,
+		depositPctOfNav: 25,
+	},
+	{
+		...BASE,
+		name: "no-cap + 25% deposit/90d + top-up (always)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		topUp: "always",
+		depositEveryDays: 90,
+		depositPctOfNav: 25,
+	},
+	// Growth experiments. These move code-level policy limits, so they are
+	// research variants rather than recommended live settings.
+	{
+		...BASE,
+		name: "no-cap: 100% equity, 0% reserve",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+	},
+	{
+		...BASE,
+		name: "no-cap: 15% name cap",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 15,
+	},
+	{
+		...BASE,
+		name: "no-cap: 20% name cap",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 20,
+	},
+	{
+		...BASE,
+		name: "no-cap: 25% name cap",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+	},
+	{
+		...BASE,
+		name: "no-cap: 15% cap + 100% equity",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 15,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+	},
+	{
+		...BASE,
+		name: "no-cap: 20% cap + 100% equity",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 20,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+	},
+	{
+		...BASE,
+		name: "no-cap: 25% cap + 100% equity",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+	},
+	{
+		...BASE,
+		name: "no-cap: 15% cap + 100% + top-up (1%)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 15,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "eligible",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 20% cap + 100% + top-up (1%)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 20,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "eligible",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 25% cap + 100% + top-up (1%)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "eligible",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 30% cap + 100% equity",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 30,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+	},
+	{
+		...BASE,
+		name: "no-cap: 30% cap + 100% + top-up (1%)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 30,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "eligible",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 30% cap + 100% + top-up always",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 30,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 25% cap + 100% + top-up always",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 20% cap + 100% + top-up always",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 20,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 15% cap + 100% + top-up always",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 15,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 35% cap + 100% + top-up always",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 35,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 40% cap + 100% + top-up always",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 40,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 35% cap + 100% equity",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 35,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+	},
+	{
+		...BASE,
+		name: "no-cap: 40% cap + 100% equity",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 40,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+	},
+	{
+		...BASE,
+		name: "no-cap: 40% cap + 100% + top-up (1%)",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 40,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "eligible",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 50% cap + 100% + top-up always",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 50,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 25% cap + 100% + top-up always, risk 0.75%",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+		riskPerTradePct: 0.75,
+	},
+	{
+		...BASE,
+		name: "no-cap: 30% cap + 100% + top-up always, risk 0.75%",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 30,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+		riskPerTradePct: 0.75,
+	},
+	{
+		...BASE,
+		name: "no-cap: 40% cap + 100% + top-up always, risk 0.75%",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 40,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+		riskPerTradePct: 0.75,
+	},
+	{
+		...BASE,
+		name: "no-cap: 25% cap + 100% + top-up always, risk 1%",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+		riskPerTradePct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 30% cap + 100% + top-up always, risk 1%",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 30,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+		riskPerTradePct: 1,
+	},
+	{
+		...BASE,
+		name: "no-cap: 40% cap + 100% + top-up always, risk 1%",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 40,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+		riskPerTradePct: 1,
+	},
 ];
 
 /**
@@ -337,6 +711,8 @@ interface CandleRow {
 interface OpenPosition {
 	stockId: number;
 	shares: number;
+	/** Actual cash cost of the shares still open, including later top-ups. */
+	costBasis: number;
 	entryPrice: number;
 	stopPrice: number;
 	targetPrice: number;
@@ -365,11 +741,13 @@ interface Metrics {
 	avgRPct: number;
 	avgHoldDays: number;
 	avgDeployedPct: number;
+	maxDeployedPct: number;
 	stops: number;
 	targets: number;
 	reversals: number;
 	timeStops: number;
 	trails: number;
+	topUps: number;
 }
 
 function clamp100(value: number): number {
@@ -570,6 +948,13 @@ function simulate(
 	}
 
 	let cash = START_NAV;
+	// Unit count for the synthetic-deposit variants. With no deposits the unit
+	// price is simply NAV / START_NAV and the reported series is unchanged.
+	let units = START_NAV;
+	const depositMode =
+		variant.depositEveryDays !== null &&
+		variant.depositEveryDays > 0 &&
+		variant.depositPctOfNav > 0;
 	const positions = new Map<number, OpenPosition>();
 	const exits: TradeExit[] = [];
 	const equity: number[] = [];
@@ -580,6 +965,7 @@ function simulate(
 	let reversalCount = 0;
 	let timeCount = 0;
 	let trailCount = 0;
+	let topUpCount = 0;
 	const deployedPct: number[] = [];
 
 	const priceAt = (stockId: number, day: number) =>
@@ -595,8 +981,9 @@ function simulate(
 	) => {
 		const gross = exitPrice * shares;
 		const fee = gross * feeRate;
+		const costRemoved = position.costBasis * (shares / position.shares);
 		cash += gross - fee;
-		const pnl = (exitPrice - position.entryPrice) * shares - fee;
+		const pnl = gross - fee - costRemoved;
 		const rMultiple =
 			(exitPrice - position.entryPrice) / Math.max(0.01, position.riskPerShare);
 		exits.push({
@@ -606,6 +993,7 @@ function simulate(
 			reason,
 			holdDays,
 		});
+		position.costBasis -= costRemoved;
 		position.shares -= shares;
 		if (position.shares <= 0) positions.delete(position.stockId);
 		if (reason === "stop") stopCount += 1;
@@ -821,8 +1209,22 @@ function simulate(
 			const candle = priceAt(position.stockId, day);
 			if (candle) positionsValue += candle.close * position.shares;
 		}
-		const nav = cash + positionsValue;
-		const equityDay = nav;
+		let nav = cash + positionsValue;
+		if (
+			depositMode &&
+			variant.depositEveryDays !== null &&
+			dayIndex > firstIndex &&
+			(dayIndex - firstIndex) % variant.depositEveryDays === 0
+		) {
+			const unitPrice = nav / units;
+			const deposit = nav * (variant.depositPctOfNav / 100);
+			units += deposit / unitPrice;
+			cash += deposit;
+			nav = cash + positionsValue;
+		}
+		// Deposit variants report the unit-price series (time-weighted), so the
+		// inflows themselves cannot inflate CAGR, Sharpe or the drawdown.
+		const equityDay = depositMode ? (nav / units) * START_NAV : nav;
 		equity.push(equityDay);
 		peakEquity = Math.max(peakEquity, equityDay);
 		maxDrawdown = Math.max(
@@ -834,14 +1236,17 @@ function simulate(
 		// live book does.
 		const equityPct = nav > 0 ? (positionsValue / nav) * 100 : 0;
 		deployedPct.push(equityPct);
-		const freeCash = Math.max(0, cash - nav * 0.15);
+		let freeCash = Math.max(0, cash - nav * (variant.minCashReservePct / 100));
 		const candidates: Array<{
 			stockId: number;
 			features: ReturnType<typeof computeFeatures>;
 			score: number;
+			/** Percentage points to add for a target-weight top-up. */
+			topUpWeightPct?: number;
 		}> = [];
 		for (const [stockId, candles] of byStock) {
-			if (positions.has(stockId)) continue;
+			const position = positions.get(stockId);
+			if (position && (variant.topUp === "off" || position.scaledOut)) continue;
 			const candle = priceAt(stockId, day);
 			if (!candle) continue;
 			const index = indexByStock.get(stockId)?.get(day);
@@ -866,12 +1271,32 @@ function simulate(
 			);
 			const z5 = sd5 > 0 ? (features.price - mean5) / sd5 : 0;
 			const scored = selectCandidate(features, variant, z5);
+			if (position) {
+				if (variant.topUp === "eligible" && !scored.eligible) continue;
+				const multiplier = sizeMultiplier(scored.score, variant);
+				const targetWeightPct = Math.min(
+					variant.maxStockWeightPct,
+					(variant.maxStockWeightPct / CAPITAL_CONFIDENCE.maxMultiplier) *
+						multiplier,
+				);
+				const existingWeightPct =
+					((position.shares * features.price) / nav) * 100;
+				const gapPct = targetWeightPct - existingWeightPct;
+				if (gapPct < variant.topUpMinGapPct) continue;
+				candidates.push({
+					stockId,
+					features,
+					score: scored.score,
+					topUpWeightPct: gapPct,
+				});
+				continue;
+			}
 			if (!scored.eligible) continue;
 			candidates.push({ stockId, features, score: scored.score });
 		}
 		candidates.sort((a, b) => b.score - a.score);
 
-		if (equityPct < 85) {
+		if (equityPct < variant.maxEquityPct) {
 			for (const candidate of candidates) {
 				if (
 					variant.maxPositions !== null &&
@@ -882,6 +1307,7 @@ function simulate(
 				const features = candidate.features;
 				if (!features) continue;
 				const multiplier = sizeMultiplier(candidate.score, variant);
+				const existingPosition = positions.get(candidate.stockId);
 				const plan = planEntry({
 					// Money is scaled by 10^12 (not the old 4-decimal scale); passing
 					// 10_000 here made NAV look ~$1,500 and blocked every entry on
@@ -891,11 +1317,15 @@ function simulate(
 					price: features.price,
 					atr: features.atr,
 					existingWeightPct: 0,
-					sizeMultiplier: multiplier,
-					maxSizeMultiplier: CAPITAL_CONFIDENCE.maxMultiplier,
+					sizeMultiplier: existingPosition ? 1 : multiplier,
+					maxSizeMultiplier: existingPosition
+						? 1
+						: CAPITAL_CONFIDENCE.maxMultiplier,
 					config: {
 						riskPerTradePct: variant.riskPerTradePct,
-						maxStockWeightPct: variant.maxStockWeightPct,
+						maxStockWeightPct: existingPosition
+							? (candidate.topUpWeightPct ?? 0)
+							: variant.maxStockWeightPct,
 						stopAtrMultiplier: variant.stopAtrMultiplier,
 						stopMinPct: variant.stopMinPct,
 						stopMaxPct: variant.stopMaxPct,
@@ -908,6 +1338,15 @@ function simulate(
 				const cost = fillPrice * plan.shares;
 				if (cost > cash) continue;
 				cash -= cost;
+				freeCash = Math.max(0, freeCash - cost);
+				if (existingPosition) {
+					// Add shares but keep the original entry/stop/target ladder,
+					// exactly as the ledger's buy-fill upsert does.
+					existingPosition.shares += plan.shares;
+					existingPosition.costBasis += cost;
+					topUpCount += 1;
+					continue;
+				}
 				const stopDistance = entryStopDistance({
 					price: features.price,
 					atr: features.atr,
@@ -918,6 +1357,7 @@ function simulate(
 				positions.set(candidate.stockId, {
 					stockId: candidate.stockId,
 					shares: plan.shares,
+					costBasis: cost,
 					entryPrice: fillPrice,
 					stopPrice: fillPrice - stopDistance,
 					targetPrice: fillPrice + stopDistance * variant.targetR,
@@ -957,6 +1397,7 @@ function simulate(
 		deployedPct.length > 0
 			? deployedPct.reduce((sum, value) => sum + value, 0) / deployedPct.length
 			: 0;
+	const maxDeployedPct = deployedPct.length > 0 ? Math.max(...deployedPct) : 0;
 	return {
 		metrics: {
 			label: variant.name,
@@ -971,11 +1412,13 @@ function simulate(
 					: 0,
 			avgHoldDays,
 			avgDeployedPct,
+			maxDeployedPct,
 			stops: stopCount,
 			targets: targetCount,
 			reversals: reversalCount,
 			timeStops: timeCount,
 			trails: trailCount,
+			topUps: topUpCount,
 		},
 		equity,
 	};
@@ -986,7 +1429,11 @@ async function main() {
 	console.log(
 		`Loaded ${byStock.size} stocks, ${[...byStock.values()].reduce((sum, candles) => sum + candles.length, 0).toLocaleString()} daily candles.`,
 	);
-	const results = VARIANTS.map((variant) => simulate(byStock, variant));
+	const filter = process.env.CAPITAL_BACKTEST_FILTER;
+	const selectedVariants = filter
+		? VARIANTS.filter((variant) => variant.name.includes(filter))
+		: VARIANTS;
+	const results = selectedVariants.map((variant) => simulate(byStock, variant));
 	console.log("");
 	console.log(
 		"variant".padEnd(44),
@@ -1017,7 +1464,7 @@ async function main() {
 	for (const result of results) {
 		const m = result.metrics;
 		console.log(
-			`${m.label}: stops ${m.stops}, targets ${m.targets}, reversals ${m.reversals}, trail ${m.trails}, time ${m.timeStops}`,
+			`${m.label}: stops ${m.stops}, targets ${m.targets}, reversals ${m.reversals}, trail ${m.trails}, time ${m.timeStops}, top-ups ${m.topUps}, max deploy ${m.maxDeployedPct.toFixed(1)}%`,
 		);
 	}
 

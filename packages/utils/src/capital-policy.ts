@@ -16,29 +16,32 @@
  * - stop = clamp(2.5 × ATR, 2%, 2.5%). Torn daily ATR is ~0.55%, so the 2%
  *   floor binds for most names and volatility only widens it slightly. The old
  *   4% floor risked 4% to chase a 0.3–1.4% reversion.
- * - backtest (prod daily bars through 2026-12-18, path-consistent ladder, prod
- *   entry threshold −1.25σ, corrected 12dp money scaling): the live no-cap 12%
- *   variant is 19.94% CAGR, Sharpe 5.57, 1.16% max drawdown, 78.4% win rate,
- *   +0.42R average, 10-day hold, 74.7% average deployment. The old 7-slot
- *   baseline is 20.38% / 5.80 / 1.18% / 79.4% / +0.50R / 10-day at 66.1%
- *   deployment. The legacy 4%-stop/mean-exit ladder is 18.22% / 4.82 / 1.41%
- *   / 79.8% / +0.13R, so it earns far less R per trade.
+ * - backtest (prod daily bars through 2026-12-19, path-consistent ladder, prod
+ *   entry threshold −1.25σ, corrected freeCash accounting): the earlier
+ *   no-cap 12%-per-name / 85%-equity variant is 19.86% CAGR, Sharpe 5.60,
+ *   1.28% max drawdown, 78.7% win rate, +0.44R average, 10-day hold, 72.2%
+ *   average deployment. The current 40%-per-name / 100%-equity + always-on
+ *   top-up variant is 30.35% CAGR / 4.43 Sharpe / 3.00% max drawdown / 81.7%
+ *   win / +0.58R / 85.5% deployment *in sample*. Out of sample (2024 onward)
+ *   it is 19.5% versus the old baseline's 12.1%; the drawdown is roughly
+ *   doubled. See docs/backtests/2026-12-19-capital-growth.md.
  * - 1/3 off at +1R, full exit at +2R: a 1:1 trim and a 2:1 rest, instead of a
  *   stored +2R target the ladder never used.
- * - The equity budget is 85% and the per-name cap is 12%, so the book can hold
- *   roughly seven full-size positions. There is no separate position-count
- *   cap: more capital can always be deployed into another non-duplicate name
- *   until the equity budget or the per-name cap is reached. The old 7–12 slot
- *   ladder turned a deposit into idle cash once its ceiling was hit.
+ * - The equity budget is 100% and the per-name cap is 40%, so the book runs
+ *   two to three concentrated names. There is no separate position-count
+ *   cap. This is a deliberate risk increase from the earlier 85% / 12%
+ *   policy to pursue the 30% CAGR target; it is in-sample-led and the
+ *   out-of-sample gain is real but smaller. The old 7–12 slot ladder turned a
+ *   deposit into idle cash once its ceiling was hit.
  * - Confidence sizing uses a base of cap/1.5 and a 0.5–1.5× multiplier, so the
  *   strongest signal reaches the cap without ever breaching it.
  */
 export const CAPITAL_SIZING = {
 	/** Total share of NAV that may be invested at once. */
-	maxEquityPct: 85,
+	maxEquityPct: 100,
 	/** Hard per-name cap. Position count is not capped separately. */
-	maxStockWeightPct: 12,
-	minCashReservePct: 15,
+	maxStockWeightPct: 40,
+	minCashReservePct: 0,
 	riskPerTradePct: 0.5,
 	minNotional: "10000000",
 } as const;
@@ -80,6 +83,19 @@ export const CAPITAL_CONFIDENCE = {
 	maxMultiplier: 1.5,
 	/** Confidence multiplier applied to new entries while in drawdown. */
 	deriskMultiplier: 0.5,
+} as const;
+
+/**
+ * Target-weight top-ups for existing positions.
+ *
+ * "eligible" adds only while the normal entry signal still qualifies;
+ * "always" restores the confidence target without waiting for a fresh
+ * signal. Either way the gap must be at least `minGapPct` percentage points
+ * of NAV, which stops tiny round-off top-ups from becoming daily orders.
+ */
+export const CAPITAL_TOP_UP = {
+	mode: "always" as "eligible" | "always",
+	minGapPct: 1,
 } as const;
 
 /**
@@ -324,7 +340,7 @@ export function evaluateSellOrderValidity(
 	return { valid: true, reason: null };
 }
 
-/** Base weight before the confidence multiplier; 8% × 1.5 = 12%. */
+/** Base weight before the confidence multiplier; 26.67% × 1.5 = 40%. */
 export const CAPITAL_BASE_WEIGHT_PCT =
 	CAPITAL_SIZING.maxStockWeightPct / CAPITAL_CONFIDENCE.maxMultiplier;
 

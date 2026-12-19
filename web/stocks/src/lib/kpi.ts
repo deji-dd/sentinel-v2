@@ -24,8 +24,7 @@ export interface KpiBandThresholds {
  *
  * The research note warns that the backtest is an upper bound, so these bands
  * describe where a live result sits relative to that test — not a promise that
- * live performance will reach it. A short track record still overrides the
- * tone to warning: a week of drift can print a Sharpe above 10.
+ * live performance will reach it.
  */
 export const CAGR_BANDS: KpiBandThresholds = {
 	decent: 10,

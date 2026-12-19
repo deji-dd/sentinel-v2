@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	cadenceChangeNextPayoutAt,
 	capitalDayKey,
+	capitalDaysBetween,
 	capitalDayStart,
 	nextAlignedPayoutAt,
 	nextEligiblePayoutAt,
@@ -23,6 +24,25 @@ describe("capital accounting day", () => {
 		expect(capitalDayKey(new Date("2026-12-17T23:59:59.999Z"))).toBe(
 			"2026-12-17",
 		);
+	});
+
+	test("counts days at 00:00 UTC rather than the entry anniversary", () => {
+		const firstEntry = new Date("2026-12-07T17:17:29.000Z");
+		expect(
+			capitalDaysBetween(firstEntry, new Date("2026-12-07T23:59:59Z")),
+		).toBe(0);
+		expect(
+			capitalDaysBetween(firstEntry, new Date("2026-12-08T00:00:00Z")),
+		).toBe(1);
+		expect(
+			capitalDaysBetween(firstEntry, new Date("2026-12-19T19:52:00Z")),
+		).toBe(12);
+		expect(
+			capitalDaysBetween(firstEntry, new Date("2026-12-20T00:00:00Z")),
+		).toBe(13);
+		expect(
+			capitalDaysBetween(firstEntry, new Date("2026-12-07T00:00:00Z")),
+		).toBe(0);
 	});
 
 	test("compares across midnight", () => {

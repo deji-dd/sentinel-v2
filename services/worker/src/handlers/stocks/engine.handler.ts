@@ -50,6 +50,7 @@ import {
 	CAPITAL_ML_LABEL_SPEC,
 	CAPITAL_PRICE_GUARD_PCT,
 	CAPITAL_SIZING,
+	CAPITAL_TOP_UP,
 	type CapitalBuyOrderInvalidReason,
 	type CapitalCandle,
 	capitalDayStart,
@@ -95,6 +96,7 @@ import {
 	predictProbability,
 	scoreStock,
 	shouldRefreshBuyAlert,
+	targetStockWeightPct,
 } from "@sentinel/utils";
 
 import { mapWithPool, requestWithPool } from "../../lib/pool-key-request";
@@ -2384,6 +2386,22 @@ async function runBook(
 				!mlApplied || (candidate.probability ?? 0) >= config.mlMinConfidence,
 		)
 		.sort((a, b) => blendScore(b) - blendScore(a));
+	const eligibleStockIds = new Set(
+		eligible.map((candidate) => candidate.features.stockId),
+	);
+	// With "always" top-ups, held names join the loop even when their fresh
+	// entry signal no longer qualifies: the only purpose there is restoring
+	// the confidence target weight. New names still need the normal signal.
+	const entryCandidates =
+		CAPITAL_TOP_UP.mode === "always"
+			? candidates
+					.filter(
+						(candidate) =>
+							eligibleStockIds.has(candidate.features.stockId) ||
+							positionByStock.has(candidate.features.stockId),
+					)
+					.sort((a, b) => blendScore(b) - blendScore(a))
+			: eligible;
 	if (mlApplied && ruleEligible.length > 0 && eligible.length === 0) {
 		const message =
 			`ML floor ${config.mlMinConfidence} rejected all ` +
@@ -2469,10 +2487,15 @@ async function runBook(
 			openPositions: openPositions.length,
 			maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
 		});
-		for (const candidate of eligible) {
+		for (const candidate of entryCandidates) {
 			const { features, score, probability } = candidate;
 			const entryLog = log.child(`entry:${features.stockId}`);
-			if (positionByStock.has(features.stockId)) continue;
+			const existingPosition = positionByStock.get(features.stockId);
+			// An unplanned buy or a position already scaling out is managed on
+			// its existing path; neither is a candidate for a top-up.
+			if (existingPosition?.isUnplanned || existingPosition?.scaledOutAt) {
+				continue;
+			}
 			// A fallback price exists only to evaluate exits; never open a new
 			// position on a stale or missing quote.
 			if (!freshStockIds.has(features.stockId)) continue;
@@ -2494,13 +2517,84 @@ async function runBook(
 			// affects position size, not just the ordering.
 			const sizeMultiplier =
 				confidenceMultiplier(blendScore(candidate)) * risk.sizeScale;
+
+			if (existingPosition) {
+				// Target-weight top-up: the added shares keep the original
+				// entry, stop and target ladder. In "always" mode the name can
+				// reach this branch without a fresh entry signal; "eligible"
+				// mode only includes names that passed the normal signal.
+				if (openOrderKeys.has(`sell:${features.stockId}`)) continue;
+				const targetWeightPct = targetStockWeightPct({
+					maxStockWeightPct: CAPITAL_SIZING.maxStockWeightPct,
+					sizeMultiplier,
+					maxSizeMultiplier: CAPITAL_CONFIDENCE.maxMultiplier,
+				});
+				const navValue = moneyToNumber(nav.totalValue);
+				const existingWeightPct =
+					navValue > 0
+						? ((existingPosition.shares * features.price) / navValue) * 100
+						: 0;
+				const gapPct = targetWeightPct - existingWeightPct;
+				if (gapPct < CAPITAL_TOP_UP.minGapPct) continue;
+
+				const topUpPlan = planEntry({
+					nav: formatMoney(nav.totalValue),
+					freeCash: formatMoney(freeCash),
+					price: features.price,
+					atr: features.atr,
+					existingWeightPct: 0,
+					sizeMultiplier: 1,
+					maxSizeMultiplier: 1,
+					config: {
+						riskPerTradePct: CAPITAL_SIZING.riskPerTradePct,
+						// Size only the gap: the confidence target already
+						// multiplied the base weight above.
+						maxStockWeightPct: gapPct,
+						stopAtrMultiplier: config.stopAtrMultiplier,
+						stopMinPct: config.stopMinPct,
+						stopMaxPct: CAPITAL_ENTRY_STOP.maxPct,
+						targetR: CAPITAL_ENTRY_STOP.targetR,
+						minNotional: CAPITAL_SIZING.minNotional,
+					},
+				});
+				if (topUpPlan.shares <= 0) continue;
+
+				const order = await createOrder({
+					book,
+					stockId: features.stockId,
+					side: "buy",
+					shares: topUpPlan.shares,
+					price: features.price,
+					score: score.score,
+					rationale: `Top-up toward the ${targetWeightPct.toFixed(1)}% confidence target (currently ${existingWeightPct.toFixed(1)}% of NAV, gap ${gapPct.toFixed(1)}%). Reversal score ${score.score.toFixed(1)}. The existing entry, stop and target stay unchanged.`,
+					factors: featureSnapshot(features),
+					riskFlags: [...score.flags, "top_up"],
+					stopPrice: numberOrNull(existingPosition.stopPrice),
+					targetPrice: numberOrNull(existingPosition.targetPrice),
+					exitReason: null,
+					runId,
+					expiresAt,
+				});
+				recommendations += 1;
+				freeCash -= topUpPlan.notional;
+				entryLog.info("Top-up order created", {
+					orderId: order.id,
+					score: score.score,
+					shares: topUpPlan.shares,
+					existingWeightPct,
+					targetWeightPct,
+					gapPct,
+				});
+				continue;
+			}
+
 			const plan = planEntry({
 				nav: formatMoney(nav.totalValue),
 				freeCash: formatMoney(freeCash),
 				price: features.price,
 				atr: features.atr,
-				// The loop already skipped every open position, so this is a new
-				// name with no existing weight.
+				// New names only: every open position was handled as a top-up
+				// or skipped above.
 				existingWeightPct: 0,
 				sizeMultiplier,
 				maxSizeMultiplier: CAPITAL_CONFIDENCE.maxMultiplier,

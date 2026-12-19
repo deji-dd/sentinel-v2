@@ -21,16 +21,15 @@ import {
 
 describe("capital policy", () => {
 	test("per-name weight fits the equity budget without a position-count cap", () => {
-		// The equity budget supports roughly seven full-size names. Smaller
-		// confidence-scaled positions can exceed that count; only exposure is
-		// capped, not the number of positions.
+		// The 40% per-name cap makes the book a two-to-three-name
+		// concentration; only exposure is capped, not the number of positions.
 		expect(CAPITAL_SIZING.maxStockWeightPct).toBeLessThanOrEqual(
 			CAPITAL_SIZING.maxEquityPct,
 		);
 		expect(
 			CAPITAL_SIZING.maxEquityPct / CAPITAL_SIZING.maxStockWeightPct,
-		).toBeCloseTo(85 / 12, 6);
-		expect(CAPITAL_BASE_WEIGHT_PCT).toBeCloseTo(8, 6);
+		).toBeCloseTo(100 / 40, 6);
+		expect(CAPITAL_BASE_WEIGHT_PCT).toBeCloseTo(80 / 3, 6);
 	});
 
 	test("confidence multiplier is bounded to 0.5–1.5", () => {

@@ -1,10 +1,10 @@
 import {
 	and,
+	capitalFills,
 	capitalNavSnapshots,
 	db,
 	desc,
 	eq,
-	getCapitalBook,
 	getCapitalState,
 	getWorkerState,
 	gte,
@@ -24,10 +24,10 @@ import type {
 import {
 	cagrFromParPct,
 	capitalDayKey,
+	capitalDaysBetween,
 	capitalDayStart,
 	computeNav,
 	DAY_MS,
-	daysBetween,
 	floorToUtcBucket,
 	formatMoney,
 	formatNavPerUnit,
@@ -81,9 +81,7 @@ const THRESHOLDS = {
 	 */
 	idleCashDepositGraceMs: 10 * 60_000,
 	/** One position above this share of NAV is a concentration risk. */
-	concentrationPct: 15,
-	/** Below this track record, annualized figures are labelled unreliable. */
-	shortTrackDays: 30,
+	concentrationPct: 45,
 } as const;
 
 const COOLDOWNS = {
@@ -820,13 +818,17 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 	if (!(await shouldFire(digestKey, DIGEST_COOLDOWN_MS))) return;
 
 	const { nav, positions } = await readCurrentNav(book);
-	const bookRow = await getCapitalBook(book);
-	const days = bookRow?.startedAt ? daysBetween(bookRow.startedAt, now) : null;
+	const [firstEntry] = await db
+		.select({ at: capitalFills.occurredAt })
+		.from(capitalFills)
+		.where(and(eq(capitalFills.book, book), eq(capitalFills.side, "buy")))
+		.orderBy(capitalFills.occurredAt)
+		.limit(1);
+	const days = firstEntry ? capitalDaysBetween(firstEntry.at, now) : null;
 	const label = formatNavPerUnit(nav.navPerUnit);
 	const inceptionReturn = navReturnFromParPct(nav.navPerUnit);
 	// CAGR, not a linear annualization: it is the rate the unit price actually
-	// compounded at, and it matches how the backtests quote returns. A short
-	// track record is labelled rather than hidden.
+	// compounded at, and it matches how the backtests quote returns.
 	const cagr = days !== null ? cagrFromParPct(nav.navPerUnit, days) : null;
 
 	const hourlies = await loadHistory(
@@ -860,10 +862,7 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 		...(cagr !== null
 			? [
 					{
-						name:
-							days !== null && days < THRESHOLDS.shortTrackDays
-								? "CAGR (short track)"
-								: "CAGR (indicative)",
+						name: "CAGR",
 						value: signedPct(cagr),
 						inline: true,
 					},

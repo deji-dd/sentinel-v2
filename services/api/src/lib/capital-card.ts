@@ -3,14 +3,14 @@
  *
  * Renders the public fund figures as a self-contained SVG so the API can serve
  * it at a stable URL and forums/Discord can embed the PNG. The renderer itself
- * is a pure display string: no money arithmetic. Cash figures never reach it:
- * `renderPublicCardSvg` zeroes every private money field before rendering, and
- * the card only prints rates, percentages and ratios.
+ * is a pure display string: no book-money arithmetic. Cash figures never reach
+ * it: `renderPublicCardSvg` zeroes every private money field before rendering,
+ * and the card only prints rates, percentages, ratios and a fixed illustrative
+ * $1B projection principal that is not read from the book.
  */
 import { Resvg } from "@resvg/resvg-js";
 import {
 	CAPITAL_CALMAR_MIN_DRAWDOWN_PCT,
-	CAPITAL_SHORT_TRACK_DAYS,
 	type CapitalPerformancePoint,
 	type CapitalSummary,
 } from "@sentinel/schemas";
@@ -68,10 +68,12 @@ const THEMES: Record<CapitalCardTheme, CardPalette> = {
 };
 
 const CARD_WIDTH = 1000;
-const CARD_HEIGHT = 520;
+const CARD_HEIGHT = 740;
 const PAD = 48;
 const COLUMNS = 3;
 const COLUMN_WIDTH = (CARD_WIDTH - PAD * 2) / COLUMNS;
+const PROJECTION_PRINCIPAL = 1_000_000_000;
+const PROJECTION_YEARS = 5;
 
 const XML_ESCAPES: Record<string, string> = {
 	"&": "&amp;",
@@ -108,6 +110,27 @@ function usd(value: string, digits = 6): string {
 		minimumFractionDigits: digits,
 		maximumFractionDigits: digits,
 	})}`;
+}
+
+/** Compact dollar label for the illustrative projection ("$1.20B"). */
+function compactUsd(value: number): string {
+	if (!Number.isFinite(value)) return "—";
+	const abs = Math.abs(value);
+	if (abs >= 1e15) return `$${value.toExponential(1)}`;
+	const units: Array<[number, string]> = [
+		[1e12, "T"],
+		[1e9, "B"],
+		[1e6, "M"],
+		[1e3, "K"],
+	];
+	for (const [size, suffix] of units) {
+		if (abs >= size) {
+			const scaled = abs / size;
+			const digits = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
+			return `$${scaled.toFixed(digits)}${suffix}`;
+		}
+	}
+	return `$${abs.toFixed(0)}`;
 }
 
 /**
@@ -177,12 +200,110 @@ function sparklineMarkup(
 	<circle cx="${(box.x + box.width).toFixed(1)}" cy="${yFor(last).toFixed(1)}" r="4" fill="${palette.accent}"/>`;
 }
 
+/**
+ * Illustrative projection: what the current CAGR would turn a fixed $1B into
+ * over one year, plus the implied monthly compounding gain and a monthly
+ * growth path. This is a rate illustration, not fund data: the principal is a
+ * fixed round number, never a figure read from the book. It is deliberately
+ * labelled illustrative and is skipped when there is no CAGR to compound.
+ */
+function projectionMarkup(
+	cagrPct: number | null,
+	palette: CardPalette,
+): string {
+	const panelX = PAD;
+	const panelY = 484;
+	const panelWidth = CARD_WIDTH - PAD * 2;
+	const panelHeight = 180;
+	const panel = `<rect x="${panelX}" y="${panelY}" width="${panelWidth}" height="${panelHeight}" rx="16" fill="${palette.panel}" stroke="${palette.border}"/>`;
+	const kicker = (text: string) =>
+		`<text x="${PAD + 24}" y="520" fill="${palette.muted}" font-size="11" font-weight="600" letter-spacing="1.5">${escapeXml(text)}</text>`;
+
+	if (cagrPct === null || !Number.isFinite(cagrPct)) {
+		return `${panel}
+	${kicker("ILLUSTRATIVE PROJECTION")}
+	<text x="${PAD + 24}" y="566" fill="${palette.text}" font-size="32" font-weight="800">No projection yet</text>
+	<text x="${PAD + 24}" y="594" fill="${palette.muted}" font-size="13">Compounding needs at least a day of track record.</text>`;
+	}
+
+	const factor = 1 + cagrPct / 100;
+	if (!Number.isFinite(factor) || factor <= 0) {
+		return `${panel}
+	${kicker("ILLUSTRATIVE PROJECTION")}
+	<text x="${PAD + 24}" y="566" fill="${palette.text}" font-size="32" font-weight="800">No projection yet</text>
+	<text x="${PAD + 24}" y="594" fill="${palette.muted}" font-size="13">The current CAGR cannot be compounded from this unit price.</text>`;
+	}
+
+	const projected = PROJECTION_PRINCIPAL * factor;
+	const projectedHorizon = PROJECTION_PRINCIPAL * factor ** PROJECTION_YEARS;
+	const monthly = PROJECTION_PRINCIPAL * (factor ** (1 / 12) - 1);
+	const monthlySign = monthly >= 0 ? "+" : "−";
+	const growthColor = monthly >= 0 ? palette.positive : palette.negative;
+	const caveat =
+		"Illustrative only — compounded at today's CAGR, not a forecast.";
+
+	// Month 0..60 of $1B compounding at the current CAGR. A one-year chart
+	// would look almost straight at these rates (the exponential sits only
+	// ~0.5% below the chord at the midpoint); five years shows the curve.
+	// The chart is scaled to its own range so a flat 0% CAGR still renders as
+	// a clean baseline.
+	const chart = {
+		x: 606,
+		y: 508,
+		width: 318,
+		height: 110,
+	};
+	const horizonMonths = PROJECTION_YEARS * 12;
+	const values = Array.from(
+		{ length: horizonMonths + 1 },
+		(_, month) => PROJECTION_PRINCIPAL * factor ** (month / 12),
+	);
+	const min = Math.min(...values);
+	const max = Math.max(...values);
+	const span = max - min || 1;
+	const stepX = chart.width / (values.length - 1);
+	const yFor = (value: number) =>
+		chart.y + chart.height - ((value - min) / span) * chart.height;
+	const line = values
+		.map(
+			(value, index) =>
+				`${index === 0 ? "M" : "L"}${(chart.x + index * stepX).toFixed(1)} ${yFor(value).toFixed(1)}`,
+		)
+		.join(" ");
+	const area = `${line} L${(chart.x + chart.width).toFixed(1)} ${chart.y + chart.height} L${chart.x} ${chart.y + chart.height} Z`;
+	const last = values[values.length - 1] ?? PROJECTION_PRINCIPAL;
+	const oneYearX = chart.x + (12 / horizonMonths) * chart.width;
+	const oneYearY = yFor(projected);
+	const chartMarkup = `
+	<path d="${area}" fill="${growthColor}" fill-opacity="0.10"/>
+	<path d="${line}" fill="none" stroke="${growthColor}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+	<circle cx="${(chart.x + chart.width).toFixed(1)}" cy="${yFor(last).toFixed(1)}" r="4" fill="${growthColor}"/>
+	<line x1="${oneYearX.toFixed(1)}" y1="${chart.y}" x2="${oneYearX.toFixed(1)}" y2="${chart.y + chart.height}" stroke="${palette.muted}" stroke-opacity="0.35" stroke-dasharray="3 5"/>
+	<circle cx="${oneYearX.toFixed(1)}" cy="${oneYearY.toFixed(1)}" r="3" fill="${palette.text}" stroke="${palette.panel}" stroke-width="1"/>
+	<text x="${(oneYearX + 6).toFixed(1)}" y="${(oneYearY - 6).toFixed(1)}" fill="${palette.muted}" font-size="9">1 YEAR</text>
+	<text x="${chart.x}" y="${chart.y + chart.height + 20}" fill="${palette.muted}" font-size="10">NOW</text>
+	<text x="${chart.x + chart.width}" y="${chart.y + chart.height + 20}" fill="${palette.muted}" font-size="10" text-anchor="end">${PROJECTION_YEARS} YEARS</text>`;
+
+	return `${panel}
+	${kicker("IF YOU PUT IN $1B TODAY")}
+	<text x="${PAD + 24}" y="566" fill="${palette.text}" font-size="32" font-weight="800">≈ ${escapeXml(compactUsd(projected))} in 1 year</text>
+	<text x="${PAD + 24}" y="594" fill="${palette.muted}" font-size="13">${escapeXml(`${monthlySign}${compactUsd(Math.abs(monthly))} a month in value at today's ${signedPct(cagrPct)} CAGR`)}</text>
+	<text x="${PAD + 24}" y="614" fill="${palette.muted}" font-size="12">5-year path: ${escapeXml(compactUsd(projectedHorizon))}</text>
+	<text x="${PAD + 24}" y="632" fill="${palette.muted}" font-size="11">${escapeXml(caveat)}</text>
+${chartMarkup}`;
+}
+
 /** Renders the public fund summary as a standalone SVG document. */
 export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 	const { summary, performance = [], theme = "dark" } = input;
 	const palette = THEMES[theme];
 	const days = summary.daysRunning;
-	const shortTrack = days !== null && days < CAPITAL_SHORT_TRACK_DAYS;
+	const cagrTone =
+		summary.cagrSinceInceptionPct === null
+			? palette.text
+			: summary.cagrSinceInceptionPct >= 0
+				? palette.positive
+				: palette.negative;
 
 	const cells: Array<{ label: string; value: string; tone?: string }> = [
 		{
@@ -196,14 +317,8 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 						: palette.negative,
 		},
 		{
-			label: shortTrack ? "CAGR · SHORT TRACK" : "CAGR",
-			value: signedPct(summary.cagrSinceInceptionPct),
-			tone:
-				summary.cagrSinceInceptionPct === null
-					? palette.text
-					: summary.cagrSinceInceptionPct >= 0
-						? palette.positive
-						: palette.negative,
+			label: "GROWTH OF $1",
+			value: usd(summary.navPerUnit),
 		},
 		{
 			label: "MAX DRAWDOWN",
@@ -227,7 +342,7 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 			const column = index % COLUMNS;
 			const row = Math.floor(index / COLUMNS);
 			const x = PAD + column * COLUMN_WIDTH;
-			const labelY = 348 + row * 72;
+			const labelY = 360 + row * 72;
 			const valueY = labelY + 28;
 			return `
 		<text x="${x}" y="${labelY}" fill="${palette.muted}" font-size="11" font-weight="600" letter-spacing="1.6">${escapeXml(cell.label)}</text>
@@ -237,7 +352,7 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 
 	const spark = sparklineMarkup(
 		performance,
-		{ x: PAD, y: 216, width: CARD_WIDTH - PAD * 2, height: 80 },
+		{ x: PAD, y: 230, width: CARD_WIDTH - PAD * 2, height: 78 },
 		palette,
 	);
 	const firstLabel = shortDate(performance[0]?.capturedAtIso ?? "");
@@ -246,8 +361,8 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 	);
 	const rangeMarkup = spark
 		? `
-	<text x="${PAD}" y="312" fill="${palette.muted}" font-size="10">${escapeXml(firstLabel)}</text>
-	<text x="${CARD_WIDTH - PAD}" y="312" fill="${palette.muted}" font-size="10" text-anchor="end">${escapeXml(lastLabel)} · daily</text>`
+	<text x="${PAD}" y="326" fill="${palette.muted}" font-size="10">${escapeXml(firstLabel)}</text>
+	<text x="${CARD_WIDTH - PAD}" y="326" fill="${palette.muted}" font-size="10" text-anchor="end">${escapeXml(lastLabel)} · daily</text>`
 		: "";
 
 	return `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_WIDTH}" height="${CARD_HEIGHT}" viewBox="0 0 ${CARD_WIDTH} ${CARD_HEIGHT}" font-family="DejaVu Sans, Verdana, Arial, sans-serif" role="img" aria-label="Blasted Stocks fund statistics">
@@ -260,16 +375,18 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 
 	<line x1="${PAD}" y1="116" x2="${CARD_WIDTH - PAD}" y2="116" stroke="${palette.border}"/>
 
-	<text x="${PAD}" y="152" fill="${palette.muted}" font-size="11" font-weight="600" letter-spacing="1.6">UNIT PRICE</text>
-	<text x="${PAD}" y="200" fill="${palette.text}" font-size="48" font-weight="800">${escapeXml(usd(summary.navPerUnit))}</text>
+	<text x="${PAD}" y="152" fill="${palette.muted}" font-size="11" font-weight="600" letter-spacing="1.6">CAGR</text>
+	<text x="${PAD}" y="200" fill="${cagrTone}" font-size="48" font-weight="800">${escapeXml(signedPct(summary.cagrSinceInceptionPct))}</text>
 	<text x="${CARD_WIDTH - PAD}" y="152" fill="${palette.muted}" font-size="11" font-weight="600" letter-spacing="1.6" text-anchor="end">${days === null ? "NO TRACK RECORD YET" : `${days} DAYS RUNNING`}</text>
-	<text x="${CARD_WIDTH - PAD}" y="176" fill="${palette.muted}" font-size="12" text-anchor="end">${shortTrack ? "Short track record: annualized figures are unreliable" : "Indicative · past performance is not a promise"}</text>
+	<text x="${CARD_WIDTH - PAD}" y="176" fill="${palette.muted}" font-size="12" text-anchor="end">Past performance is not a promise</text>
 ${spark}${rangeMarkup}
 
 ${cellMarkup}
 
-	<line x1="${PAD}" y1="472" x2="${CARD_WIDTH - PAD}" y2="472" stroke="${palette.border}"/>
-	<text x="${PAD}" y="500" fill="${palette.muted}" font-size="11">Unit price starts at $1.00. Deposits and withdrawals buy or redeem units at that price, so they do not move it.</text>
+${projectionMarkup(summary.cagrSinceInceptionPct, palette)}
+
+	<line x1="${PAD}" y1="688" x2="${CARD_WIDTH - PAD}" y2="688" stroke="${palette.border}"/>
+	<text x="${PAD}" y="714" fill="${palette.muted}" font-size="11">Growth of $1 starts at $1.00. Deposits and withdrawals buy or redeem units at the unit price, so they do not move it.</text>
 </svg>`;
 }
 

@@ -61,8 +61,10 @@ describe("capital stats card", () => {
 		expect(svg.startsWith("<svg")).toBe(true);
 		expect(svg).toContain('BLASTED &amp; <tspan fill="#3581f6">STOCKS</tspan>');
 		expect(svg).toContain("$1.034200");
+		expect(svg).toContain("GROWTH OF $1");
 		expect(svg).toContain("+3.42%");
 		expect(svg).toContain("+3.59%");
+		expect(svg).toContain('font-size="48" font-weight="800">+3.59%</text>');
 		expect(svg).toContain("1.05%");
 		expect(svg).toContain("5.60");
 		expect(svg).toContain("12");
@@ -77,22 +79,47 @@ describe("capital stats card", () => {
 	});
 
 	test("draws the unit-price sparkline only with enough history", () => {
-		expect(renderCapitalStatsCard({ summary })).not.toContain("<circle");
+		expect(renderCapitalStatsCard({ summary })).not.toContain(
+			'stroke="#38bdf8"',
+		);
 		expect(
 			renderCapitalStatsCard({ summary, performance: performance.slice(0, 1) }),
-		).not.toContain("<circle");
+		).not.toContain('stroke="#38bdf8"');
 		const svg = renderCapitalStatsCard({ summary, performance });
-		expect(svg).toContain("<circle");
+		expect(svg).toContain('stroke="#38bdf8"');
 		expect(svg).toContain("Dec 13");
 		expect(svg).toContain("Dec 15 · daily");
 	});
 
-	test("labels a short track record instead of hiding the figures", () => {
+	test("projects $1B at the current CAGR with a monthly growth path", () => {
+		const svg = renderCapitalStatsCard({ summary });
+		expect(svg).toContain("IF YOU PUT IN $1B TODAY");
+		expect(svg).toContain("≈ $1.04B in 1 year");
+		expect(svg).toContain(
+			"+$2.94M a month in value at today&apos;s +3.59% CAGR",
+		);
+		expect(svg).toContain("5-year path: $1.19B");
+		expect(svg).toContain("NOW");
+		expect(svg).toContain("1 YEAR");
+		expect(svg).toContain("5 YEARS");
+		expect(svg).toContain("not a forecast");
+	});
+
+	test("does not invent a projection without a CAGR", () => {
+		const svg = renderCapitalStatsCard({
+			summary: { ...summary, cagrSinceInceptionPct: null },
+		});
+		expect(svg).toContain("No projection yet");
+		expect(svg).not.toContain("IF YOU PUT IN $1B TODAY");
+	});
+
+	test("shows the day count without a warning", () => {
 		const svg = renderCapitalStatsCard({
 			summary: { ...summary, daysRunning: 5 },
 		});
-		expect(svg).toContain("CAGR · SHORT TRACK");
-		expect(svg).toContain("Short track record");
+		expect(svg).toContain("5 DAYS RUNNING");
+		expect(svg).toContain("Past performance is not a promise");
+		expect(svg).not.toContain("unreliable");
 		expect(svg).toContain("+3.59%");
 	});
 

@@ -679,6 +679,26 @@ export function entryStopDistance(input: {
 }
 
 /**
+ * Confidence-scaled target weight for one position, in percent of NAV.
+ *
+ * The base weight is the per-name cap divided by the maximum multiplier, so a
+ * 1.5× score reaches the cap and a 0.5× score uses a third of it. Used by new
+ * entries and by target-weight top-ups so both aim at the same weight.
+ */
+export function targetStockWeightPct(input: {
+	maxStockWeightPct: number;
+	sizeMultiplier?: number;
+	maxSizeMultiplier?: number;
+}): number {
+	const maxMultiplier = Math.max(1, input.maxSizeMultiplier ?? 1.5);
+	const multiplier = Math.min(
+		maxMultiplier,
+		Math.max(0.1, input.sizeMultiplier ?? 1),
+	);
+	return (input.maxStockWeightPct / maxMultiplier) * multiplier;
+}
+
+/**
  * Converts a signal into an integer share count.
  *
  * Sizing is risk-first: the stop distance sets the share count, then the
@@ -728,19 +748,17 @@ export function planEntry(input: {
 	// Confidence sizing is expressed in weight, not risk: the base weight is
 	// the per-name cap divided by the maximum multiplier, so a 1.5× score
 	// reaches the cap and a 0.5× score uses a third of it.
-	const maxMultiplier = Math.max(1, input.maxSizeMultiplier ?? 1.5);
-	const multiplier = Math.min(
-		maxMultiplier,
-		Math.max(0.1, input.sizeMultiplier ?? 1),
-	);
-	const baseWeightPct = input.config.maxStockWeightPct / maxMultiplier;
 	const availableWeightPct = Math.max(
 		0,
 		input.config.maxStockWeightPct - input.existingWeightPct,
 	);
 	const desiredWeightPct = Math.min(
 		availableWeightPct,
-		baseWeightPct * multiplier,
+		targetStockWeightPct({
+			maxStockWeightPct: input.config.maxStockWeightPct,
+			sizeMultiplier: input.sizeMultiplier,
+			maxSizeMultiplier: input.maxSizeMultiplier,
+		}),
 	);
 	const maxNotional = nav * (desiredWeightPct / 100);
 	const sharesByWeight = Math.floor(maxNotional / price);

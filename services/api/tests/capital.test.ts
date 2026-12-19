@@ -99,7 +99,7 @@ describe("capital API", () => {
 		expect(svgResponse.headers.get("content-type")).toContain("image/svg+xml");
 		const svg = await svgResponse.text();
 		expect(svg).toContain("<svg");
-		expect(svg).toContain("UNIT PRICE");
+		expect(svg).toContain("GROWTH OF $1");
 
 		const pngResponse = await app.handle(
 			new Request("http://localhost/v2/capital/public/card.png"),
@@ -1512,7 +1512,7 @@ describe("capital API", () => {
 		expect(beforeBody.summary.daysRunning).toBeNull();
 		expect(beforeBody.performance).toEqual([]);
 
-		const openedAt = new Date(Date.now() - (10 * 86_400_000 + 7_200_000));
+		const openedAt = new Date(Date.now() - 10 * 86_400_000);
 		const [fill] = await db
 			.insert(capitalFills)
 			.values({

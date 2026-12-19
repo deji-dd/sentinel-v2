@@ -1,5 +1,13 @@
 # Capital ladder backtest — 2026-12-18
 
+> **Correction 2026-12-19:** the harness did not decrement `freeCash` after an
+> entry, so a multi-signal day could overshoot the 85% equity cap. The raw
+> output below is from the pre-fix run. Corrected full-sample baseline (same
+> ladder, 35 stocks, 70,626 daily bars through 2026-12-19): **19.86% CAGR /
+> 5.60 Sharpe / 1.28% max drawdown / 72.15% average deployment**. Corrected
+> comparison tables and the 30% growth experiments are in
+> [`2026-12-19-capital-growth.md`](./2026-12-19-capital-growth.md).
+
 Production run from `ssh root@dejis-cloud`, against the live database's daily candles:
 
 - Command: `docker exec -w /app sentinel-worker bun run scripts/capital-ladder-backtest.ts` (the script was copied into the running worker container for the read-only run)

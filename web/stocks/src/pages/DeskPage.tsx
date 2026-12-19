@@ -1,5 +1,4 @@
 import {
-	CAPITAL_SHORT_TRACK_DAYS,
 	CAPITAL_TRADES_PAGE_SIZE,
 	type CapitalAdminFillsPage,
 	type CapitalAdminOverview,
@@ -278,7 +277,7 @@ function DeskBook({ book }: { book: Book }) {
 					setError(
 						err instanceof Error
 							? err.message
-							: "Failed to load unit price history.",
+							: "Failed to load Growth of $1 history.",
 					);
 				}
 			})
@@ -496,21 +495,11 @@ function DeskBook({ book }: { book: Book }) {
 		tradesPage === 1 ? (data?.recentFills ?? []) : (pagedFills ?? []);
 
 	const summary = data?.summary;
-	const shortTrackRecord =
-		summary?.daysRunning !== null &&
-		summary?.daysRunning !== undefined &&
-		summary.daysRunning < CAPITAL_SHORT_TRACK_DAYS;
-	const cagrHint = shortTrackRecord
-		? `Short track record · ${summary?.daysRunning ?? "—"} days`
-		: `Indicative · ${summary?.daysRunning ?? "—"} days`;
+	const cagrHint = `${summary?.daysRunning ?? "—"} days`;
 	const calmar = summary ? calmarDisplay(summary) : null;
-	const shortHint = `Short track record · ${summary?.daysRunning ?? "—"} days`;
-	const sharpeHint = shortTrackRecord ? shortHint : "Return per unit of risk";
-	const calmarHint = shortTrackRecord
-		? shortHint
-		: calmar === null
-			? "Awaiting a real drawdown"
-			: "CAGR ÷ max drawdown";
+	const sharpeHint = "Return per unit of risk";
+	const calmarHint =
+		calmar === null ? "Awaiting a real drawdown" : "CAGR ÷ max drawdown";
 	// In production the card lives on the stocks host (/card.png); only a local
 	// dev server needs to point at the API, which also serves the alias.
 	const isLocalHost =
@@ -532,9 +521,9 @@ function DeskBook({ book }: { book: Book }) {
 					<StatCard
 						label="Available cash"
 						value={money(data.summary.cash)}
-						hint="Liquid and ready to deploy"
+						hint="Liquid; unpaid payouts reserved"
 						tone="info"
-						help="Cash in the book. The engine keeps a reserve of 15% of NAV plus any unpaid payouts; the rest can fund new positions."
+						help="Cash in the book. The engine keeps unpaid payouts aside but holds no percentage cash reserve; the rest can fund new positions or top-ups."
 					/>
 					<StatCard
 						label="Capital deployed"
@@ -565,19 +554,14 @@ function DeskBook({ book }: { book: Book }) {
 				<>
 					<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 						<StatCard
-							label="Amount Invested"
-							value={compactMoney(summary.investedCapital)}
-							hint="Capital deployed"
-							help="Total capital put in by investors: all deposits minus withdrawals. It is not what the fund is worth today — for that, multiply units by unit price."
+							label="CAGR"
+							value={pct(summary.cagrSinceInceptionPct)}
+							hint={cagrHint}
+							tone={kpiBandTone(summary.cagrSinceInceptionPct, CAGR_BANDS)}
+							help="Compound annual growth rate: the steady yearly rate that would turn $1.00 into today's unit price. It compounds, so it is comparable across different time spans. Rough bands: below 10% weak, 10–15% decent, 15–20% good, above 20% excellent."
 						/>
 						<StatCard
-							label="Unit price"
-							value={money(summary.navPerUnit, 6)}
-							hint={`${summary.daysRunning ?? "—"} days running`}
-							help="One unit's share of the fund: net assets divided by units outstanding. It starts at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
-						/>
-						<StatCard
-							label="Unit price return"
+							label="Growth since inception"
 							value={pct(summary.sinceInceptionReturnPct)}
 							hint="Since inception"
 							tone={
@@ -586,13 +570,6 @@ function DeskBook({ book }: { book: Book }) {
 									: "danger"
 							}
 							help="How much one unit has gained or lost since the fund started at $1.00. Cash paid out to investors is not included, so this is the fund's compounding result, not an investor's total return."
-						/>
-						<StatCard
-							label="CAGR"
-							value={pct(summary.cagrSinceInceptionPct)}
-							hint={cagrHint}
-							tone={kpiBandTone(summary.cagrSinceInceptionPct, CAGR_BANDS)}
-							help="Compound annual growth rate: the steady yearly rate that would turn $1.00 into today's unit price. It compounds, so it is comparable across different time spans. Rough bands: below 10% weak, 10–15% decent, 15–20% good, above 20% excellent."
 						/>
 						<StatCard
 							label="Max drawdown"
@@ -615,10 +592,22 @@ function DeskBook({ book }: { book: Book }) {
 							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Rough bands: below 5 weak, 5–10 decent, 10–15 good, above 15 excellent."
 						/>
 						<StatCard
+							label="Growth of $1"
+							value={money(summary.navPerUnit, 6)}
+							hint={`${summary.daysRunning ?? "—"} days running`}
+							help="The unit price shown as growth of $1: one unit's share of the fund, starting at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
+						/>
+						<StatCard
+							label="Amount Invested"
+							value={compactMoney(summary.investedCapital)}
+							hint="Capital deployed"
+							help="Total capital put in by investors: all deposits minus withdrawals. It is not what the fund is worth today — for that, multiply units by unit price."
+						/>
+						<StatCard
 							label="Distributions"
 							value={compactMoney(summary.cumulativePayouts)}
 							hint={`${compactMoney(summary.cumulativeFees)} performance fees`}
-							help="Cash actually paid out to investors so far, plus any performance fees taken (when shown). Distributions are not part of unit price return: they are profit handed out rather than left to compound."
+							help="Cash actually paid out to investors so far, plus any performance fees taken (when shown). Distributions are not part of growth since inception: they are profit handed out rather than left to compound."
 						/>
 					</div>
 
@@ -648,13 +637,13 @@ function DeskBook({ book }: { book: Book }) {
 
 					<div className="mt-4">
 						<SectionCard
-							title="Unit price history"
+							title="Growth of $1"
 							description={
 								granularity === "minute"
-									? "Unit price — minute snapshots (last 24 hours)."
+									? "Growth of $1 — minute snapshots (last 24 hours)."
 									: granularity === "hourly"
-										? "Unit price — hourly snapshots (last 7 days)."
-										: "Unit price — indexed from the fund's daily snapshots."
+										? "Growth of $1 — hourly snapshots (last 7 days)."
+										: "Growth of $1 — indexed from the fund's daily snapshots."
 							}
 							actions={
 								<div className="flex items-center gap-2">

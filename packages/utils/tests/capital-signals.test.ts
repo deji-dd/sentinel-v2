@@ -9,6 +9,7 @@ import {
 	evaluateExit,
 	planEntry,
 	scoreStock,
+	targetStockWeightPct,
 } from "../src/capital-signals";
 
 function makeCandles(
@@ -262,6 +263,18 @@ describe("capital signals", () => {
 		expect(plan.targetPrice).toBeGreaterThan(100);
 		expect(plan.positionPct).toBeLessThanOrEqual(20);
 		expect(plan.riskAmount / 100_000_000_000).toBeLessThanOrEqual(0.005 + 1e-9);
+	});
+
+	test("derives the target weight from the confidence multiplier", () => {
+		const target = (sizeMultiplier: number) =>
+			targetStockWeightPct({
+				maxStockWeightPct: 12,
+				maxSizeMultiplier: 1.5,
+				sizeMultiplier,
+			});
+		expect(target(0.5)).toBeCloseTo(4, 6);
+		expect(target(1)).toBeCloseTo(8, 6);
+		expect(target(1.5)).toBeCloseTo(12, 6);
 	});
 
 	test("blocks a position below the minimum notional", () => {

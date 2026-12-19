@@ -263,7 +263,7 @@ const CHART_SYNC_ID = "capital-performance";
 
 export function PerformanceChart({
 	points,
-	label = "Unit price",
+	label = "Growth of $1",
 	granularity = "daily",
 	showDetails = false,
 	markers = [],

@@ -77,6 +77,7 @@ import {
 	cadenceChangeNextPayoutAt,
 	cagrFromParPct,
 	CAPITAL_SIZING,
+	capitalDaysBetween,
 	computeDeposit,
 	computeFeatures,
 	computeInvestorMetrics,
@@ -1358,7 +1359,9 @@ export async function getCapitalSummary(book: CapitalBook): Promise<{
 	// book row was created: a book can sit enabled for days before its first
 	// entry, and those idle days are not days running.
 	const firstEntryAt = firstEntry[0]?.at ?? null;
-	const days = firstEntryAt ? daysBetween(firstEntryAt, new Date()) : null;
+	const days = firstEntryAt
+		? capitalDaysBetween(firstEntryAt, new Date())
+		: null;
 	// Inception is par ($1.00), not the first stored snapshot: the accounting
 	// worker writes the daily row at 00:00 and overwrites it all day, so a new
 	// book's first daily row is the first day's close.

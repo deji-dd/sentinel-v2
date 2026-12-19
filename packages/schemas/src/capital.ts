@@ -28,15 +28,6 @@ export function isCapitalBook(value: unknown): value is CapitalBook {
 export const CAPITAL_TRADES_PAGE_SIZE = 25;
 
 /**
- * Track record below which annualized figures are labelled as unreliable.
- *
- * It is a warning threshold, not a guard: the number is shown from the first
- * day and carries a short-track warning until the book is this old. Shared so
- * the API, the UI and the bot's digest cannot disagree about what "short" means.
- */
-export const CAPITAL_SHORT_TRACK_DAYS = 30;
-
-/**
  * Max drawdown below which a Calmar ratio is a division artefact, not a
  * signal: CAGR over a 0.07% dip printed 349 on the live book. Shared by the
  * web KPI cards and the stats card so both withhold it at the same point.
@@ -260,16 +251,14 @@ export interface CapitalSummary {
 	sinceInceptionReturnPct: number | null;
 	/**
 	 * Compound annual growth rate since inception, derived from the unit price
-	 * (which is flow-insensitive). Null without a track record. Always shown:
-	 * below {@link CAPITAL_SHORT_TRACK_DAYS} the UI labels it as unreliable
-	 * instead of withholding it.
+	 * (which is flow-insensitive). Null without a track record.
 	 */
 	cagrSinceInceptionPct: number | null;
 	/** Worst peak-to-trough decline of unit price, as a positive percentage. */
 	maxDrawdownPct: number | null;
 	/**
 	 * Annualized Sharpe of daily unit-price returns with a zero risk-free rate.
-	 * Indicative: a short track record flatters it.
+	 * Indicative.
 	 */
 	sharpeSinceInception: number | null;
 	/** CAGR ÷ max drawdown. Null when there is no drawdown to divide by. */
