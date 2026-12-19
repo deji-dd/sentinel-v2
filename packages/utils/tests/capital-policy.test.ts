@@ -130,6 +130,33 @@ describe("capital policy", () => {
 		).toBe(true);
 	});
 
+	test("a top-up buy stays valid while its position is open without a fresh signal", () => {
+		const base = {
+			price: 100,
+			maxPrice: 101,
+			stopPrice: 98,
+			signalEligible: false,
+			positionOpen: true,
+			topUp: true,
+		};
+		expect(evaluateBuyOrderValidity(base)).toEqual({
+			valid: true,
+			reason: null,
+		});
+		expect(evaluateBuyOrderValidity({ ...base, positionOpen: false })).toEqual({
+			valid: false,
+			reason: "position_closed",
+		});
+		expect(evaluateBuyOrderValidity({ ...base, price: 101.5 })).toEqual({
+			valid: false,
+			reason: "price_above_limit",
+		});
+		expect(evaluateBuyOrderValidity({ ...base, price: 98 })).toEqual({
+			valid: false,
+			reason: "price_at_or_below_stop",
+		});
+	});
+
 	test("a sell order stays valid while the exit decision still says sell", () => {
 		const base = {
 			positionShares: 1_000,

@@ -1306,6 +1306,8 @@ function describeBuyInvalidation(
 	switch (reason) {
 		case "position_open":
 			return "the book already holds this stock";
+		case "position_closed":
+			return "the position this top-up was for is closed";
 		case "signal_ineligible":
 			return "the entry signal no longer qualifies";
 		case "price_above_limit":
@@ -1513,6 +1515,7 @@ async function revalidateBuyOrders(input: {
 			stopPrice,
 			signalEligible: score.eligible,
 			positionOpen: input.positionStockIds.has(order.stockId),
+			topUp: order.riskFlags.includes("top_up"),
 		});
 
 		if (!validity.valid) {

@@ -142,6 +142,7 @@ export function capitalOrderReminderMinutes(
 /** Why an open buy recommendation stopped being a valid entry. */
 export type CapitalBuyOrderInvalidReason =
 	| "position_open"
+	| "position_closed"
 	| "signal_ineligible"
 	| "price_above_limit"
 	| "price_at_or_below_stop";
@@ -156,6 +157,11 @@ export interface CapitalBuyOrderValidityInput {
 	signalEligible: boolean;
 	/** The book already holds this stock, so a second entry is not wanted. */
 	positionOpen?: boolean;
+	/**
+	 * This buy is a target-weight top-up for an existing position, not a new
+	 * entry. It needs the position open but does not need the entry signal.
+	 */
+	topUp?: boolean;
 }
 
 export interface CapitalBuyOrderValidity {
@@ -175,9 +181,15 @@ export interface CapitalBuyOrderValidity {
 export function evaluateBuyOrderValidity(
 	input: CapitalBuyOrderValidityInput,
 ): CapitalBuyOrderValidity {
-	if (input.positionOpen) return { valid: false, reason: "position_open" };
-	if (!input.signalEligible) {
-		return { valid: false, reason: "signal_ineligible" };
+	if (input.topUp) {
+		if (!input.positionOpen) {
+			return { valid: false, reason: "position_closed" };
+		}
+	} else {
+		if (input.positionOpen) return { valid: false, reason: "position_open" };
+		if (!input.signalEligible) {
+			return { valid: false, reason: "signal_ineligible" };
+		}
 	}
 	if (
 		input.maxPrice !== null &&
