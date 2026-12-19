@@ -1334,7 +1334,7 @@ function describeSellInvalidation(
 		case "exit_no_longer_indicated":
 			return "the exit setup no longer holds at the current price";
 		case "withdrawal_covered":
-			return "the withdrawal it was raising cash for is covered";
+			return "the liquidity need it was funding is covered";
 		default:
 			return "the setup is no longer valid";
 	}
@@ -1358,6 +1358,7 @@ async function revalidateSellOrder(input: {
 	now: Date;
 	orderLeaseMs: number;
 	pendingWithdrawals: boolean;
+	cashDeficit?: boolean;
 	stockMeta: { stockAcronym: string; stockName: string };
 	log: Logger;
 }): Promise<void> {
@@ -1367,6 +1368,7 @@ async function revalidateSellOrder(input: {
 		exitAction: input.decision.action,
 		exitReason: input.order.exitReason,
 		pendingWithdrawals: input.pendingWithdrawals,
+		cashDeficit: input.cashDeficit,
 	});
 	if (validity.valid) {
 		sellSoftInvalidCount.delete(input.order.id);
@@ -1770,6 +1772,7 @@ async function runBook(
 	const reserve =
 		mulPct(nav.totalValue, CAPITAL_SIZING.minCashReservePct) +
 		parseMoney(state.unpaidPayouts);
+	const cashDeficit = parseMoney(state.cash) < 0n;
 	let freeCash = parseMoney(state.cash) - reserve;
 	if (freeCash < 0n) freeCash = 0n;
 	log.debug("Free cash calculated", {
@@ -1826,6 +1829,35 @@ async function runBook(
 			.filter((order) => !buyRevalidation.invalidated.has(order.id))
 			.map((order) => `${order.side}:${order.stockId}`),
 	);
+	// Unfilled buy orders are executable and tie up the same cash. Reserve
+	// their remaining notional before sizing anything new, otherwise a second
+	// top-up cycle could promise the same cash again.
+	let pendingBuyNotional = 0n;
+	for (const order of openOrders) {
+		if (order.side !== "buy" || buyRevalidation.invalidated.has(order.id)) {
+			continue;
+		}
+		const remainingShares = Math.max(
+			0,
+			order.recommendedShares - order.filledShares,
+		);
+		if (remainingShares <= 0) continue;
+		const limitPrice =
+			orderDecimal(order.maxPrice) ?? orderDecimal(order.priceGuide);
+		if (limitPrice === null || limitPrice <= 0) continue;
+		pendingBuyNotional += moneyFromPriceShares(
+			limitPrice.toFixed(6),
+			remainingShares,
+		);
+	}
+	if (pendingBuyNotional > 0n) {
+		freeCash =
+			freeCash > pendingBuyNotional ? freeCash - pendingBuyNotional : 0n;
+		log.debug("Cash reserved for open buy orders", {
+			pendingBuyNotional: moneyToNumber(pendingBuyNotional),
+			freeCash: moneyToNumber(freeCash),
+		});
+	}
 	const openSellByStock = new Map(
 		openOrders
 			.filter((order) => order.side === "sell")
@@ -2029,6 +2061,7 @@ async function runBook(
 				now,
 				orderLeaseMs,
 				pendingWithdrawals: pendingWithdrawals.length > 0,
+				cashDeficit,
 				stockMeta: stockMeta(position.stockId),
 				log: positionLog,
 			});
@@ -2149,17 +2182,19 @@ async function runBook(
 			now,
 			orderLeaseMs,
 			pendingWithdrawals: pendingWithdrawals.length > 0,
+			cashDeficit,
 			stockMeta: stockMeta(order.stockId),
 			log,
 		});
 	}
 
-	// Withdrawal liquidity: an approved redemption can arrive while the book is
-	// fully invested. Strategy exits above freed whatever they could; this pass
-	// sells the least-painful remaining names to cover the rest. It runs for
-	// both books so the paper simulation exercises the same path. The pending
-	// requests were read before the exit pass (sell revalidation needs them).
-	if (pendingWithdrawals.length > 0) {
+	// Liquidity: an approved redemption can arrive while the book is fully
+	// invested, or a fill can leave cash negative. Strategy exits above freed
+	// whatever they could; this pass sells the least-painful remaining names
+	// to cover the rest. It runs for both books so the paper simulation
+	// exercises the same path. The pending requests were read before the exit
+	// pass (sell revalidation needs them).
+	if (pendingWithdrawals.length > 0 || cashDeficit) {
 		const withdrawalObligation = pendingWithdrawals.reduce(
 			(total, row) => total + parseMoney(row.grossValue),
 			0n,
@@ -2210,12 +2245,16 @@ async function runBook(
 		});
 
 		if (liquidityPlan.sales.length > 0) {
+			const cause =
+				pendingWithdrawals.length > 0
+					? `${pendingWithdrawals.length} withdrawal request(s)`
+					: `negative cash (${formatMoney(parseMoney(state.cash))})`;
 			logger.info(
-				`${book}: ${pendingWithdrawals.length} withdrawal request(s) short ${formatMoney(liquidityPlan.shortfall)}; queueing ${liquidityPlan.sales.length} liquidity sale(s).`,
+				`${book}: ${cause} short ${formatMoney(liquidityPlan.shortfall)}; queueing ${liquidityPlan.sales.length} liquidity sale(s).`,
 			);
 		}
 		if (liquidityPlan.uncovered > 0n) {
-			const message = `${book}: withdrawal liquidity shortfall of ${formatMoney(liquidityPlan.uncovered)} remains after selling every eligible position.`;
+			const message = `${book}: liquidity shortfall of ${formatMoney(liquidityPlan.uncovered)} remains after selling every eligible position.`;
 			errors.push(message);
 			logger.warn(message);
 		}
@@ -2225,7 +2264,10 @@ async function runBook(
 			if (!features) continue;
 			const score = scoreStock(features, scoringConfigFor(config));
 			const sizePct = sizePctOfNav(nav.totalValue, sale.price, sale.shares);
-			const reason = `Withdrawal liquidity: raise cash for ${pendingWithdrawals.length} approved redemption(s); ${formatMoney(liquidityPlan.shortfall)} short.`;
+			const reason =
+				pendingWithdrawals.length > 0
+					? `Withdrawal liquidity: raise cash for ${pendingWithdrawals.length} approved redemption(s); ${formatMoney(liquidityPlan.shortfall)} short.`
+					: `Cash overdraft: raise ${formatMoney(liquidityPlan.shortfall)} to restore positive cash.`;
 			const held = positionByStock.get(sale.stockId);
 			const liquidityContext = held
 				? {
@@ -2271,7 +2313,12 @@ async function runBook(
 						priority: sale.priority,
 					},
 				},
-				riskFlags: [...score.flags, "withdrawal_liquidity"],
+				riskFlags: [
+					...score.flags,
+					pendingWithdrawals.length > 0
+						? "withdrawal_liquidity"
+						: "cash_overdraft",
+				],
 				stopPrice: null,
 				targetPrice: null,
 				exitReason: "liquidity",
@@ -2548,7 +2595,9 @@ async function runBook(
 
 				const topUpPlan = planEntry({
 					nav: formatMoney(nav.totalValue),
-					freeCash: formatMoney(freeCash),
+					// Leave room for the 1% order ceiling; a fill at maxPrice must
+					// still fit the cash we had when the order was sized.
+					freeCash: formatMoney((freeCash * 100n) / 101n),
 					price: features.price,
 					atr: features.atr,
 					existingWeightPct: 0,
@@ -2586,7 +2635,8 @@ async function runBook(
 					expiresAt,
 				});
 				recommendations += 1;
-				freeCash -= topUpPlan.notional;
+				const topUpCommitment = (topUpPlan.notional * 101n) / 100n;
+				freeCash = freeCash > topUpCommitment ? freeCash - topUpCommitment : 0n;
 				entryLog.info("Top-up order created", {
 					orderId: order.id,
 					score: score.score,
@@ -2650,7 +2700,7 @@ async function runBook(
 
 			const plan = planEntry({
 				nav: formatMoney(nav.totalValue),
-				freeCash: formatMoney(freeCash),
+				freeCash: formatMoney((freeCash * 100n) / 101n),
 				price: features.price,
 				atr: features.atr,
 				// New names only: every open position was handled as a top-up
@@ -2699,7 +2749,8 @@ async function runBook(
 				expiresAt,
 			});
 			recommendations += 1;
-			freeCash -= plan.notional;
+			const commitment = (plan.notional * 101n) / 100n;
+			freeCash = freeCash > commitment ? freeCash - commitment : 0n;
 			entryLog.info("Entry order created", {
 				orderId: order.id,
 				score: score.score,

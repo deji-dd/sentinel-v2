@@ -1900,4 +1900,118 @@ describe("capital API", () => {
 			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
 		}
 	});
+
+	test("a top-up buy updates average cost and unrealized P/L percentage", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const stockId = 9_000_304;
+		const minute = 60_000;
+		const base = Math.floor((Date.now() - 4 * minute) / minute) * minute;
+		const at = (offsetMinutes: number, extraMs = 0) =>
+			new Date(base + offsetMinutes * minute + extraMs);
+		try {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
+
+			await db.insert(capitalPositions).values({
+				book: "paper",
+				stockId,
+				shares: 150,
+				costBasis: "1551.500000",
+				realized: "0",
+				entryPrice: "10.000000",
+				openedAt: at(0, 30_000),
+			});
+			await db.insert(capitalFills).values([
+				{
+					book: "paper",
+					stockId,
+					side: "buy",
+					shares: 100,
+					price: "10.000000",
+					notional: "1000.000000",
+					fees: "1.000000",
+					source: "manual",
+					occurredAt: at(0, 30_000),
+				},
+				{
+					book: "paper",
+					stockId,
+					side: "buy",
+					shares: 50,
+					price: "11.000000",
+					notional: "550.000000",
+					fees: "0.500000",
+					source: "manual",
+					occurredAt: at(1, 30_000),
+				},
+			]);
+			const candle = (offsetMinutes: number, close: string) => ({
+				stockId,
+				intervalMinutes: 1,
+				bucketStart: at(offsetMinutes),
+				open: close,
+				high: close,
+				low: close,
+				close,
+				shares: 1000,
+				investors: 10,
+			});
+			await db
+				.insert(capitalMarketCandles)
+				.values([
+					candle(0, "10.500000"),
+					candle(1, "11.000000"),
+					candle(2, "12.000000"),
+				]);
+
+			const response = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/admin/paper/positions/${stockId}/pnl-history`,
+					{ headers: cookieFor(sessionId) },
+				),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				success: boolean;
+				entryPrice: string | null;
+				averageCost: string | null;
+				points: Array<{
+					shares: number;
+					unrealizedPnl: string;
+					unrealizedPnlPct: number | null;
+				}>;
+			};
+			expect(body.success).toBe(true);
+			expect(Number(body.entryPrice)).toBeCloseTo(10, 4);
+			expect(Number(body.averageCost)).toBeCloseTo(1551.5 / 150, 4);
+			expect(body.points).toHaveLength(3);
+			expect(body.points[0]?.shares).toBe(100);
+			expect(body.points[0]?.unrealizedPnlPct).toBeCloseTo(
+				(49 / 1001) * 100,
+				4,
+			);
+			expect(body.points[1]?.shares).toBe(150);
+			expect(body.points[1]?.unrealizedPnlPct).toBeCloseTo(
+				(98.5 / 1551.5) * 100,
+				4,
+			);
+			expect(body.points[2]?.unrealizedPnlPct).toBeCloseTo(
+				(248.5 / 1551.5) * 100,
+				4,
+			);
+		} finally {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
+		}
+	});
 });

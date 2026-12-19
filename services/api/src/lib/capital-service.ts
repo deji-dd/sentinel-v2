@@ -1082,6 +1082,7 @@ async function buildPositionPnlHistory(
 		success: false,
 		openedAtIso: null,
 		entryPrice: null,
+		averageCost: null,
 		currentPrice: null,
 		zExitPrice: null,
 		zExitSigma: null,
@@ -1130,6 +1131,15 @@ async function buildPositionPnlHistory(
 	);
 	const entryPrice =
 		termFills.find((fill) => fill.side === "buy")?.price ?? null;
+	let buyCost = 0n;
+	let buyShares = 0;
+	for (const fill of termFills) {
+		if (fill.side !== "buy") continue;
+		buyCost += parseMoney(fill.notional) + parseMoney(fill.fees);
+		buyShares += fill.shares;
+	}
+	const averageCost =
+		buyShares > 0 ? formatMoney(buyCost / BigInt(buyShares)) : null;
 
 	const candles = await db
 		.select({
@@ -1277,6 +1287,7 @@ async function buildPositionPnlHistory(
 		success: true,
 		openedAtIso: openedAt.toISOString(),
 		entryPrice,
+		averageCost,
 		currentPrice: displayPoints[displayPoints.length - 1]?.price ?? null,
 		zExitPrice,
 		zExitSigma,

@@ -373,7 +373,13 @@ export interface CapitalPositionPnlHistory {
 	stockName: string;
 	acronym: string;
 	openedAtIso: string | null;
+	/** First buy fill price for the term; not the average cost after top-ups. */
 	entryPrice: CapitalDecimal | null;
+	/**
+	 * Weighted average cost per share of the term's buys, including buy fees.
+	 * This is the break-even used for unrealized P/L after a top-up.
+	 */
+	averageCost: CapitalDecimal | null;
 	currentPrice: CapitalDecimal | null;
 	/** Current price at which the adaptive z-score thesis exit would trigger. */
 	zExitPrice: CapitalDecimal | null;

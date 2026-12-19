@@ -78,8 +78,10 @@ export function PositionPnlDetail({
 					Opened {tctDate(history.openedAtIso)} {tctTime(history.openedAtIso)}
 				</p>
 				<p className="tabular text-xs text-muted-foreground">
-					Entry{" "}
-					<span className="text-foreground">{money(history.entryPrice)}</span>
+					Avg cost{" "}
+					<span className="text-foreground">
+						{money(history.averageCost ?? position.averageCost)}
+					</span>
 				</p>
 				<p className="tabular text-xs text-muted-foreground">
 					Price{" "}

@@ -315,6 +315,8 @@ export interface CapitalSellOrderValidityInput {
 	exitReason: string | null;
 	/** Approved redemptions still waiting for cash. */
 	pendingWithdrawals: boolean;
+	/** The book's cash is negative; a liquidity sale is also needed then. */
+	cashDeficit?: boolean;
 }
 
 export interface CapitalSellOrderValidity {
@@ -327,8 +329,8 @@ export interface CapitalSellOrderValidity {
  *
  * Like a buy, a sell alert is not a coupon with an expiry date: it is valid
  * while the exit setup that produced it still holds at the current price.
- * A liquidity sale is tied to the withdrawal it funds rather than the exit
- * signal, so it stays valid exactly as long as redemptions are pending.
+ * A liquidity sale is tied to the cash need it funds (pending withdrawals or
+ * an overdrawn book) rather than the exit signal.
  */
 export function evaluateSellOrderValidity(
 	input: CapitalSellOrderValidityInput,
@@ -342,7 +344,7 @@ export function evaluateSellOrderValidity(
 		return { valid: true, reason: null };
 	}
 	if (input.exitReason === "liquidity") {
-		return input.pendingWithdrawals
+		return input.pendingWithdrawals || input.cashDeficit
 			? { valid: true, reason: null }
 			: { valid: false, reason: "withdrawal_covered" };
 	}

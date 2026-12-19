@@ -204,6 +204,24 @@ describe("capital policy", () => {
 		).toEqual({ valid: true, reason: null });
 	});
 
+	test("a liquidity sell stays valid while cash is overdrawn", () => {
+		const base = {
+			positionShares: 1_000,
+			exitAction: "hold" as const,
+			exitReason: "liquidity",
+			pendingWithdrawals: false,
+			cashDeficit: true,
+		};
+		expect(evaluateSellOrderValidity(base)).toEqual({
+			valid: true,
+			reason: null,
+		});
+		expect(evaluateSellOrderValidity({ ...base, cashDeficit: false })).toEqual({
+			valid: false,
+			reason: "withdrawal_covered",
+		});
+	});
+
 	test("soft sell invalidation needs three consecutive checks", () => {
 		let count = 0;
 		for (let check = 1; check < SELL_SOFT_INVALID_CHECKS; check++) {
