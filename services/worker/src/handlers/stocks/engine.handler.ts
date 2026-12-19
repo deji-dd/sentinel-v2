@@ -828,6 +828,8 @@ function broadcastTradeAlert(input: {
 	checkedAt?: Date | null;
 	/** True for the repeated "still open" alert, not the initial one. */
 	reminder?: boolean;
+	/** A target-weight addition to an existing position, not a new entry. */
+	topUp?: boolean;
 	/** Replace this previously delivered message instead of sending a new one. */
 	replace?: { channelId: string | null; messageId: string | null } | null;
 	/** Signal values that justify a buy, attached to the generated chart. */
@@ -851,7 +853,7 @@ function broadcastTradeAlert(input: {
 	orderId?: string | null;
 }): void {
 	const isPaper = input.book === "paper";
-	const action = input.side === "buy" ? "Buy" : "Sell";
+	const action = input.topUp ? "Top-up" : input.side === "buy" ? "Buy" : "Sell";
 	const acronym =
 		input.stockAcronym.trim() || input.stockName.trim() || "Stock";
 	const title = `[${acronym}] ${action} ${input.shares.toLocaleString()} shares${input.reminder ? " (still valid)" : ""}`;
@@ -1509,13 +1511,14 @@ async function revalidateBuyOrders(input: {
 		const score = scoreStock(features, scoringConfigFor(input.config));
 		const maxPrice = orderDecimal(order.maxPrice);
 		const stopPrice = orderDecimal(order.stopPrice);
+		const topUp = order.riskFlags.includes("top_up");
 		const validity = evaluateBuyOrderValidity({
 			price: features.price,
 			maxPrice,
 			stopPrice,
 			signalEligible: score.eligible,
 			positionOpen: input.positionStockIds.has(order.stockId),
-			topUp: order.riskFlags.includes("top_up"),
+			topUp,
 		});
 
 		if (!validity.valid) {
@@ -1569,8 +1572,8 @@ async function revalidateBuyOrders(input: {
 				kind: "recommendation",
 				book: input.book,
 				stockId: order.stockId,
-				title: `[${acronym}] Buy alert cancelled`,
-				body: `No longer a valid buy at ${priceText}: ${describeBuyInvalidation(validity.reason, { price: features.price, maxPrice, stopPrice })}. The order is closed.`,
+				title: `[${acronym}] ${topUp ? "Top-up" : "Buy"} alert cancelled`,
+				body: `No longer a valid ${topUp ? "top-up" : "buy"} at ${priceText}: ${describeBuyInvalidation(validity.reason, { price: features.price, maxPrice, stopPrice })}. The order is closed.`,
 				fields: [
 					{
 						name: "Stock",
@@ -1649,7 +1652,10 @@ async function revalidateBuyOrders(input: {
 			targetPrice: orderDecimal(order.targetPrice),
 			minPrice: orderDecimal(order.minPrice),
 			maxPrice,
-			reason: describeBuyReason(features, mode),
+			reason: topUp
+				? "Top-up toward the confidence target; the existing entry, stop and target stay unchanged."
+				: describeBuyReason(features, mode),
+			topUp,
 			filled: false,
 			reminder: true,
 			checkedAt: input.now,
@@ -2562,6 +2568,7 @@ async function runBook(
 				});
 				if (topUpPlan.shares <= 0) continue;
 
+				const topUpReason = `Top-up toward the ${targetWeightPct.toFixed(1)}% confidence target (currently ${existingWeightPct.toFixed(1)}% of NAV, gap ${gapPct.toFixed(1)}%). The existing entry, stop and target stay unchanged.`;
 				const order = await createOrder({
 					book,
 					stockId: features.stockId,
@@ -2569,7 +2576,7 @@ async function runBook(
 					shares: topUpPlan.shares,
 					price: features.price,
 					score: score.score,
-					rationale: `Top-up toward the ${targetWeightPct.toFixed(1)}% confidence target (currently ${existingWeightPct.toFixed(1)}% of NAV, gap ${gapPct.toFixed(1)}%). Reversal score ${score.score.toFixed(1)}. The existing entry, stop and target stay unchanged.`,
+					rationale: `${topUpReason} Reversal score ${score.score.toFixed(1)}.`,
 					factors: featureSnapshot(features),
 					riskFlags: [...score.flags, "top_up"],
 					stopPrice: numberOrNull(existingPosition.stopPrice),
@@ -2588,6 +2595,56 @@ async function runBook(
 					targetWeightPct,
 					gapPct,
 				});
+				if (book === "paper" && config.paperAutoFill) {
+					const fillPrice = await autoFillPaperOrder({
+						book: "paper",
+						order,
+						config,
+						price: features.price,
+					});
+					paperFills += 1;
+					broadcastTradeAlert({
+						book,
+						stockId: features.stockId,
+						orderId: order.id,
+						...stockMeta(features.stockId),
+						side: "buy",
+						shares: topUpPlan.shares,
+						price: fillPrice,
+						score: score.score,
+						stopPrice: numberOrNull(existingPosition.stopPrice),
+						targetPrice: null,
+						reason: topUpReason,
+						filled: true,
+						topUp: true,
+						sizePct: topUpPlan.positionPct,
+						features,
+						components: score.components,
+						mode,
+					});
+				} else {
+					broadcastTradeAlert({
+						book,
+						stockId: features.stockId,
+						orderId: order.id,
+						...stockMeta(features.stockId),
+						side: "buy",
+						shares: topUpPlan.shares,
+						price: features.price,
+						score: score.score,
+						stopPrice: numberOrNull(existingPosition.stopPrice),
+						targetPrice: null,
+						minPrice: orderDecimal(order.minPrice),
+						maxPrice: orderDecimal(order.maxPrice),
+						reason: topUpReason,
+						filled: false,
+						topUp: true,
+						sizePct: topUpPlan.positionPct,
+						features,
+						components: score.components,
+						mode,
+					});
+				}
 				continue;
 			}
 
