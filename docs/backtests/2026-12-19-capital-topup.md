@@ -16,8 +16,11 @@ book can otherwise only deploy it through a new eligible ticker.
 - **Harness correction:** the backtest used to leave `freeCash` unchanged after
   an entry, so a day with many signals could overshoot the 85% equity cap.
   `freeCash` is now decremented after each order and the cap holds (max
-  deployment 85.1%). The corrected baseline is 19.86%; the 19.98% in the first
+  deployment 85.1%). The corrected baseline is 19.88%; the 19.98% in the first
   version of this note was from the pre-fix run.
+- **Cumulative-risk correction:** top-ups now consume the position's unused
+  entry-risk budget rather than receiving a fresh 0.5% each time. The rows
+  below include that correction.
 
 ### Variant definition
 
@@ -41,25 +44,25 @@ book can otherwise only deploy it through a new eligible ticker.
 
 ```text
 variant                                          CAGR   Sharpe    MaxDD  Trades    Win%    AvgR   Hold  Deploy
-live: no position cap (entry -1.25)           +19.86%     5.60   -1.28%    2169 +78.70%    0.44    10d +72.15%
-no-cap: reversal + top-up (signal)            +20.90%     5.68   -1.51%    1920 +79.43%    0.46    10d +73.81%
-no-cap: reversal + top-up (always)            +21.08%     5.74   -1.51%    1883 +79.08%    0.46    10d +74.11%
-no-cap: reversal + top-up (signal, 1% gap)    +20.66%     5.60   -1.51%    1921 +79.44%    0.46    10d +73.79%
-no-cap: reversal + top-up (always, 1% gap)    +20.80%     5.65   -1.51%    1899 +78.88%    0.46    10d +74.15%
-no-cap + 25% deposit/90d (no top-up)          +20.14%     5.74   -1.19%    2209 +78.68%    0.43    10d +71.65%
-no-cap + 25% deposit/90d + top-up (signal)    +21.02%     5.71   -1.30%    1917 +79.39%    0.46    10d +73.63%
-no-cap + 25% deposit/90d + top-up (always)    +21.13%     5.73   -1.35%    1894 +78.99%    0.46    10d +74.00%
+live: no position cap (entry -1.25)           +19.88%     5.60   -1.28%    2169 +78.70%    0.44    10d +72.15%
+no-cap: reversal + top-up (signal)            +20.92%     5.69   -1.51%    1920 +79.43%    0.46    10d +73.81%
+no-cap: reversal + top-up (always)            +21.10%     5.74   -1.51%    1883 +79.08%    0.46    10d +74.11%
+no-cap: reversal + top-up (signal, 1% gap)    +20.68%     5.61   -1.51%    1921 +79.44%    0.46    10d +73.79%
+no-cap: reversal + top-up (always, 1% gap)    +20.81%     5.66   -1.51%    1899 +78.88%    0.46    10d +74.15%
+no-cap + 25% deposit/90d (no top-up)          +20.16%     5.74   -1.19%    2209 +78.68%    0.43    10d +71.65%
+no-cap + 25% deposit/90d + top-up (signal)    +21.04%     5.71   -1.30%    1917 +79.39%    0.46    10d +73.63%
+no-cap + 25% deposit/90d + top-up (always)    +21.15%     5.74   -1.35%    1894 +78.99%    0.46    10d +74.00%
 ```
 
-Top-up counts: signal 703, always 810, signal with 1% gap 528, always with
-1% gap 660; with the synthetic deposits: signal 779, always 912.
+Top-up counts: signal 702, always 810, signal with 1% gap 528, always with
+1% gap 660; with the synthetic deposits: signal 778, always 912.
 
 ## Read
 
 - **It helps deployment modestly.** The signal-gated rule adds about **1.7
   points of average deployment** (72.15% → 73.81%) and lifts CAGR from
-  **19.86% to 20.90%**. With the synthetic deposit schedule, deployment rises
-  from 71.65% to 73.63% and CAGR from 20.14% to 21.02%.
+  **19.88% to 20.92%**. With the synthetic deposit schedule, deployment rises
+  from 71.65% to 73.63% and CAGR from 20.16% to 21.04%.
 - **It is not free risk.** Max drawdown rises from 1.28% to 1.51% (1.19% to
   1.30% with deposits). Calmar falls from 15.5 to 13.8 (16.9 to 16.2 with
   deposits); Sharpe is essentially flat.
@@ -67,25 +70,25 @@ Top-up counts: signal 703, always 810, signal with 1% gap 528, always with
   rule adds more top-ups and slightly more return, with the same drawdown.
   The 0.5% gap is better than the 1% gap on the full sample.
 - **Out-of-sample is weaker.** Starting the replay at 2024-01-01, the
-  no-deposit baseline is 12.06% CAGR and the signal top-up is 12.21%; the
-  deposit scenario goes from 11.01% to 12.48% (always 12.56%). Starting at
-  2025-01-01, the deposit scenario goes from 12.15% to 12.40% (always 12.48%).
+  no-deposit baseline is 12.10% CAGR and the always top-up is 12.24%; the
+  deposit scenario goes from 11.04% to 12.52% (always 12.59%). Starting at
+  2025-01-01, the deposit scenario goes from 12.20% to 12.45% (always 12.53%).
   The lift is real in the deposit case but much smaller than the full-sample
   numbers.
 - **Decision:** this note was the evidence for enabling the signal-gated 0.5%
-  gap rule. After the growth experiments it was superseded by the current live
-  configuration: 40% per-name cap, 100% equity, always-on top-up with a 1% gap
-  (`2026-12-19-capital-growth.md`). Top-up alone was a deployment fix, not a
-  path to 30% CAGR.
+  gap rule. The current live configuration is 26% per-name cap, 100% equity,
+  always-on top-up with a 1% gap and a 0.75% cumulative per-position risk
+  budget (`2026-12-19-capital-growth.md`). Top-up alone was a deployment fix,
+  not a path to 30% CAGR.
 
 ## Raw output (new variants)
 
 ```text
-no-cap: reversal + top-up (signal): stops 243, targets 34, reversals 1175, trail 9, time 164, top-ups 703, max deploy 85.1%
+no-cap: reversal + top-up (signal): stops 243, targets 34, reversals 1175, trail 9, time 164, top-ups 702, max deploy 85.1%
 no-cap: reversal + top-up (always): stops 237, targets 34, reversals 1148, trail 9, time 162, top-ups 810, max deploy 85.1%
 no-cap: reversal + top-up (signal, 1% gap): stops 242, targets 34, reversals 1176, trail 9, time 167, top-ups 528, max deploy 85.1%
 no-cap: reversal + top-up (always, 1% gap): stops 240, targets 34, reversals 1159, trail 9, time 167, top-ups 660, max deploy 85.1%
 no-cap + 25% deposit/90d (no top-up): stops 286, targets 34, reversals 1390, trail 9, time 179, top-ups 0, max deploy 85.1%
-no-cap + 25% deposit/90d + top-up (signal): stops 243, targets 34, reversals 1169, trail 9, time 166, top-ups 779, max deploy 85.1%
+no-cap + 25% deposit/90d + top-up (signal): stops 243, targets 34, reversals 1169, trail 9, time 166, top-ups 778, max deploy 85.1%
 no-cap + 25% deposit/90d + top-up (always): stops 239, targets 34, reversals 1150, trail 9, time 166, top-ups 912, max deploy 85.1%
 ```

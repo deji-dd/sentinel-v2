@@ -469,6 +469,11 @@ const slowCandleCache = new Map<
 	{ rows: Map<number, CapitalCandle[]>; loadedAt: number }
 >();
 
+/** Clears the hourly/daily candle cache, e.g. after a backfill or in tests. */
+export function clearSlowCandleCache(): void {
+	slowCandleCache.clear();
+}
+
 async function loadCandleMap(
 	intervalMinutes: number,
 	days: number,
@@ -659,6 +664,16 @@ function numberOrNull(value: string | null): number | null {
 	if (value === null) return null;
 	const parsed = Number(value);
 	return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Target weight frozen on a top-up order's factor snapshot, when present. */
+function topUpTargetWeightPct(
+	factorSnapshot: Record<string, unknown>,
+): number | null {
+	const meta = factorSnapshot.topUp;
+	if (typeof meta !== "object" || meta === null) return null;
+	const target = (meta as { targetWeightPct?: unknown }).targetWeightPct;
+	return typeof target === "number" && Number.isFinite(target) ? target : null;
 }
 
 /**
@@ -1310,6 +1325,8 @@ function describeBuyInvalidation(
 			return "the book already holds this stock";
 		case "position_closed":
 			return "the position this top-up was for is closed";
+		case "top_up_not_needed":
+			return "the position is already at its target weight";
 		case "signal_ineligible":
 			return "the entry signal no longer qualifies";
 		case "price_above_limit":
@@ -1480,6 +1497,8 @@ async function revalidateBuyOrders(input: {
 	marketFetchOk: boolean;
 	openOrders: Array<typeof capitalOrders.$inferSelect>;
 	positionStockIds: Set<number>;
+	positionsByStock: Map<number, { shares: number }>;
+	navTotalValue: bigint;
 	stockMeta: (stockId: number) => { stockAcronym: string; stockName: string };
 	orderLeaseMs: number;
 	log: Logger;
@@ -1514,6 +1533,17 @@ async function revalidateBuyOrders(input: {
 		const maxPrice = orderDecimal(order.maxPrice);
 		const stopPrice = orderDecimal(order.stopPrice);
 		const topUp = order.riskFlags.includes("top_up");
+		let topUpGapPct: number | undefined;
+		if (topUp) {
+			const targetWeightPct = topUpTargetWeightPct(order.factorSnapshot);
+			const position = input.positionsByStock.get(order.stockId);
+			const navValue = moneyToNumber(input.navTotalValue);
+			if (targetWeightPct !== null && position && navValue > 0) {
+				const currentWeightPct =
+					((position.shares * features.price) / navValue) * 100;
+				topUpGapPct = targetWeightPct - currentWeightPct;
+			}
+		}
 		const validity = evaluateBuyOrderValidity({
 			price: features.price,
 			maxPrice,
@@ -1521,6 +1551,7 @@ async function revalidateBuyOrders(input: {
 			signalEligible: score.eligible,
 			positionOpen: input.positionStockIds.has(order.stockId),
 			topUp,
+			topUpGapPct,
 		});
 
 		if (!validity.valid) {
@@ -1678,6 +1709,76 @@ async function revalidateBuyOrders(input: {
 	return { invalidated, refreshed };
 }
 
+/**
+ * Cancels an open buy when the exit evaluator wants the position gone.
+ * A buy and a sell recommendation for the same stock would be contradictory;
+ * the exit wins and the stale buy alert is replaced with a cancellation.
+ */
+async function cancelBuyOrderForExit(input: {
+	book: CapitalBook;
+	order: typeof capitalOrders.$inferSelect;
+	features: CapitalStockFeatures;
+	now: Date;
+	log: Logger;
+	stockMeta: { stockAcronym: string; stockName: string };
+}): Promise<void> {
+	const topUp = input.order.riskFlags.includes("top_up");
+	await db
+		.update(capitalOrders)
+		.set({
+			status: "expired",
+			expiresAt: input.now,
+			updatedAt: input.now,
+		})
+		.where(
+			and(
+				eq(capitalOrders.id, input.order.id),
+				inArray(capitalOrders.status, [...OPEN_ORDER_STATUSES]),
+			),
+		);
+	buyOrderAlertState.delete(`${input.book}:${input.order.id}`);
+	buySoftInvalidCount.delete(`${input.book}:${input.order.id}`);
+	const acronym =
+		input.stockMeta.stockAcronym.trim() ||
+		input.stockMeta.stockName.trim() ||
+		"Stock";
+	const priceText = formatMoney(parseMoney(input.features.price.toFixed(6)));
+	const alert: CapitalAlertPayload = {
+		kind: "recommendation",
+		book: input.book,
+		stockId: input.order.stockId,
+		title: `[${acronym}] ${topUp ? "Top-up" : "Buy"} alert cancelled`,
+		body: `No longer a valid ${topUp ? "top-up" : "buy"} at ${priceText}: an exit is indicated for this position. The order is closed.`,
+		fields: [
+			{
+				name: "Stock",
+				value: stockDisplayName(
+					input.stockMeta.stockAcronym,
+					input.stockMeta.stockName,
+				),
+				inline: true,
+			},
+			{ name: "Last price", value: priceText, inline: true },
+		],
+		link: input.book === "paper" ? PAPER_DESK_URL : DESK_URL,
+		orderId: input.order.id,
+	};
+	if (input.order.discordChannelId && input.order.discordMessageId) {
+		broadcastAlertReplace({
+			channelId: input.order.discordChannelId,
+			messageId: input.order.discordMessageId,
+			alert,
+		});
+	} else {
+		broadcastAlert(alert);
+	}
+	input.log.info("Buy order invalidated", {
+		orderId: input.order.id,
+		reason: "exit_indicated",
+		price: input.features.price,
+	});
+}
+
 async function runBook(
 	book: CapitalBook,
 	config: typeof capitalBookConfigs.$inferSelect,
@@ -1814,6 +1915,8 @@ async function runBook(
 		positionStockIds: new Set(
 			openPositions.map((position) => position.stockId),
 		),
+		positionsByStock: positionByStock,
+		navTotalValue: nav.totalValue,
 		stockMeta,
 		orderLeaseMs,
 		log,
@@ -1824,7 +1927,7 @@ async function runBook(
 			refreshed: buyRevalidation.refreshed,
 		});
 	}
-	const openOrderKeys = new Set(
+	let openOrderKeys = new Set(
 		openOrders
 			.filter((order) => !buyRevalidation.invalidated.has(order.id))
 			.map((order) => `${order.side}:${order.stockId}`),
@@ -1863,6 +1966,18 @@ async function runBook(
 			.filter((order) => order.side === "sell")
 			.map((order) => [order.stockId, order]),
 	);
+	const openBuyOrdersByStock = new Map<
+		number,
+		Array<typeof capitalOrders.$inferSelect>
+	>();
+	for (const order of openOrders) {
+		if (order.side !== "buy" || buyRevalidation.invalidated.has(order.id)) {
+			continue;
+		}
+		const list = openBuyOrdersByStock.get(order.stockId) ?? [];
+		list.push(order);
+		openBuyOrdersByStock.set(order.stockId, list);
+	}
 
 	// Approved redemptions still waiting for cash. Read once, before the exit
 	// pass, so sell revalidation and the liquidity pass agree on one snapshot.
@@ -2027,6 +2142,18 @@ async function runBook(
 			reason: decision.reason,
 			rMultiple: decision.rMultiple,
 		});
+		if (decision.action !== "hold") {
+			for (const buyOrder of openBuyOrdersByStock.get(position.stockId) ?? []) {
+				await cancelBuyOrderForExit({
+					book,
+					order: buyOrder,
+					features,
+					now,
+					log: positionLog,
+					stockMeta: stockMeta(position.stockId),
+				});
+			}
+		}
 
 		// Mark-to-market for open positions. Same definition as the API's
 		// CapitalPositionView (market value minus cost basis, fees included), so
@@ -2520,6 +2647,14 @@ async function runBook(
 		}
 	}
 
+	// Exits and liquidity sales above may have created sell orders or
+	// cancelled stale buys. Re-read the open set so this cycle's entries see
+	// them and cannot top up a name that is being exited.
+	openOrderKeys = new Set(
+		(await getCapitalOrders(book, true)).map(
+			(order) => `${order.side}:${order.stockId}`,
+		),
+	);
 	const cooldownStockIds = new Set(risk.cooldownStockIds);
 
 	// A deposit in this book pauses only new entries. Exits, marking and the
@@ -2593,6 +2728,22 @@ async function runBook(
 				const gapPct = targetWeightPct - existingWeightPct;
 				if (gapPct < CAPITAL_TOP_UP.minGapPct) continue;
 
+				// Top-ups share the position's one risk budget. Every share
+				// rides the original stop. Existing risk is the cost basis
+				// minus the stop value of the shares (average cost − stop);
+				// the increment risks the current price to that stop.
+				const stopPrice = numberOrNull(existingPosition.stopPrice);
+				if (stopPrice === null) continue;
+				const stopDistanceNow = features.price - stopPrice;
+				if (!(stopDistanceNow > 0)) continue;
+				const riskBudget = (navValue * CAPITAL_SIZING.riskPerTradePct) / 100;
+				const existingRisk =
+					moneyToNumber(parseMoney(existingPosition.costBasis)) -
+					stopPrice * existingPosition.shares;
+				const remainingRisk = riskBudget - existingRisk;
+				if (!(remainingRisk > 0)) continue;
+				const stopPct = (stopDistanceNow / features.price) * 100;
+
 				const topUpPlan = planEntry({
 					nav: formatMoney(nav.totalValue),
 					// Leave room for the 1% order ceiling; a fill at maxPrice must
@@ -2604,13 +2755,13 @@ async function runBook(
 					sizeMultiplier: 1,
 					maxSizeMultiplier: 1,
 					config: {
-						riskPerTradePct: CAPITAL_SIZING.riskPerTradePct,
+						riskPerTradePct: (remainingRisk / navValue) * 100,
 						// Size only the gap: the confidence target already
 						// multiplied the base weight above.
 						maxStockWeightPct: gapPct,
-						stopAtrMultiplier: config.stopAtrMultiplier,
-						stopMinPct: config.stopMinPct,
-						stopMaxPct: CAPITAL_ENTRY_STOP.maxPct,
+						stopAtrMultiplier: 0,
+						stopMinPct: stopPct,
+						stopMaxPct: stopPct,
 						targetR: CAPITAL_ENTRY_STOP.targetR,
 						minNotional: CAPITAL_SIZING.minNotional,
 					},
@@ -2626,7 +2777,10 @@ async function runBook(
 					price: features.price,
 					score: score.score,
 					rationale: `${topUpReason} Reversal score ${score.score.toFixed(1)}.`,
-					factors: featureSnapshot(features),
+					factors: {
+						...featureSnapshot(features),
+						topUp: { targetWeightPct, existingWeightPct, gapPct },
+					},
 					riskFlags: [...score.flags, "top_up"],
 					stopPrice: numberOrNull(existingPosition.stopPrice),
 					targetPrice: numberOrNull(existingPosition.targetPrice),

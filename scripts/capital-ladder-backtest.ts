@@ -121,7 +121,8 @@ const BASE: Omit<Variant, "name"> = {
 	topUpMinGapPct: 0.5,
 	depositEveryDays: null,
 	depositPctOfNav: 0,
-	riskPerTradePct: CAPITAL_SIZING.riskPerTradePct,
+	// Frozen with the baseline sizing above; growth variants set their own.
+	riskPerTradePct: 0.5,
 };
 
 const VARIANTS: Variant[] = [
@@ -680,6 +681,68 @@ const VARIANTS: Variant[] = [
 		topUpMinGapPct: 1,
 		riskPerTradePct: 1,
 	},
+	...([20, 22, 24, 26, 28] as const).flatMap((cap) =>
+		[0.75, 1].map((risk): Variant => ({
+			...BASE,
+			name: `no-cap: ${cap}% cap + 100% + top-up always, risk ${risk}%`,
+			maxPositions: null,
+			entrySigma: 1.25,
+			maxStockWeightPct: cap,
+			maxEquityPct: 100,
+			minCashReservePct: 0,
+			topUp: "always",
+			topUpMinGapPct: 1,
+			riskPerTradePct: risk,
+		})),
+	),
+	...([0.6, 0.65, 0.7] as const).map((risk): Variant => ({
+		...BASE,
+		name: `no-cap: 25% cap + 100% + top-up always, risk ${risk}%`,
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 1,
+		riskPerTradePct: risk,
+	})),
+	{
+		...BASE,
+		name: "no-cap: 25% cap + 100% + top-up always, risk 0.75%, gap 0.5%",
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 25,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always",
+		topUpMinGapPct: 0.5,
+		riskPerTradePct: 0.75,
+	},
+	...(
+		[
+			{ label: "entry -1.5", overrides: { entrySigma: 1.5 } },
+			{ label: "entry -1.0", overrides: { entrySigma: 1.0 } },
+			{ label: "score 72", overrides: { minEntryScore: 72 } },
+			{ label: "z-exit +1.5σ", overrides: { reversalExitSigma: 1.5 } },
+			{ label: "z-exit at +1R", overrides: { zExitMinR: 1 } },
+			{ label: "time stop 30d", overrides: { timeStopDays: 30 } },
+			{ label: "no scale-out", overrides: { scaleOutFraction: 0 } },
+			{ label: "target 3R, trim 2R", overrides: { targetR: 3, scaleOutR: 2 } },
+		] as const
+	).map(({ label, overrides }) => ({
+		...BASE,
+		maxPositions: null,
+		entrySigma: 1.25,
+		maxStockWeightPct: 26,
+		maxEquityPct: 100,
+		minCashReservePct: 0,
+		topUp: "always" as const,
+		topUpMinGapPct: 1,
+		riskPerTradePct: 0.75,
+		...overrides,
+		name: `26% growth: ${label}`,
+	})),
 ];
 
 /**
@@ -1308,6 +1371,29 @@ function simulate(
 				if (!features) continue;
 				const multiplier = sizeMultiplier(candidate.score, variant);
 				const existingPosition = positions.get(candidate.stockId);
+				let riskPerTradePct = variant.riskPerTradePct;
+				let stopAtrMultiplier = variant.stopAtrMultiplier;
+				let stopMinPct = variant.stopMinPct;
+				let stopMaxPct = variant.stopMaxPct;
+				if (existingPosition) {
+					// Top-ups share the position's risk budget. Every share
+					// rides the original stop. Existing risk is cost basis
+					// minus stop value; the increment risks the current price.
+					const existingStopPrice =
+						existingPosition.entryPrice - existingPosition.riskPerShare;
+					const stopDistanceNow = features.price - existingStopPrice;
+					if (!(stopDistanceNow > 0)) continue;
+					const riskBudget = (nav * variant.riskPerTradePct) / 100;
+					const existingRisk =
+						existingPosition.costBasis -
+						existingStopPrice * existingPosition.shares;
+					const remainingRisk = riskBudget - existingRisk;
+					if (!(remainingRisk > 0)) continue;
+					riskPerTradePct = (remainingRisk / nav) * 100;
+					stopAtrMultiplier = 0;
+					stopMinPct = (stopDistanceNow / features.price) * 100;
+					stopMaxPct = stopMinPct;
+				}
 				const plan = planEntry({
 					// Money is scaled by 10^12 (not the old 4-decimal scale); passing
 					// 10_000 here made NAV look ~$1,500 and blocked every entry on
@@ -1322,13 +1408,13 @@ function simulate(
 						? 1
 						: CAPITAL_CONFIDENCE.maxMultiplier,
 					config: {
-						riskPerTradePct: variant.riskPerTradePct,
+						riskPerTradePct,
 						maxStockWeightPct: existingPosition
 							? (candidate.topUpWeightPct ?? 0)
 							: variant.maxStockWeightPct,
-						stopAtrMultiplier: variant.stopAtrMultiplier,
-						stopMinPct: variant.stopMinPct,
-						stopMaxPct: variant.stopMaxPct,
+						stopAtrMultiplier,
+						stopMinPct,
+						stopMaxPct,
 						targetR: variant.targetR,
 						minNotional: CAPITAL_SIZING.minNotional,
 					},

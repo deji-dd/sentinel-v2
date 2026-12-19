@@ -21,15 +21,15 @@ import {
 
 describe("capital policy", () => {
 	test("per-name weight fits the equity budget without a position-count cap", () => {
-		// The 40% per-name cap makes the book a two-to-three-name
+		// The 26% per-name cap makes the book a roughly four-name
 		// concentration; only exposure is capped, not the number of positions.
 		expect(CAPITAL_SIZING.maxStockWeightPct).toBeLessThanOrEqual(
 			CAPITAL_SIZING.maxEquityPct,
 		);
 		expect(
 			CAPITAL_SIZING.maxEquityPct / CAPITAL_SIZING.maxStockWeightPct,
-		).toBeCloseTo(100 / 40, 6);
-		expect(CAPITAL_BASE_WEIGHT_PCT).toBeCloseTo(80 / 3, 6);
+		).toBeCloseTo(100 / 26, 6);
+		expect(CAPITAL_BASE_WEIGHT_PCT).toBeCloseTo(26 / 1.5, 6);
 	});
 
 	test("confidence multiplier is bounded to 0.5–1.5", () => {
@@ -155,6 +155,13 @@ describe("capital policy", () => {
 			valid: false,
 			reason: "price_at_or_below_stop",
 		});
+		expect(evaluateBuyOrderValidity({ ...base, topUpGapPct: 0.5 })).toEqual({
+			valid: false,
+			reason: "top_up_not_needed",
+		});
+		expect(evaluateBuyOrderValidity({ ...base, topUpGapPct: 1 }).valid).toBe(
+			true,
+		);
 	});
 
 	test("a sell order stays valid while the exit decision still says sell", () => {

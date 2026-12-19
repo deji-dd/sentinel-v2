@@ -18,17 +18,18 @@
  *   4% floor risked 4% to chase a 0.3–1.4% reversion.
  * - backtest (prod daily bars through 2026-12-19, path-consistent ladder, prod
  *   entry threshold −1.25σ, corrected freeCash accounting): the earlier
- *   no-cap 12%-per-name / 85%-equity variant is 19.86% CAGR, Sharpe 5.60,
+ *   no-cap 12%-per-name / 85%-equity variant is 19.88% CAGR, Sharpe 5.60,
  *   1.28% max drawdown, 78.7% win rate, +0.44R average, 10-day hold, 72.2%
- *   average deployment. The current 40%-per-name / 100%-equity + always-on
- *   top-up variant is 30.35% CAGR / 4.43 Sharpe / 3.00% max drawdown / 81.7%
- *   win / +0.58R / 85.5% deployment *in sample*. Out of sample (2024 onward)
- *   it is 19.5% versus the old baseline's 12.1%; the drawdown is roughly
- *   doubled. See docs/backtests/2026-12-19-capital-growth.md.
+ *   average deployment. The current 26%-per-name / 100%-equity + always-on
+ *   top-up, 0.75% per-position risk variant is 30.62% CAGR / 5.04 Sharpe /
+ *   2.64% max drawdown / 80.95% win / +0.56R / 83.7% deployment *in sample*
+ *   (cumulative risk budget enforced). Out of sample (2024 onward) it is
+ *   17.8% versus the old baseline's 12.1%; drawdown 1.32% vs 0.90%. See
+ *   docs/backtests/2026-12-19-capital-growth.md.
  * - 1/3 off at +1R, full exit at +2R: a 1:1 trim and a 2:1 rest, instead of a
  *   stored +2R target the ladder never used.
- * - The equity budget is 100% and the per-name cap is 40%, so the book runs
- *   two to three concentrated names. There is no separate position-count
+ * - The equity budget is 100% and the per-name cap is 26%, so the book runs
+ *   roughly four concentrated names. There is no separate position-count
  *   cap. This is a deliberate risk increase from the earlier 85% / 12%
  *   policy to pursue the 30% CAGR target; it is in-sample-led and the
  *   out-of-sample gain is real but smaller. The old 7–12 slot ladder turned a
@@ -40,9 +41,9 @@ export const CAPITAL_SIZING = {
 	/** Total share of NAV that may be invested at once. */
 	maxEquityPct: 100,
 	/** Hard per-name cap. Position count is not capped separately. */
-	maxStockWeightPct: 40,
+	maxStockWeightPct: 26,
 	minCashReservePct: 0,
-	riskPerTradePct: 0.5,
+	riskPerTradePct: 0.75,
 	minNotional: "10000000",
 } as const;
 
@@ -143,6 +144,7 @@ export function capitalOrderReminderMinutes(
 export type CapitalBuyOrderInvalidReason =
 	| "position_open"
 	| "position_closed"
+	| "top_up_not_needed"
 	| "signal_ineligible"
 	| "price_above_limit"
 	| "price_at_or_below_stop";
@@ -162,6 +164,8 @@ export interface CapitalBuyOrderValidityInput {
 	 * entry. It needs the position open but does not need the entry signal.
 	 */
 	topUp?: boolean;
+	/** Current gap to the top-up's target weight, in percentage points of NAV. */
+	topUpGapPct?: number;
 }
 
 export interface CapitalBuyOrderValidity {
@@ -184,6 +188,12 @@ export function evaluateBuyOrderValidity(
 	if (input.topUp) {
 		if (!input.positionOpen) {
 			return { valid: false, reason: "position_closed" };
+		}
+		if (
+			input.topUpGapPct !== undefined &&
+			input.topUpGapPct < CAPITAL_TOP_UP.minGapPct
+		) {
+			return { valid: false, reason: "top_up_not_needed" };
 		}
 	} else {
 		if (input.positionOpen) return { valid: false, reason: "position_open" };
@@ -354,7 +364,7 @@ export function evaluateSellOrderValidity(
 	return { valid: true, reason: null };
 }
 
-/** Base weight before the confidence multiplier; 26.67% × 1.5 = 40%. */
+/** Base weight before the confidence multiplier; 17.33% × 1.5 = 26%. */
 export const CAPITAL_BASE_WEIGHT_PCT =
 	CAPITAL_SIZING.maxStockWeightPct / CAPITAL_CONFIDENCE.maxMultiplier;
 

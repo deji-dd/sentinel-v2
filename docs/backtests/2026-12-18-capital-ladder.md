@@ -3,7 +3,7 @@
 > **Correction 2026-12-19:** the harness did not decrement `freeCash` after an
 > entry, so a multi-signal day could overshoot the 85% equity cap. The raw
 > output below is from the pre-fix run. Corrected full-sample baseline (same
-> ladder, 35 stocks, 70,626 daily bars through 2026-12-19): **19.86% CAGR /
+> ladder, 35 stocks, 70,626 daily bars through 2026-12-19): **19.88% CAGR /
 > 5.60 Sharpe / 1.28% max drawdown / 72.15% average deployment**. Corrected
 > comparison tables and the 30% growth experiments are in
 > [`2026-12-19-capital-growth.md`](./2026-12-19-capital-growth.md).

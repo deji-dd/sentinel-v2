@@ -37,7 +37,7 @@ NAV is `(cash + positions at last price) / units`, shown to clients as the **uni
 
 Performance and exit fees are booked as `fee`/`exit_fee` cash rows, then immediately reinvested into the operator's fee lot at the current NAV. The reinvestment is a matching positive `reinvest` row plus units issued to the operator, so the fund keeps the cash and the owner's capital compounds; the desk's **Retained fees** card still reports the lifetime fee amount. Operator lots are fee-free: scheduled payouts (cash or reinvest) never book a performance fee, and operator withdrawals waive the performance and exit fees. A `reinvest` investor lot still compounds its net payout automatically; switch the investor to `cash` if you want every payout to be a manual transfer.
 
-**Returns.** The public **Growth since inception** card is the unit-price return, `(unit price − 1.00) / 1.00`, anchored at par, not the first snapshot (the daily bucket is overwritten all day). The Growth of $1 chart likewise starts at the first opened position — the bucket containing the first buy fill — rather than at book creation, so pre-trading snapshots sitting flat at par do not pad the plot and make the early series look stabler than it was. Its tabs are Minute (trailing 24 hours of the minute snapshots `stocks:alerts` records — the one view windowed rather than anchored at inception), Hourly (7 days, the default) and Daily. It measures the unit price only: cash distributions paid to investors are not included, and it is not any individual investor's ROI (which depends on their purchase price and payouts). The **CAGR** card compounds that unit price: `(unit price)^(365/days) − 1`. It is derived from unit price, so deposits and withdrawals do not distort it. It is shown from the first day. Days running and the CAGR denominator are whole UTC accounting days from the first buy fill; they roll at 00:00 UTC and do not depend on the time of day the first fill happened. The daily digest uses the same first-fill anchor. The **max drawdown** card is the worst peak-to-trough fall of the same unit-price series, so it is a strategy drawdown and not an artefact of deposits. **Sharpe** is the mean daily unit-price return over its standard deviation, annualized by `sqrt(365)` with a zero risk-free rate (Torn has no meaningful risk-free instrument), and **Calmar** is CAGR ÷ max drawdown; both are indicative. The KPI bands are calibrated to the 5.5-year ladder backtest stored at `docs/backtests/2026-12-18-capital-ladder.md`: CAGR <10 / 10–15 / 15–20 / >20%, Sharpe <3 / 3–4.5 / 4.5–6 / >6 and Calmar <5 / 5–10 / 10–15 / >15 for weak/decent/good/excellent. The tone only turns green from "good" upward and is band-based. The corrected live no-cap replay scored 19.86% CAGR / 5.60 Sharpe / 1.28% max drawdown (≈15.5 Calmar); the equal-weight index has a Sharpe of ~3.5. Investor figures now carry a real **XIRR** built from the append-only ledger: deposits are negative flows, cash payouts and withdrawals positive, and the lot's marked value the terminal flow, with reinvestments and fees excluded as internal transfers. Lots without ledger history fall back to the linear "simple annualized" figure, which is labelled as such.
+**Returns.** The public **Growth since inception** card is the unit-price return, `(unit price − 1.00) / 1.00`, anchored at par, not the first snapshot (the daily bucket is overwritten all day). The Growth of $1 chart likewise starts at the first opened position — the bucket containing the first buy fill — rather than at book creation, so pre-trading snapshots sitting flat at par do not pad the plot and make the early series look stabler than it was. Its tabs are Minute (trailing 24 hours of the minute snapshots `stocks:alerts` records — the one view windowed rather than anchored at inception), Hourly (7 days, the default) and Daily. It measures the unit price only: cash distributions paid to investors are not included, and it is not any individual investor's ROI (which depends on their purchase price and payouts). The **CAGR** card compounds that unit price: `(unit price)^(365/days) − 1`. It is derived from unit price, so deposits and withdrawals do not distort it. It is shown from the first day. Days running and the CAGR denominator are whole UTC accounting days from the first buy fill; they roll at 00:00 UTC and do not depend on the time of day the first fill happened. The daily digest uses the same first-fill anchor. The **max drawdown** card is the worst peak-to-trough fall of the same unit-price series, so it is a strategy drawdown and not an artefact of deposits. **Sharpe** is the mean daily unit-price return over its standard deviation, annualized by `sqrt(365)` with a zero risk-free rate (Torn has no meaningful risk-free instrument), and **Calmar** is CAGR ÷ max drawdown; both are indicative. The KPI bands are calibrated to the 5.5-year ladder backtest stored at `docs/backtests/2026-12-18-capital-ladder.md`: CAGR <10 / 10–15 / 15–20 / >20%, Sharpe <3 / 3–4.5 / 4.5–6 / >6 and Calmar <5 / 5–10 / 10–15 / >15 for weak/decent/good/excellent. The tone only turns green from "good" upward and is band-based. The corrected live no-cap replay scored 19.88% CAGR / 5.60 Sharpe / 1.28% max drawdown (≈15.5 Calmar); the equal-weight index has a Sharpe of ~3.5. Investor figures now carry a real **XIRR** built from the append-only ledger: deposits are negative flows, cash payouts and withdrawals positive, and the lot's marked value the terminal flow, with reinvestments and fees excluded as internal transfers. Lots without ledger history fall back to the linear "simple annualized" figure, which is labelled as such.
 
 Payout dates are shared per cadence: daily at 00:00 UTC, weekly Monday 00:00 UTC, monthly on the 1st at 00:00 UTC. New deposits and post-payout rescheduling use the same aligned calendar; migration `0074` backfilled existing active lots. A period must accrue at least half a cadence before it can settle (`MIN_PAYOUT_ACCRUAL_FRACTION`), so a deposit made just before a boundary rolls to the following boundary instead of paying a stub period — the batch itself is unchanged. Set the fraction to `1` for a strict one-full-period rule. The accounting worker re-checks eligibility from each lot's accrual start before it pays, so a stale stored `next_payout_at` (for example a lot created before this rule) reschedules instead of paying a stub. Changing an investor's cadence updates every active lot's frequency immediately and sets `next_payout_at` to the later of the lot's already-scheduled payout and the new cadence's next eligible boundary (`cadenceChangeNextPayoutAt`). That never pulls a payout earlier and never settles a stub under the new cadence; the new cadence governs the payout after that.
 
@@ -118,15 +118,15 @@ the six buy candidates that used to receive an identical 12.5% now receive
 Two units are easy to conflate and worth stating plainly:
 
 - **z-score** is `(price − SMA20) / σ20` over the last 20 daily closes. It is a volatility-normalised distance from the stock's own recent mean, not a percentage move: a quiet stock can be 1.25σ below its mean at −0.8%, a noisy one at −6%. The engine buys at z ≤ −1.25 and exits at z ≥ +1.
-- **R** is the initial risk per share, `entry price − frozen stop price`. It is not a fixed 2% target. Because the stop is `clamp(2.5 × ATR, 2%, 2.5%)` and Torn's daily ATR is ~0.55%, 2.5 × ATR ≈ 1.4% is below the floor, so the 2% floor binds for most names — hence 1R ≈ 2% of the entry price, +2R ≈ +4%, and −1R is the stop. A 13–40% NAV position risks roughly 0.27–0.8% of the fund at that stop. The 0.5% `risk_per_trade_pct` therefore caps a single new order at about 25% NAV when the stop is 2%; top-ups can then take the position toward the 40% target.
+- **R** is the initial risk per share, `entry price − frozen stop price`. It is not a fixed 2% target. Because the stop is `clamp(2.5 × ATR, 2%, 2.5%)` and Torn's daily ATR is ~0.55%, 2.5 × ATR ≈ 1.4% is below the floor, so the 2% floor binds for most names — hence 1R ≈ 2% of the entry price, +2R ≈ +4%, and −1R is the stop. An 8.7–26% NAV position risks roughly 0.17–0.65% of the fund at a 2–2.5% stop. The 0.75% `risk_per_trade_pct` therefore rarely binds at the 26% per-name cap; top-ups draw from the same cumulative per-position budget.
 
 Position count and per-name weight are **code-level policy**, not dashboard
 settings (`packages/utils/src/capital-policy.ts`):
 
-- **No position-count cap; 100% equity, 40% per-name cap.** No cash reserve is
-  held beyond unpaid payouts, so the book runs roughly two to three
+- **No position-count cap; 100% equity, 26% per-name cap.** No cash reserve is
+  held beyond unpaid payouts, so the book runs roughly four
   concentrated names. A held name can be **topped up** whenever its weight is
-  at least 1 percentage point of NAV below its confidence target (13.3–40%);
+  at least 1 percentage point of NAV below its confidence target (8.7–26%);
   the entry signal is no longer required for the top-up. An open buy or sell
   order blocks it, scaled-out or unplanned positions are skipped, and added
   shares keep the original entry, stop, target and scale-out state. The old
@@ -135,17 +135,18 @@ settings (`packages/utils/src/capital-policy.ts`):
   is the baseline in the backtests; the top-up is what lets a larger cap
   actually be used.
   The corrected prod-candle replay (35 stocks, 70,626 daily bars through
-  2026-12-19, at the prod entry threshold of −1.25σ) puts the earlier
-  12%/85% variant at 19.86% CAGR / 5.60 Sharpe / 1.28% max drawdown / 78.7%
+  2026-12-19, at the prod entry threshold of −1.25σ, with the cumulative risk
+  budget enforced) puts the earlier
+  12%/85% variant at 19.88% CAGR / 5.60 Sharpe / 1.28% max drawdown / 78.7%
   win / +0.44R over 2,169 trades at 72.2% average deployment. The current
-  40%/100%/always-top-up policy is **30.35% CAGR / 4.43 Sharpe / 3.00% max
-  drawdown / 81.7% win / +0.58R over 743 exits at 85.5% average deployment**
-  _in sample_. Out of sample (starting 2024-01-01) it is 19.51% versus the
-  old baseline's 12.06% (drawdown 1.59% vs 0.90%); from 2025 it is 19.07% vs
-  11.84%. The 30% headline is full-sample, not a promise. Details:
+  26%/100%/always-top-up, 0.75%-risk policy is **30.62% CAGR / 5.04 Sharpe /
+  2.64% max drawdown / 80.95% win / +0.62R over 903 exits at 83.7% average
+  deployment** _in sample_. Out of sample (starting 2024-01-01) it is 17.76%
+  versus the old baseline's 12.10% (drawdown 1.32% vs 0.90%); from 2025 it
+  is 17.41% vs 11.88%. The 30% headline is full-sample, not a promise. Details:
   `docs/backtests/2026-12-19-capital-growth.md`.
-- The per-name cap is the hard 40%. Confidence sizing derives its base from
-  that cap (26.67%), so the strongest signal reaches the cap and a weak one
+- The per-name cap is the hard 26%. Confidence sizing derives its base from
+  that cap (17.33%), so the strongest signal reaches the cap and a weak one
   uses a third of it.
 - Entry stop = `clamp(2.5 × ATR, 2%, 2.5%)`. Torn daily ATR is ~0.55%, so the 2%
   floor binds for most names. The stop, target and **initial risk are frozen on
@@ -160,7 +161,7 @@ settings (`packages/utils/src/capital-policy.ts`):
   trail on a position that never made a new high.
 - Time stop after 20 days without +1R.
 - Confidence sizing: `0.5 + score/100` → 0.5–1.5× on a base of `per-name cap / 1.5`
-  (26.67% when the cap is 40%). The entry floor is 65, so the _effective_ range is
+  (17.33% when the cap is 26%). The entry floor is 65, so the _effective_ range is
   1.15–1.5× of that base, not the full 0.5–1.5× it implies at score 0.
   Rescaling over 65–100 was tested and rejected: it cuts deployment to ~40% of
   NAV and CAGR from 18.3% to 10.5% because the low-score names it halves are
@@ -354,18 +355,18 @@ and withdrawal quotes.
   up a scaled-out or unplanned position. See
   `docs/backtests/2026-12-19-capital-topup.md` for the top-up-vs-signal
   evidence.
-- **Current live policy (2026-12-19 growth decision): 40% per-name cap, 100%
-  equity, 0% cash reserve, always-on 1%-gap top-ups.** This was chosen to
-  pursue the 30% CAGR target: full-sample 30.35% CAGR / 4.43 Sharpe / 3.00%
-  max drawdown; the 2024-onward window is 19.51% versus the old baseline's
-  12.06%, with drawdown 1.59% versus 0.90%. The 30% result is in-sample; the
-  risk increase is deliberate. See `docs/backtests/2026-12-19-capital-growth.md`.
-- `risk_per_trade_pct = 0.5` now binds on the largest entries: a 2% stop caps
-  a single new order at about 25% NAV, and the 40% per-name cap only binds
-  after top-ups. The top-up sizing applies the same 0.5% budget to the
-  increment, so a fully topped-up 40% position at a 2% stop can carry about
-  0.8% of NAV of stop risk; portfolio heat is correspondingly higher than
-  the old ~1.5%.
+- **Current live policy (2026-12-19 growth decision): 26% per-name cap, 100%
+  equity, 0% cash reserve, always-on 1%-gap top-ups, 0.75% risk budget.**
+  This is the best configuration after the cumulative-risk correction:
+  full-sample 30.62% CAGR / 5.04 Sharpe / 2.64% max drawdown; the 2024-onward
+  window is 17.76% versus the old baseline's 12.10%, with drawdown 1.32%
+  versus 0.90%. The 30% result is in-sample; the risk increase is deliberate.
+  See `docs/backtests/2026-12-19-capital-growth.md`.
+- `risk_per_trade_pct = 0.75` is a **cumulative per-position** budget: top-ups
+  consume the unused part of the same budget (existing risk is cost basis less
+  the stop value of the shares), rather than each top-up getting a fresh
+  budget. At the 26% cap a 2–2.5% stop uses 0.52–0.65% of NAV, so the weight
+  cap usually binds first.
 - Sells persist an `exit_reason` (`stop`, `trail`, `scale_out`, `target`,
   `tighten_trail`, `reversal`, `time`, `error_review`) on the order and the fill;
   the desk and the public fills table display it.
