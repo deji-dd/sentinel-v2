@@ -2,18 +2,15 @@ import type {
 	CapitalAlertDeliveryStatus,
 	CapitalAlertPreferences,
 	CapitalInvestorPortfolio,
+	CapitalInvestorTotals,
+	CapitalLotView,
+	CapitalPerformancePoint,
 	CapitalWithdrawalQuote,
 } from "@sentinel/schemas";
 import { Loader2, Wallet } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-// Lazy: pulls in recharts; keep it out of the initial bundle.
-const PerformanceChart = lazy(() =>
-	import("../components/PerformanceChart").then((m) => ({
-		default: m.PerformanceChart,
-	})),
-);
-
+import { PersonalValueChart } from "../components/PersonalValueChart";
 function payoutBadgeTone(status: string): "success" | "danger" | "warning" {
 	return status === "paid"
 		? "success"
@@ -41,7 +38,6 @@ import {
 	SelectTrigger,
 	SelectValue,
 	Spinner,
-	StatCard,
 	StatusBadge,
 	Table,
 	TableBody,
@@ -53,6 +49,147 @@ import {
 import { useAuth } from "../contexts/AuthContext";
 import { apiFetch, compactMoney, isoDate, money, pct } from "../lib/api";
 import { useCapitalLive } from "../lib/live";
+import { cn } from "../lib/utils";
+
+function PortfolioHero({
+	totals,
+	lots,
+	performance,
+}: {
+	totals: CapitalInvestorTotals;
+	lots: CapitalLotView[];
+	performance: CapitalPerformancePoint[];
+}) {
+	const activeLots = lots.filter((lot) => lot.status === "active");
+	const joinedAt = activeLots
+		.map((lot) => lot.openedAtIso)
+		.filter((value) => Number.isFinite(Date.parse(value)))
+		.sort()[0];
+	const nextPayout = activeLots
+		.map((lot) => lot.nextPayoutAtIso)
+		.filter((value): value is string => Boolean(value))
+		.sort()[0];
+	const latestPerf = [...performance]
+		.sort((a, b) => Date.parse(a.capturedAtIso) - Date.parse(b.capturedAtIso))
+		.slice(-1)[0];
+	const profitable = Number(totals.totalProfit) >= 0;
+
+	return (
+		<div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px] xl:gap-14">
+			<div className="min-w-0">
+				<div className="flex flex-wrap items-baseline justify-between gap-3">
+					<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+						Your money
+					</p>
+					<p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+						{latestPerf
+							? `Daily close · ${isoDate(latestPerf.capturedAtIso)}`
+							: "Current position"}
+					</p>
+				</div>
+				<h1 className="mt-3 font-serif text-[clamp(62px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">
+					{compactMoney(totals.currentValue)}
+				</h1>
+				<p
+					className={cn(
+						"mt-4 flex flex-wrap items-baseline gap-x-2 text-[22px] leading-tight sm:text-[25px]",
+						profitable ? "text-success" : "text-destructive",
+					)}
+				>
+					<span aria-hidden="true" className="font-serif">
+						↗
+					</span>
+					<strong className="font-semibold">{money(totals.totalProfit)}</strong>
+					<span className="text-muted-foreground">
+						· {pct(totals.totalReturnPct)}
+						{joinedAt ? " since you joined" : ""}
+					</span>
+				</p>
+				<p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
+					You put in {money(totals.principal)}. Exact value today:{" "}
+					{money(totals.currentValue)}.
+				</p>
+				<figure className="mt-8">
+					<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+						<p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+							Your value · daily close
+						</p>
+						<div className="hidden items-center gap-4 text-[11px] text-muted-foreground sm:flex">
+							<span className="flex items-center gap-1.5">
+								<span className="inline-block h-0.5 w-4 bg-primary" />
+								Your value
+							</span>
+							<span className="flex items-center gap-1.5">
+								<span className="inline-block w-4 border-t border-dashed border-warning" />
+								You put in
+							</span>
+						</div>
+					</div>
+					<PersonalValueChart points={performance} lots={lots} />
+					<figcaption className="mt-2 max-w-2xl text-[10px] leading-4 text-muted-foreground">
+						Your active lots marked at the daily unit price. The dashed line is
+						capital in those lots; cash already paid out is not included.
+					</figcaption>
+				</figure>
+			</div>
+
+			<aside className="h-fit rounded-xl border border-border/80 bg-card p-6 shadow-[0_24px_50px_-44px_rgb(20_33_46/50%)]">
+				<section>
+					<div className="flex items-start justify-between gap-3">
+						<h2 className="font-serif text-[30px] font-normal leading-none tracking-[-0.03em]">
+							Your position
+						</h2>
+						<StatusBadge tone="success">Active</StatusBadge>
+					</div>
+					<dl className="mt-4">
+						<div className="flex items-baseline justify-between gap-4 border-b border-border/60 py-2.5 text-[13px]">
+							<dt className="text-muted-foreground">You put in</dt>
+							<dd className="tabular-nums">{money(totals.principal)}</dd>
+						</div>
+						<div className="flex items-baseline justify-between gap-4 border-b border-border/60 py-2.5 text-[13px]">
+							<dt className="text-muted-foreground">Value now</dt>
+							<dd className="tabular-nums">{money(totals.currentValue)}</dd>
+						</div>
+						<div className="flex items-baseline justify-between gap-4 border-b border-border/60 py-2.5 text-[13px]">
+							<dt className="text-muted-foreground">Profit</dt>
+							<dd
+								className={cn(
+									"tabular-nums",
+									profitable ? "text-success" : "text-destructive",
+								)}
+							>
+								{money(totals.totalProfit)}
+							</dd>
+						</div>
+						<div className="flex items-baseline justify-between gap-4 border-b border-border/60 py-2.5 text-[13px]">
+							<dt className="text-muted-foreground">Paid to you</dt>
+							<dd className="tabular-nums">
+								{money(totals.cumulativePayouts)}
+							</dd>
+						</div>
+						<div className="flex items-baseline justify-between gap-4 py-2.5 text-[13px]">
+							<dt className="text-muted-foreground">Next payout</dt>
+							<dd>{nextPayout ? isoDate(nextPayout) : "—"}</dd>
+						</div>
+					</dl>
+					<p className="text-[10px] leading-4 text-muted-foreground">
+						XIRR {pct(totals.xirrPct)} · {totals.daysInvested ?? "—"} days
+						invested. Annualised and flattered by a short record.
+					</p>
+				</section>
+
+				<div className="mt-6 border-t border-border pt-4">
+					<a
+						className="text-[11px] font-bold text-primary underline-offset-4 hover:underline"
+						href="#/"
+					>
+						See the full fund ↗
+					</a>
+				</div>
+			</aside>
+		</div>
+	);
+}
 
 export function PortfolioPage() {
 	const { authenticated, loading: authLoading, loginWithDiscord } = useAuth();
@@ -72,8 +209,10 @@ export function PortfolioPage() {
 	const [botUserId, setBotUserId] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [testAlertSent, setTestAlertSent] = useState(false);
-	const [selectedInvestorId, setSelectedInvestorId] = useState("");
-
+	const [selectedInvestorId, setSelectedInvestorId] = useState(() => {
+		if (typeof window === "undefined") return "";
+		return new URLSearchParams(window.location.search).get("investorId") ?? "";
+	});
 	const portfolios = portfolio?.portfolios ?? [];
 	const selected =
 		portfolios.find((entry) => entry.investor.id === selectedInvestorId) ??
@@ -84,15 +223,6 @@ export function PortfolioPage() {
 	const payouts = selected?.payouts ?? portfolio?.payouts ?? [];
 	const withdrawals = selected?.withdrawals ?? portfolio?.withdrawals ?? [];
 	const selectedInvestorKey = selected?.investor.id ?? "";
-	const investmentMarkers = [...lots]
-		.sort(
-			(a, b) =>
-				new Date(a.openedAtIso).getTime() - new Date(b.openedAtIso).getTime(),
-		)
-		.map((lot, index) => ({
-			ts: new Date(lot.openedAtIso).getTime(),
-			label: index === 0 ? "You started" : "Deposit",
-		}));
 	// A viewer has read-only access to that portfolio: no withdrawals or
 	// alert-preference changes.
 	const canManage = !selected || selected.role !== "viewer";
@@ -224,6 +354,7 @@ export function PortfolioPage() {
 		return (
 			<PageShell>
 				<PageHeader
+					eyebrow="Portfolio"
 					title="Your portfolio"
 					description="Sign in with Discord to see your lots, payouts and withdrawal quotes."
 					actions={
@@ -283,10 +414,13 @@ export function PortfolioPage() {
 
 	return (
 		<PageShell>
-			<PageHeader
-				title="Your portfolio"
-				description="Every deposit is its own lot, valued at the fund's current unit price when it was recorded."
-			/>
+			{!totals ? (
+				<PageHeader
+					eyebrow="Portfolio"
+					title="Your money"
+					description="Your position, valued at the fund's current unit price."
+				/>
+			) : null}
 
 			{error ? <ErrorBanner message={error} /> : null}
 
@@ -321,6 +455,14 @@ export function PortfolioPage() {
 						</SelectContent>
 					</Select>
 				</div>
+			) : null}
+
+			{totals ? (
+				<PortfolioHero
+					totals={totals}
+					lots={lots}
+					performance={portfolio?.performance ?? []}
+				/>
 			) : null}
 
 			{delivery?.dmClosed ? (
@@ -430,53 +572,6 @@ export function PortfolioPage() {
 							Send test alert
 						</Button>
 					</div>
-				</SectionCard>
-			</div>
-
-			{totals ? (
-				<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-					<StatCard
-						label="Principal"
-						value={money(totals.principal)}
-						help="Your net deposits, including any payouts compounded back in. It is the capital your return is measured against."
-					/>
-					<StatCard
-						label="Current value"
-						value={money(totals.currentValue)}
-						tone="info"
-						help="What your units are worth at today's unit price: units × unit price."
-					/>
-					<StatCard
-						label="Total profit"
-						value={money(totals.totalProfit)}
-						tone={Number(totals.totalProfit) >= 0 ? "success" : "danger"}
-						hint={`${pct(totals.totalReturnPct)} total return`}
-						help="Current value minus principal, plus cash already paid out to you. The percentage is that profit over your principal."
-					/>
-					<StatCard
-						label="XIRR (money-weighted)"
-						value={pct(totals.xirrPct)}
-						hint={`${totals.daysInvested ?? "—"} days invested${totals.simpleAnnualizedPct === null ? "" : ` · ${pct(totals.simpleAnnualizedPct)} simple`}`}
-						help="The yearly return that accounts for when each deposit and payout happened — the fair way to compare investments with different timing. It is not compounded from a single starting sum like CAGR. The simple figure beside it is just total return × 365 ÷ days."
-					/>
-				</div>
-			) : null}
-
-			<div className="mt-4">
-				<SectionCard
-					title="Fund performance"
-					description="The public unit-price line. Your own return includes your lots' payouts and is shown above."
-				>
-					<Suspense
-						fallback={
-							<div className="h-56 w-full animate-pulse rounded bg-muted" />
-						}
-					>
-						<PerformanceChart
-							points={portfolio?.performance ?? []}
-							markers={investmentMarkers}
-						/>
-					</Suspense>
 				</SectionCard>
 			</div>
 

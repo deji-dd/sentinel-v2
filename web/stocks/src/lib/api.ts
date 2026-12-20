@@ -81,10 +81,10 @@ export function compactMoney(
 	const parsed = typeof value === "number" ? value : Number(value);
 	if (!Number.isFinite(parsed)) return "—";
 	const abs = Math.abs(parsed);
-	if (abs >= 1e12) return `$${(parsed / 1e12).toFixed(2)}T`;
-	if (abs >= 1e9) return `$${(parsed / 1e9).toFixed(2)}B`;
-	if (abs >= 1e6) return `$${(parsed / 1e6).toFixed(2)}M`;
-	if (abs >= 1e3) return `$${(parsed / 1e3).toFixed(2)}K`;
+	if (abs >= 1e12) return `$${(parsed / 1e12).toFixed(2)}t`;
+	if (abs >= 1e9) return `$${(parsed / 1e9).toFixed(2)}b`;
+	if (abs >= 1e6) return `$${(parsed / 1e6).toFixed(2)}m`;
+	if (abs >= 1e3) return `$${(parsed / 1e3).toFixed(2)}k`;
 	return money(parsed);
 }
 

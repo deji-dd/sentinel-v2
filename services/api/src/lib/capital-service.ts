@@ -40,7 +40,6 @@ import type {
 	CapitalAdminOverview,
 	CapitalBook,
 	CapitalClosedPositionView,
-	CapitalContactRole,
 	CapitalContactView,
 	CapitalEngineStatus,
 	CapitalFillView,
@@ -1509,10 +1508,6 @@ function toContactView(
 		tornId: contact.tornId,
 		discordId: contact.discordId,
 		name: contact.name,
-		role:
-			contact.role === "primary" || contact.role === "admin"
-				? contact.role
-				: "viewer",
 	};
 }
 
@@ -1994,7 +1989,6 @@ export async function addInvestorContact(input: {
 	tornId?: number | null;
 	discordId?: string | null;
 	name?: string | null;
-	role: CapitalContactRole;
 }): Promise<CapitalContactView> {
 	const [contact] = await db
 		.insert(capitalInvestorContacts)
@@ -2004,7 +1998,6 @@ export async function addInvestorContact(input: {
 			tornId: input.tornId ?? null,
 			discordId: input.discordId ?? null,
 			name: input.name ?? null,
-			role: input.role,
 		})
 		.returning();
 	if (!contact) throw new Error("Failed to add contact.");

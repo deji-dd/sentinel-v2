@@ -8,14 +8,16 @@ import {
 } from "discord.js";
 
 import { isCapitalAlertsEnabled } from "./capital-alert-distributor";
+import { CAPITAL_EMBED_COLORS } from "./capital-theme";
 import { isDmClosedError } from "./dm-errors";
-import { createBaseEmbed, EMBED_COLORS } from "./embeds";
+import { createBaseEmbed } from "./embeds";
 import { logger } from "./logger";
 
 function embedColor(kind: CapitalPersonalAlertPayload["kind"]): number {
-	if (kind === "payout_paid" || kind === "return") return EMBED_COLORS.SUCCESS;
-	if (kind === "payout_due") return EMBED_COLORS.WARNING;
-	return EMBED_COLORS.PRIMARY;
+	if (kind === "payout_paid" || kind === "return")
+		return CAPITAL_EMBED_COLORS.success;
+	if (kind === "payout_due") return CAPITAL_EMBED_COLORS.warning;
+	return CAPITAL_EMBED_COLORS.primary;
 }
 
 /**

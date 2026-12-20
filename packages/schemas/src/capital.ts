@@ -84,20 +84,6 @@ export type CapitalInvestorKind = (typeof CAPITAL_INVESTOR_KINDS)[number];
 export const CAPITAL_ACCESS_ROLES = ["admin", "investor", "viewer"] as const;
 export type CapitalAccessRole = (typeof CAPITAL_ACCESS_ROLES)[number];
 
-/**
- * Roles for a person listed on an investor (a faction's admins, for example).
- * `primary` is the notification recipient and has admin rights, `admin` has
- * full access to the investor's portfolio, `viewer` is read-only.
- */
-export const CAPITAL_CONTACT_ROLES = ["primary", "admin", "viewer"] as const;
-export type CapitalContactRole = (typeof CAPITAL_CONTACT_ROLES)[number];
-
-export function isCapitalContactRole(
-	value: unknown,
-): value is CapitalContactRole {
-	return value === "primary" || value === "admin" || value === "viewer";
-}
-
 export const CAPITAL_ORDER_SIDES = ["buy", "sell"] as const;
 export type CapitalOrderSide = (typeof CAPITAL_ORDER_SIDES)[number];
 
@@ -398,7 +384,6 @@ export interface CapitalContactView {
 	tornId: number | null;
 	discordId: string | null;
 	name: string | null;
-	role: CapitalContactRole;
 }
 
 export interface CapitalInvestorView {
@@ -1005,13 +990,14 @@ export interface CapitalPersonalAlertPayload {
 	link: string;
 }
 
-/** Per-investor notification preferences, editable from `/portfolio`. */
+/** One person's notification preferences for one portfolio, editable from `/portfolio`. */
 export interface CapitalAlertPreferences {
 	investorId: string;
+	discordId: string;
 	payoutsEnabled: boolean;
 	/** Total-return milestone crossings (the column predates the rename). */
 	returnEnabled: boolean;
-	/** Opt-in daily digest of the investor's own position. */
+	/** Daily digest of the investor's own position; opt-out, on by default. */
 	digestEnabled: boolean;
 	updatedAtIso: string;
 }

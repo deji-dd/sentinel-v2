@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Blasted Stocks">
+  <rect width="64" height="64" rx="14" fill="#f7f3e9"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.25" fill="none" stroke="#d9d2c2" stroke-width="1.5"/>
+  <text x="19" y="49" font-family="Newsreader, 'Iowan Old Style', Palatino, Georgia, serif" font-size="46" font-weight="500" fill="#14212e">B</text>
+  <circle cx="46" cy="45" r="4" fill="#b3884a"/>
+</svg>

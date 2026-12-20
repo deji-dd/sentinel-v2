@@ -65,7 +65,7 @@ export { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 export function PageShell({ children }: { children: ReactNode }) {
 	return (
-		<div className="mx-auto w-full min-w-0 max-w-7xl px-4 pb-16 pt-6 sm:px-6 lg:px-8">
+		<div className="mx-auto w-full min-w-0 max-w-7xl px-4 pb-20 pt-9 sm:px-6 sm:pt-11 lg:px-8">
 			{children}
 		</div>
 	);
@@ -74,29 +74,40 @@ export function PageShell({ children }: { children: ReactNode }) {
 export function PageHeader({
 	title,
 	description,
+	eyebrow,
 	badge,
 	actions,
 }: {
 	title: string;
-	description?: string;
+	description?: ReactNode;
+	eyebrow?: string;
 	badge?: ReactNode;
 	actions?: ReactNode;
 }) {
 	return (
-		<header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+		<header className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
 			<div className="min-w-0">
+				{eyebrow ? (
+					<p className="mb-3 text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+						{eyebrow}
+					</p>
+				) : null}
 				<div className="flex flex-wrap items-center gap-2">
-					<h1 className="text-2xl font-bold sm:text-3xl">{title}</h1>
+					<h1 className="font-serif text-[42px] font-normal leading-[0.95] tracking-[-0.04em] sm:text-5xl lg:text-[52px]">
+						{title}
+					</h1>
 					{badge}
 				</div>
 				{description ? (
-					<p className="mt-1 max-w-3xl text-sm text-muted-foreground">
+					<p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">
 						{description}
 					</p>
 				) : null}
 			</div>
 			{actions ? (
-				<div className="flex flex-wrap items-center gap-2">{actions}</div>
+				<div className="flex shrink-0 flex-wrap items-center gap-2">
+					{actions}
+				</div>
 			) : null}
 		</header>
 	);
@@ -114,12 +125,14 @@ export function SectionCard({
 	children: ReactNode;
 }) {
 	return (
-		<Card className="gap-3 py-4 sm:py-5">
-			<CardHeader className="flex flex-col gap-2 px-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+		<Card className="gap-4 py-5 sm:py-6">
+			<CardHeader className="flex flex-col gap-2 px-5 sm:flex-row sm:items-start sm:justify-between sm:px-6">
 				<div className="min-w-0">
-					<CardTitle className="text-sm font-medium">{title}</CardTitle>
+					<CardTitle className="font-serif text-xl font-normal leading-none tracking-[-0.02em] sm:text-[22px]">
+						{title}
+					</CardTitle>
 					{description ? (
-						<CardDescription className="mt-0.5 text-xs">
+						<CardDescription className="mt-1.5 max-w-3xl text-xs leading-5">
 							{description}
 						</CardDescription>
 					) : null}
@@ -128,7 +141,7 @@ export function SectionCard({
 					<div className="flex flex-wrap items-center gap-2">{actions}</div>
 				) : null}
 			</CardHeader>
-			<CardContent className="px-4 sm:px-5">{children}</CardContent>
+			<CardContent className="px-5 sm:px-6">{children}</CardContent>
 		</Card>
 	);
 }
@@ -139,12 +152,14 @@ export function StatCard({
 	hint,
 	tone = "default",
 	help,
+	featured = false,
 }: {
 	label: string;
 	value: string;
 	hint?: string;
 	tone?: "default" | "success" | "warning" | "danger" | "info";
 	help?: ReactNode;
+	featured?: boolean;
 }) {
 	const toneClass =
 		tone === "success"
@@ -157,17 +172,25 @@ export function StatCard({
 						? "text-info"
 						: "text-foreground";
 	return (
-		<Card className="gap-1.5 py-4">
-			<CardContent className="px-4">
-				<div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+		<Card className="gap-1.5 py-5">
+			<CardContent className="px-5">
+				<div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
 					{label}
 					{help ? <HelpTip>{help}</HelpTip> : null}
 				</div>
-				<p className={cn("mt-1 tabular text-xl font-semibold", toneClass)}>
+				<p
+					className={cn(
+						"mt-2 font-serif leading-none tracking-[-0.025em] tabular-nums",
+						featured ? "text-[40px] sm:text-[44px]" : "text-[28px]",
+						toneClass,
+					)}
+				>
 					{value}
 				</p>
 				{hint ? (
-					<p className="mt-1 text-xs text-muted-foreground">{hint}</p>
+					<p className="mt-1.5 text-xs leading-4 text-muted-foreground">
+						{hint}
+					</p>
 				) : null}
 			</CardContent>
 		</Card>
@@ -213,7 +236,7 @@ export function EmptyState({
 	return (
 		<Empty className="p-6 md:p-8">
 			<EmptyHeader>
-				<EmptyTitle className="text-sm font-semibold">{title}</EmptyTitle>
+				<EmptyTitle className="text-lg">{title}</EmptyTitle>
 				{description ? (
 					<EmptyDescription className="text-xs">{description}</EmptyDescription>
 				) : null}

@@ -174,14 +174,14 @@ export function buildCapitalTradeChartConfig(input: {
 			type: "line",
 			scaleID: "y",
 			value: trade.stopPrice,
-			borderColor: "#f87171",
+			borderColor: "#b44933",
 			borderDash: [6, 5],
 			borderWidth: 1.4,
 			label: {
 				display: true,
 				content: `Stop ${fmtPrice(trade.stopPrice)}`,
 				position: "start",
-				color: "#f87171",
+				color: "#b44933",
 				backgroundColor: "transparent",
 			},
 		};
@@ -191,14 +191,14 @@ export function buildCapitalTradeChartConfig(input: {
 			type: "line",
 			scaleID: "y",
 			value: trade.targetPrice,
-			borderColor: "#34d399",
+			borderColor: "#08765d",
 			borderDash: [6, 5],
 			borderWidth: 1.4,
 			label: {
 				display: true,
 				content: `Target ${fmtPrice(trade.targetPrice)}`,
 				position: "start",
-				color: "#34d399",
+				color: "#08765d",
 				backgroundColor: "transparent",
 			},
 		};
@@ -213,14 +213,14 @@ export function buildCapitalTradeChartConfig(input: {
 			type: "line",
 			scaleID: "x",
 			value: entryX,
-			borderColor: "#60a5fa",
+			borderColor: "#496b84",
 			borderDash: [3, 6],
 			borderWidth: 1,
 			label: {
 				display: true,
 				content: `BUY ${fmtPrice(trade.entryPrice)}`,
 				position: "end",
-				color: "#60a5fa",
+				color: "#496b84",
 				backgroundColor: "transparent",
 			},
 		};
@@ -231,14 +231,14 @@ export function buildCapitalTradeChartConfig(input: {
 			type: "line",
 			scaleID: "x",
 			value: exitX,
-			borderColor: "#475569",
+			borderColor: "#9b9386",
 			borderDash: [3, 6],
 			borderWidth: 1,
 			label: {
 				display: true,
 				content: `${trade.side === "buy" ? "BUY" : "SELL"} ${fmtPrice(trade.exitPrice)}`,
 				position: "start",
-				color: trade.side === "buy" ? "#22c55e" : "#f59e0b",
+				color: trade.side === "buy" ? "#08765d" : "#b3884a",
 				backgroundColor: "transparent",
 			},
 		};
@@ -253,7 +253,7 @@ export function buildCapitalTradeChartConfig(input: {
 				{
 					label: `Close · ${trade.side === "buy" ? "buy signal" : "sell result"}`,
 					data: points,
-					borderColor: "#38bdf8",
+					borderColor: "#08765d",
 					borderWidth: 2.6,
 					pointRadius: 0,
 					tension: 0.08,
@@ -262,7 +262,7 @@ export function buildCapitalTradeChartConfig(input: {
 				{
 					label: "SMA20",
 					data: toPoints(smaValues),
-					borderColor: "#a78bfa",
+					borderColor: "#b3884a",
 					borderDash: [7, 4],
 					borderWidth: 1.6,
 					pointRadius: 0,
@@ -271,10 +271,10 @@ export function buildCapitalTradeChartConfig(input: {
 				{
 					label: "SMA20 ±1σ",
 					data: toPoints(bandUpperValues),
-					borderColor: "rgba(56, 189, 248, 0.45)",
+					borderColor: "rgba(179, 136, 74, 0.45)",
 					borderDash: [4, 5],
 					borderWidth: 1,
-					backgroundColor: "rgba(56, 189, 248, 0.10)",
+					backgroundColor: "rgba(179, 136, 74, 0.10)",
 					fill: "+1",
 					pointRadius: 0,
 					order: 4,
@@ -282,7 +282,7 @@ export function buildCapitalTradeChartConfig(input: {
 				{
 					label: lowerBandLabel,
 					data: toPoints(bandLowerValues),
-					borderColor: "rgba(56, 189, 248, 0.45)",
+					borderColor: "rgba(179, 136, 74, 0.45)",
 					borderDash: [4, 5],
 					borderWidth: 1,
 					pointRadius: 0,
@@ -298,9 +298,13 @@ export function buildCapitalTradeChartConfig(input: {
 				title: {
 					display: true,
 					text: [input.title, subtitle].filter(Boolean),
-					color: "#e2e8f0",
+					color: "#14212e",
 					align: "start",
-					font: { size: 18, weight: "bold" },
+					font: {
+						size: 18,
+						weight: "bold",
+						family: "DejaVu Serif, Georgia, serif",
+					},
 					padding: { bottom: 12 },
 				},
 				legend: {
@@ -308,7 +312,7 @@ export function buildCapitalTradeChartConfig(input: {
 					position: "bottom",
 					labels: {
 						boxWidth: 12,
-						color: "#94a3b8",
+						color: "#6d777d",
 						// The lower edge is part of the filled band, not a
 						// separate series; one legend entry avoids reading it as two.
 						filter: (item) => item.text !== lowerBandLabel,
@@ -320,21 +324,21 @@ export function buildCapitalTradeChartConfig(input: {
 				x: {
 					type: "linear",
 					ticks: {
-						color: "#94a3b8",
+						color: "#6d777d",
 						maxTicksLimit: 8,
 						maxRotation: 0,
 						callback: (value) => fmtDate(new Date(Number(value))),
 					},
-					grid: { color: "rgba(51, 65, 85, 0.4)" },
+					grid: { color: "rgba(217, 210, 194, 0.7)" },
 				},
 				y: {
 					type: "linear",
 					position: "left",
 					ticks: {
-						color: "#94a3b8",
+						color: "#6d777d",
 						callback: (value) => fmtPrice(Number(value)),
 					},
-					grid: { color: "rgba(51, 65, 85, 0.5)" },
+					grid: { color: "rgba(217, 210, 194, 0.8)" },
 				},
 			},
 		},

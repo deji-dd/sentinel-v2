@@ -31,10 +31,12 @@ export function LoginPage() {
 	const { loginWithDiscord, authenticated } = useAuth();
 	return (
 		<div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center px-4 text-center">
-			<p className="text-[11px] font-medium uppercase tracking-[0.22em] text-muted-foreground">
+			<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
 				Blasted Stocks
 			</p>
-			<h1 className="mt-2 text-3xl font-bold">Sign in to your portfolio</h1>
+			<h1 className="mt-3 font-serif text-4xl font-normal leading-[0.98] tracking-[-0.035em] sm:text-5xl">
+				Sign in to your portfolio
+			</h1>
 			<p className="mt-2 text-sm text-muted-foreground">
 				Discord is used only to identify your account. The public fund page
 				never requires login.

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
 	<head>
 		<meta charset="UTF-8" />
 		<base href="/" />
@@ -7,29 +7,21 @@
 			name="viewport"
 			content="width=device-width, initial-scale=1.0, viewport-fit=cover"
 		/>
-		<meta name="color-scheme" content="dark light" />
+		<meta name="color-scheme" content="light" />
+		<meta name="theme-color" content="#f7f3e9" />
 		<meta
 			name="description"
 			content="Blasted Stocks — a managed, transparent Torn City stock trading fund."
 		/>
 		<title>Blasted Stocks</title>
-		<script>
-			(() => {
-				try {
-					const stored = localStorage.getItem("sentinel-theme");
-					const theme = stored === "light" ? "light" : "dark";
-					document.documentElement.classList.toggle("dark", theme === "dark");
-					document.documentElement.setAttribute("data-theme", theme);
-				} catch (_e) {
-					document.documentElement.classList.add("dark");
-				}
-			})();
-		</script>
-		<link rel="icon" type="image/x-icon" href="/favicon.ico" />
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+		<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+		<link rel="icon" href="/favicon.ico" sizes="any" />
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 		<link
-			href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&display=swap"
+			href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap"
 			rel="stylesheet"
 		/>
 	</head>

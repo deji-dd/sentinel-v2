@@ -33,23 +33,24 @@ import {
 } from "discord.js";
 
 import { generateCapitalNavChartPng } from "./capital-nav-chart";
+import { CAPITAL_EMBED_COLORS } from "./capital-theme";
 import { generateCapitalTradeChartPng } from "./capital-trade-chart";
 import { isDirectorUser } from "./director-auth";
 import { isDmClosedError } from "./dm-errors";
-import { createBaseEmbed, EMBED_COLORS } from "./embeds";
+import { createBaseEmbed } from "./embeds";
 import { logger } from "./logger";
 
 const DESK_URL = "https://stocks.blasted-labs.tech/desk";
 
 function alertColor(payload: CapitalAlertPayload): number {
-	if (payload.book === "paper") return EMBED_COLORS.WARNING;
+	if (payload.book === "paper") return CAPITAL_EMBED_COLORS.warning;
 	if (payload.kind === "risk" || payload.kind === "key_failure") {
-		return EMBED_COLORS.DANGER;
+		return CAPITAL_EMBED_COLORS.danger;
 	}
 	if (payload.kind === "payout_due" || payload.kind === "payment") {
-		return EMBED_COLORS.SUCCESS;
+		return CAPITAL_EMBED_COLORS.success;
 	}
-	return EMBED_COLORS.PRIMARY;
+	return CAPITAL_EMBED_COLORS.primary;
 }
 
 /**

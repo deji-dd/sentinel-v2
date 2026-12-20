@@ -36,34 +36,38 @@ interface CardPalette {
 	text: string;
 	muted: string;
 	accent: string;
-	/** Web UI primary token (oklch(0.62 0.19 259) / oklch(0.55 0.2 259)). */
+	/** Web UI primary token (emerald on paper). */
 	primary: string;
+	/** The wordmark's gold full stop. */
+	gold: string;
 	positive: string;
 	negative: string;
 }
 
 const THEMES: Record<CapitalCardTheme, CardPalette> = {
 	dark: {
-		background: "#0b1220",
-		panel: "#111a2e",
-		border: "#1f2a44",
-		text: "#e5e7eb",
-		muted: "#94a3b8",
-		accent: "#38bdf8",
-		primary: "#3581f6",
-		positive: "#34d399",
-		negative: "#f87171",
+		background: "#0f1e2e",
+		panel: "#152b40",
+		border: "#2a4055",
+		text: "#f7f3e9",
+		muted: "#a8b7c4",
+		accent: "#73c6b1",
+		primary: "#73c6b1",
+		gold: "#d5ad6f",
+		positive: "#73c6b1",
+		negative: "#e3a08f",
 	},
 	light: {
-		background: "#f8fafc",
-		panel: "#ffffff",
-		border: "#e2e8f0",
-		text: "#0f172a",
-		muted: "#64748b",
-		accent: "#0284c7",
-		primary: "#146ae3",
-		positive: "#059669",
-		negative: "#dc2626",
+		background: "#f7f3e9",
+		panel: "#fcfaf3",
+		border: "#d9d2c2",
+		text: "#14212e",
+		muted: "#6d777d",
+		accent: "#08765d",
+		primary: "#08765d",
+		gold: "#b3884a",
+		positive: "#08765d",
+		negative: "#b44933",
 	},
 };
 
@@ -134,16 +138,24 @@ function compactUsd(value: number): string {
 }
 
 /**
- * Matches the web header wordmark: plain display name with the final word
- * (“Stocks”) in the primary theme colour.
+ * The selected stacked wordmark: "Blasted" above "Stocks." in serif, with
+ * the final word in emerald and a gold full stop. Falls back to one line when
+ * the fund has a single-word display name. The stats card is rasterised server
+ * side, so it names a locally available serif rather than relying on webfonts.
  */
 function wordmarkMarkup(displayName: string, palette: CardPalette): string {
-	const upper = displayName.toUpperCase();
-	const lastSpace = upper.lastIndexOf(" ");
-	if (lastSpace === -1) return escapeXml(upper);
-	const lead = upper.slice(0, lastSpace + 1);
-	const tail = upper.slice(lastSpace + 1);
-	return `${escapeXml(lead)}<tspan fill="${palette.primary}">${escapeXml(tail)}</tspan>`;
+	const name = displayName.trim();
+	if (!name) return "";
+	const lastSpace = name.lastIndexOf(" ");
+	const typeStyle =
+		'font-family="DejaVu Serif, Georgia, serif" font-size="30" font-weight="400" letter-spacing="-1"';
+	if (lastSpace === -1) {
+		return `<text x="${PAD}" y="64" fill="${palette.text}" ${typeStyle}>${escapeXml(name)}<tspan fill="${palette.gold}">.</tspan></text>`;
+	}
+	const lead = name.slice(0, lastSpace);
+	const tail = name.slice(lastSpace + 1);
+	return `<text x="${PAD}" y="52" fill="${palette.text}" ${typeStyle}>${escapeXml(lead)}</text>
+	<text x="${PAD}" y="82" fill="${palette.primary}" ${typeStyle}>${escapeXml(tail)}<tspan fill="${palette.gold}">.</tspan></text>`;
 }
 
 function asOf(iso: string): string {
@@ -295,7 +307,7 @@ ${chartMarkup}`;
 
 /** Renders the public fund summary as a standalone SVG document. */
 export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
-	const { summary, performance = [], theme = "dark" } = input;
+	const { summary, performance = [], theme = "light" } = input;
 	const palette = THEMES[theme];
 	const days = summary.daysRunning;
 	const cagrTone =
@@ -368,15 +380,14 @@ export function renderCapitalStatsCard(input: CapitalStatsCardInput): string {
 	return `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_WIDTH}" height="${CARD_HEIGHT}" viewBox="0 0 ${CARD_WIDTH} ${CARD_HEIGHT}" font-family="DejaVu Sans, Verdana, Arial, sans-serif" role="img" aria-label="Blasted Stocks fund statistics">
 	<rect width="${CARD_WIDTH}" height="${CARD_HEIGHT}" rx="24" fill="${palette.background}"/>
 	<rect x="1" y="1" width="${CARD_WIDTH - 2}" height="${CARD_HEIGHT - 2}" rx="23" fill="none" stroke="${palette.border}"/>
-	<rect x="${PAD}" y="${PAD}" width="8" height="44" rx="4" fill="${palette.accent}"/>
-	<text x="${PAD + 22}" y="62" fill="${palette.text}" font-size="24" font-weight="800" letter-spacing="2.5">${wordmarkMarkup(summary.displayName, palette)}</text>
-	<text x="${PAD + 22}" y="86" fill="${palette.muted}" font-size="12">Managed Torn City stock fund</text>
-	<text x="${CARD_WIDTH - PAD}" y="86" fill="${palette.muted}" font-size="12" text-anchor="end">as of ${escapeXml(asOf(summary.asOfIso))}</text>
+	${wordmarkMarkup(summary.displayName, palette)}
+	<text x="${PAD}" y="102" fill="${palette.muted}" font-size="12">Managed Torn City stock fund</text>
+	<text x="${CARD_WIDTH - PAD}" y="102" fill="${palette.muted}" font-size="12" text-anchor="end">as of ${escapeXml(asOf(summary.asOfIso))}</text>
 
 	<line x1="${PAD}" y1="116" x2="${CARD_WIDTH - PAD}" y2="116" stroke="${palette.border}"/>
 
 	<text x="${PAD}" y="152" fill="${palette.muted}" font-size="11" font-weight="600" letter-spacing="1.6">CAGR</text>
-	<text x="${PAD}" y="200" fill="${cagrTone}" font-size="48" font-weight="800">${escapeXml(signedPct(summary.cagrSinceInceptionPct))}</text>
+	<text x="${PAD}" y="200" fill="${cagrTone}" font-family="DejaVu Serif, Georgia, serif" font-size="64" font-weight="400" letter-spacing="-1.5">${escapeXml(signedPct(summary.cagrSinceInceptionPct))}</text>
 	<text x="${CARD_WIDTH - PAD}" y="152" fill="${palette.muted}" font-size="11" font-weight="600" letter-spacing="1.6" text-anchor="end">${days === null ? "NO TRACK RECORD YET" : `${days} DAYS RUNNING`}</text>
 	<text x="${CARD_WIDTH - PAD}" y="176" fill="${palette.muted}" font-size="12" text-anchor="end">Past performance is not a promise</text>
 ${spark}${rangeMarkup}
@@ -398,7 +409,7 @@ ${projectionMarkup(summary.cagrSinceInceptionPct, palette)}
  * page chart uses.
  */
 export async function renderPublicCardSvg(
-	theme: CapitalCardTheme = "dark",
+	theme: CapitalCardTheme = "light",
 ): Promise<string> {
 	const { summary } = await getCapitalSummary("live");
 	const performance = await getCapitalPublicPerformance("live", "daily");
@@ -436,7 +447,7 @@ export function rasterizeCardPng(svg: string): Uint8Array<ArrayBuffer> {
 
 /** PNG version for forums and Discord, which do not render SVG inline. */
 export async function renderPublicCardPng(
-	theme: CapitalCardTheme = "dark",
+	theme: CapitalCardTheme = "light",
 ): Promise<Uint8Array<ArrayBuffer>> {
 	return rasterizeCardPng(await renderPublicCardSvg(theme));
 }
@@ -465,7 +476,7 @@ const cardMemo = new Map<CapitalCardTheme, { at: number; svg: string }>();
  * invisible: the card's as-of line is minute-precision.
  */
 export async function renderPublicCardSvgCached(
-	theme: CapitalCardTheme = "dark",
+	theme: CapitalCardTheme = "light",
 ): Promise<string> {
 	const cached = cardMemo.get(theme);
 	if (cached && Date.now() - cached.at < CARD_MEMO_MS) return cached.svg;

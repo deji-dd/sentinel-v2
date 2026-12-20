@@ -59,3 +59,6 @@ scripts/blasted-script.user.js
 scripts/subversive-alliance.user.js
 
 dump.rdb
+
+# Local design samples and visual QA captures
+/samples/

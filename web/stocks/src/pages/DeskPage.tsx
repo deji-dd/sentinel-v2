@@ -2,7 +2,6 @@ import {
 	CAPITAL_TRADES_PAGE_SIZE,
 	type CapitalAdminFillsPage,
 	type CapitalAdminOverview,
-	type CapitalContactRole,
 	type CapitalFillView,
 	type CapitalPayoutFrequency,
 	type CapitalPerformanceGranularity,
@@ -20,6 +19,7 @@ import {
 import {
 	Fragment,
 	lazy,
+	type ReactNode,
 	Suspense,
 	useCallback,
 	useEffect,
@@ -31,6 +31,7 @@ import {
 	Button,
 	EmptyState,
 	ErrorBanner,
+	HelpTip,
 	Input,
 	Label,
 	NumberInput,
@@ -44,7 +45,6 @@ import {
 	SelectTrigger,
 	SelectValue,
 	Spinner,
-	StatCard,
 	StatusBadge,
 	Table,
 	TableBody,
@@ -105,26 +105,51 @@ const PAYOUT_MODES: Array<{ value: PayoutMode; label: string }> = [
 	{ value: "reinvest", label: "Reinvest profit" },
 ];
 
-const CONTACT_ROLES: Array<{ value: CapitalContactRole; label: string }> = [
-	{ value: "admin", label: "Admin" },
-	{ value: "primary", label: "Primary (alerts)" },
-	{ value: "viewer", label: "Viewer" },
-];
-
 interface ContactDraft {
 	tornId: string;
-	role: CapitalContactRole;
 }
 
 function emptyContactDraft(): ContactDraft {
-	return { tornId: "", role: "admin" };
+	return { tornId: "" };
+}
+
+function DeskMetric({
+	label,
+	value,
+	hint,
+	toneClass,
+	help,
+}: {
+	label: string;
+	value: string;
+	hint?: string;
+	toneClass?: string;
+	help?: ReactNode;
+}) {
+	return (
+		<div>
+			<div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+				{label}
+				{help ? <HelpTip>{help}</HelpTip> : null}
+			</div>
+			<p
+				className={`mt-2 font-serif text-[28px] leading-none tracking-[-0.025em] tabular-nums ${toneClass ?? ""}`}
+			>
+				{value}
+			</p>
+			{hint ? (
+				<p className="mt-1.5 text-xs leading-4 text-muted-foreground">{hint}</p>
+			) : null}
+		</div>
+	);
 }
 
 export function DeskPage() {
 	return (
 		<PageShell>
 			<PageHeader
-				title="Desk"
+				eyebrow="Operator view"
+				title="The desk"
 				description="Live recommendations, investors, payouts and reconciliation."
 			/>
 			<DeskBook book="live" />
@@ -213,7 +238,6 @@ function DeskBook({ book }: { book: Book }) {
 	const [investorContacts, setInvestorContacts] = useState<ContactDraft[]>([]);
 	const [contactInvestor, setContactInvestor] = useState("");
 	const [contactTornId, setContactTornId] = useState("");
-	const [contactRole, setContactRole] = useState<CapitalContactRole>("admin");
 	const [depositInvestor, setDepositInvestor] = useState("");
 	const [depositAmount, setDepositAmount] = useState("");
 	const [withdrawInvestor, setWithdrawInvestor] = useState("");
@@ -367,7 +391,7 @@ function DeskBook({ book }: { book: Book }) {
 			.map((contact) => {
 				const tornId = Number(contact.tornId);
 				if (!Number.isInteger(tornId) || tornId <= 0) return null;
-				return { tornId, role: contact.role };
+				return { tornId };
 			})
 			.filter(
 				(contact): contact is NonNullable<typeof contact> => contact !== null,
@@ -402,7 +426,7 @@ function DeskBook({ book }: { book: Book }) {
 				`/v2/capital/admin/${book}/investors/${contactInvestor}/contacts`,
 				{
 					method: "POST",
-					body: JSON.stringify({ tornId, role: contactRole }),
+					body: JSON.stringify({ tornId }),
 				},
 			),
 		);
@@ -516,185 +540,208 @@ function DeskBook({ book }: { book: Book }) {
 		<>
 			{error ? <ErrorBanner message={error} /> : null}
 
-			{data?.summary ? (
-				<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-					<StatCard
-						label="Available cash"
-						value={money(data.summary.cash)}
-						hint="Liquid; unpaid payouts reserved"
-						tone="info"
-						help="Cash in the book. The engine keeps unpaid payouts aside but holds no percentage cash reserve; the rest can fund new positions or top-ups."
-					/>
-					<StatCard
-						label="Capital deployed"
-						value={money(data.summary.positionsValue)}
-						hint={
-							Number(data.summary.aum) > 0
-								? `${pct((Number(data.summary.positionsValue) / Number(data.summary.aum)) * 100, 1)} of NAV at market`
-								: "No capital deployed yet"
-						}
-						help="Market value of the open stock positions at the last price. Portfolio value is this plus available cash."
-					/>
-					<StatCard
-						label="Portfolio value"
-						value={money(data.summary.aum)}
-						hint="Cash + positions at market"
-					/>
-					<StatCard
-						label="Retained fees"
-						value={money(data.summary.cumulativeFees)}
-						hint="Performance + exit fees kept by the owner"
-						tone="success"
-						help="Every performance and exit fee booked out of the fund. Fees are automatically reinvested into the operator investor's fee lot at the current NAV, so the cash stays in the fund and compounds as your own capital. Deposit under the operator from the deposit panel to add more."
-					/>
-				</div>
-			) : null}
-
 			{summary ? (
 				<>
-					<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-						<StatCard
-							label="CAGR"
-							value={pct(summary.cagrSinceInceptionPct)}
-							hint={cagrHint}
-							tone={kpiBandTone(summary.cagrSinceInceptionPct, CAGR_BANDS)}
-							help="Compound annual growth rate: the steady yearly rate that would turn $1.00 into today's unit price. It compounds, so it is comparable across different time spans. Rough bands: below 10% weak, 10–15% decent, 15–20% good, above 20% excellent."
-						/>
-						<StatCard
-							label="Growth since inception"
-							value={pct(summary.sinceInceptionReturnPct)}
-							hint="Since inception"
-							tone={
-								(summary.sinceInceptionReturnPct ?? 0) >= 0
-									? "success"
-									: "danger"
-							}
-							help="How much one unit has gained or lost since the fund started at $1.00. Cash paid out to investors is not included, so this is the fund's compounding result, not an investor's total return."
-						/>
-						<StatCard
-							label="Max drawdown"
-							value={pct(summary.maxDrawdownPct)}
-							hint="Peak to trough · lower is better"
-							help="The worst fall from a running high to a later low in unit price: 'if I bought at the top, how far down did I go?' Smaller is better. It is measured on unit price, so deposits and withdrawals cannot create or hide a drawdown."
-						/>
-						<StatCard
-							label="Sharpe"
-							value={ratio(summary.sharpeSinceInception)}
-							hint={sharpeHint}
-							tone={kpiBandTone(summary.sharpeSinceInception, SHARPE_BANDS)}
-							help="How much return the fund earned per unit of ups-and-downs (volatility), annualized with no risk-free rate. Higher is better. Rough bands: below 3 weak, 3–4.5 decent, 4.5–6 good, above 6 excellent."
-						/>
-						<StatCard
-							label="Calmar"
-							value={ratio(calmar)}
-							hint={calmarHint}
-							tone={kpiBandTone(calmar, CALMAR_BANDS)}
-							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Rough bands: below 5 weak, 5–10 decent, 10–15 good, above 15 excellent."
-						/>
-						<StatCard
-							label="Growth of $1"
-							value={money(summary.navPerUnit, 6)}
-							hint={`${summary.daysRunning ?? "—"} days running`}
-							help="The unit price shown as growth of $1: one unit's share of the fund, starting at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
-						/>
-						<StatCard
-							label="Amount Invested"
-							value={compactMoney(summary.investedCapital)}
-							hint="Capital deployed"
-							help="Total capital put in by investors: all deposits minus withdrawals. It is not what the fund is worth today — for that, multiply units by unit price."
-						/>
-						<StatCard
-							label="Distributions"
-							value={compactMoney(summary.cumulativePayouts)}
-							hint={`${compactMoney(summary.cumulativeFees)} performance fees`}
-							help="Cash actually paid out to investors so far, plus any performance fees taken (when shown). Distributions are not part of growth since inception: they are profit handed out rather than left to compound."
-						/>
-					</div>
+					<div className="grid gap-10 xl:grid-cols-[minmax(0,1fr)_340px] xl:gap-14">
+						<div className="min-w-0">
+							<div className="flex flex-wrap items-baseline justify-between gap-3">
+								<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+									Portfolio value
+								</p>
+								<p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+									As of {tctDate(summary.asOfIso)} UTC
+								</p>
+							</div>
+							<p className="mt-3 font-serif text-[clamp(64px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">
+								{compactMoney(summary.aum)}
+							</p>
+							<p
+								className={`mt-4 flex flex-wrap items-baseline gap-x-2 text-[22px] leading-tight sm:text-[25px] ${
+									(summary.sinceInceptionReturnPct ?? 0) >= 0
+										? "text-success"
+										: "text-destructive"
+								}`}
+							>
+								<span aria-hidden="true" className="font-serif">
+									↗
+								</span>
+								<strong className="font-semibold">
+									{pct(summary.sinceInceptionReturnPct)}
+								</strong>
+								<span className="text-muted-foreground">since first fill</span>
+							</p>
+							<p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
+								Cash plus open positions at market. This is the whole book —
+								investor capital, retained fees and distributions are all
+								included in the unit price.
+							</p>
 
-					<div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-						<span>Shareable stats card:</span>
-						<a
-							className="font-medium text-primary underline-offset-2 hover:underline"
-							href={`${cardOrigin}/card.png`}
-							target="_blank"
-							rel="noreferrer"
-						>
-							PNG
-						</a>
-						<span>·</span>
-						<a
-							className="font-medium text-primary underline-offset-2 hover:underline"
-							href={`${cardOrigin}/card.svg`}
-							target="_blank"
-							rel="noreferrer"
-						>
-							SVG
-						</a>
-						<span className="text-muted-foreground/70">
-							refreshes at most once a minute
-						</span>
-					</div>
-
-					<div className="mt-4">
-						<SectionCard
-							title="Growth of $1"
-							description={
-								granularity === "minute"
-									? "Growth of $1 — minute snapshots (last 24 hours)."
-									: granularity === "hourly"
-										? "Growth of $1 — hourly snapshots (last 7 days)."
-										: "Growth of $1 — indexed from the fund's daily snapshots."
-							}
-							actions={
-								<div className="flex items-center gap-2">
-									<Tabs
-										value={granularity}
-										onValueChange={(value) =>
-											changeGranularity(value as CapitalPerformanceGranularity)
+							<div className="mt-8">
+								<div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+									<div>
+										<h2 className="font-serif text-[26px] font-normal leading-none tracking-[-0.03em]">
+											Growth of $1
+										</h2>
+										<p className="mt-1.5 text-xs text-muted-foreground">
+											{granularity === "minute"
+												? "Minute snapshots — last 24 hours."
+												: granularity === "hourly"
+													? "Hourly snapshots — last 7 days."
+													: "Daily snapshots from the fund’s history."}
+										</p>
+									</div>
+									<div className="flex flex-wrap items-center gap-2">
+										<Tabs
+											value={granularity}
+											onValueChange={(value) =>
+												changeGranularity(
+													value as CapitalPerformanceGranularity,
+												)
+											}
+										>
+											<TabsList className="h-8">
+												<TabsTrigger value="minute" className="px-3 text-xs">
+													Minute (24h)
+												</TabsTrigger>
+												<TabsTrigger value="hourly" className="px-3 text-xs">
+													Hourly (7d)
+												</TabsTrigger>
+												<TabsTrigger value="daily" className="px-3 text-xs">
+													Daily
+												</TabsTrigger>
+											</TabsList>
+										</Tabs>
+										<Button
+											type="button"
+											variant={showDetails ? "secondary" : "outline"}
+											size="sm"
+											className="h-8 gap-1.5 px-2.5 text-xs"
+											aria-pressed={showDetails}
+											onClick={toggleDetails}
+										>
+											<TrendingUp className="size-3.5" />
+											Details
+										</Button>
+									</div>
+								</div>
+								{performanceLoading ? (
+									<div className="h-56 w-full animate-pulse rounded bg-muted" />
+								) : (
+									<Suspense
+										fallback={
+											<div className="h-56 w-full animate-pulse rounded bg-muted" />
 										}
 									>
-										<TabsList className="h-8">
-											<TabsTrigger value="minute" className="px-3 text-xs">
-												Minute (24h)
-											</TabsTrigger>
-											<TabsTrigger value="hourly" className="px-3 text-xs">
-												Hourly (7d)
-											</TabsTrigger>
-											<TabsTrigger value="daily" className="px-3 text-xs">
-												Daily
-											</TabsTrigger>
-										</TabsList>
-									</Tabs>
-									<Button
-										type="button"
-										variant={showDetails ? "secondary" : "outline"}
-										size="sm"
-										className="h-8 gap-1.5 px-2.5 text-xs"
-										aria-pressed={showDetails}
-										onClick={toggleDetails}
-									>
-										<TrendingUp className="size-3.5" />
-										Details
-									</Button>
+										<PerformanceChart
+											points={performance}
+											granularity={granularity}
+											showDetails={showDetails}
+										/>
+									</Suspense>
+								)}
+							</div>
+						</div>
+
+						<aside className="h-fit rounded-xl border border-border/80 bg-card p-6 shadow-[0_24px_50px_-44px_rgb(20_33_46/50%)]">
+							<div className="flex items-start justify-between gap-3">
+								<h2 className="font-serif text-[30px] font-normal leading-none tracking-[-0.03em]">
+									Fund pulse
+								</h2>
+								<span className="whitespace-nowrap rounded-full border border-border px-2 py-1 text-[8px] font-bold uppercase tracking-[0.11em] text-muted-foreground">
+									{summary.daysRunning ?? "—"}-day record
+								</span>
+							</div>
+							<div className="mt-5 grid grid-cols-2 gap-x-5 gap-y-5">
+								<DeskMetric
+									label="CAGR"
+									value={pct(summary.cagrSinceInceptionPct)}
+									hint={cagrHint}
+									toneClass={kpiBandTone(
+										summary.cagrSinceInceptionPct,
+										CAGR_BANDS,
+									)}
+								/>
+								<DeskMetric
+									label="Max drawdown"
+									value={pct(summary.maxDrawdownPct)}
+									hint="Peak to trough"
+								/>
+								<DeskMetric
+									label="Sharpe"
+									value={ratio(summary.sharpeSinceInception)}
+									hint={sharpeHint}
+									toneClass={kpiBandTone(
+										summary.sharpeSinceInception,
+										SHARPE_BANDS,
+									)}
+								/>
+								<DeskMetric
+									label="Calmar"
+									value={ratio(calmar)}
+									hint={calmarHint}
+									toneClass={kpiBandTone(calmar, CALMAR_BANDS)}
+								/>
+							</div>
+							<dl className="mt-5 border-t border-border pt-3 text-[12px]">
+								<div className="flex items-baseline justify-between gap-3 py-2">
+									<dt className="text-muted-foreground">Available cash</dt>
+									<dd className="tabular-nums">{money(summary.cash)}</dd>
 								</div>
-							}
-						>
-							{performanceLoading ? (
-								<div className="h-56 w-full animate-pulse rounded bg-muted" />
-							) : (
-								<Suspense
-									fallback={
-										<div className="h-56 w-full animate-pulse rounded bg-muted" />
-									}
-								>
-									<PerformanceChart
-										points={performance}
-										granularity={granularity}
-										showDetails={showDetails}
-									/>
-								</Suspense>
-							)}
-						</SectionCard>
+								<div className="flex items-baseline justify-between gap-3 py-2">
+									<dt className="text-muted-foreground">Capital deployed</dt>
+									<dd className="tabular-nums">
+										{money(summary.positionsValue)}
+									</dd>
+								</div>
+								<div className="flex items-baseline justify-between gap-3 py-2">
+									<dt className="text-muted-foreground">Retained fees</dt>
+									<dd className="tabular-nums text-success">
+										{money(summary.cumulativeFees)}
+									</dd>
+								</div>
+								<div className="flex items-baseline justify-between gap-3 py-2">
+									<dt className="text-muted-foreground">Amount invested</dt>
+									<dd className="tabular-nums">
+										{compactMoney(summary.investedCapital)}
+									</dd>
+								</div>
+								<div className="flex items-baseline justify-between gap-3 py-2">
+									<dt className="text-muted-foreground">Distributions</dt>
+									<dd className="tabular-nums">
+										{compactMoney(summary.cumulativePayouts)}
+									</dd>
+								</div>
+								<div className="flex items-baseline justify-between gap-3 py-2">
+									<dt className="text-muted-foreground">Growth of $1</dt>
+									<dd className="tabular-nums">
+										{money(summary.navPerUnit, 6)}
+									</dd>
+								</div>
+							</dl>
+							<div className="mt-4 border-t border-border pt-4 text-[10px] leading-4 text-muted-foreground">
+								<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+									Shareable card:{" "}
+									<a
+										className="font-bold text-primary underline-offset-2 hover:underline"
+										href={`${cardOrigin}/card.png`}
+										target="_blank"
+										rel="noreferrer"
+									>
+										PNG
+									</a>{" "}
+									·{" "}
+									<a
+										className="font-bold text-primary underline-offset-2 hover:underline"
+										href={`${cardOrigin}/card.svg`}
+										target="_blank"
+										rel="noreferrer"
+									>
+										SVG
+									</a>
+								</div>
+								<p className="mt-0.5">Refreshes at most once a minute.</p>
+							</div>
+						</aside>
 					</div>
 				</>
 			) : null}
@@ -830,7 +877,7 @@ function DeskBook({ book }: { book: Book }) {
 										<div
 											// Draft rows have no stable id; the index is the identity.
 											key={`contact-${index}`}
-											className="grid grid-cols-1 gap-2 rounded-md border border-border/40 p-2 sm:grid-cols-2 lg:grid-cols-[1fr_150px_auto]"
+											className="flex items-center gap-2 rounded-md border border-border/40 p-2"
 										>
 											<NumberInput
 												group={false}
@@ -846,32 +893,6 @@ function DeskBook({ book }: { book: Book }) {
 													)
 												}
 											/>
-											<Select
-												value={contact.role}
-												onValueChange={(value) =>
-													setInvestorContacts((current) =>
-														current.map((row, rowIndex) =>
-															rowIndex === index
-																? {
-																		...row,
-																		role: value as CapitalContactRole,
-																	}
-																: row,
-														),
-													)
-												}
-											>
-												<SelectTrigger className="w-full">
-													<SelectValue />
-												</SelectTrigger>
-												<SelectContent>
-													{CONTACT_ROLES.map((role) => (
-														<SelectItem key={role.value} value={role.value}>
-															{role.label}
-														</SelectItem>
-													))}
-												</SelectContent>
-											</Select>
 											<Button
 												variant="ghost"
 												size="icon"
@@ -1075,7 +1096,7 @@ function DeskBook({ book }: { book: Book }) {
 				</SectionCard>
 				<SectionCard
 					title="Investor contacts"
-					description="Grant a user admin or read-only access to an investor's portfolio. Contacts see that portfolio on their own portfolio page."
+					description="Anyone added to an investor can manage it and request everything. They can turn their own daily digest off in Portfolio."
 				>
 					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 						<div className="space-y-1">
@@ -1104,26 +1125,6 @@ function DeskBook({ book }: { book: Book }) {
 								value={contactTornId}
 								onValueChange={setContactTornId}
 							/>
-						</div>
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">Role</Label>
-							<Select
-								value={contactRole}
-								onValueChange={(value) =>
-									setContactRole(value as CapitalContactRole)
-								}
-							>
-								<SelectTrigger className="w-full">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{CONTACT_ROLES.map((role) => (
-										<SelectItem key={role.value} value={role.value}>
-											{role.label}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
 						</div>
 						<div className="flex items-end">
 							<Button
@@ -1160,10 +1161,6 @@ function DeskBook({ book }: { book: Book }) {
 															(contact.tornId
 																? `Torn #${contact.tornId}`
 																: `Discord ${contact.discordId}`)}
-														<span className="text-muted-foreground">
-															{" "}
-															· {contact.role}
-														</span>
 													</span>
 													<Button
 														variant="ghost"

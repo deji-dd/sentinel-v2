@@ -81,60 +81,29 @@ function signedPct(value: number): string {
 	return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
-function linkFor(book: CapitalBook): string {
-	return book === "paper" ? PAPER_DESK_URL : PORTFOLIO_URL;
+function linkFor(book: CapitalBook, investorId?: string): string {
+	if (book === "paper") return PAPER_DESK_URL;
+	return investorId
+		? `${PORTFOLIO_URL}?investorId=${encodeURIComponent(investorId)}`
+		: PORTFOLIO_URL;
 }
 
-/**
- * Resolves the Discord snowflake to DM for one investor.
- *
- * Precedence: explicit capital_access link, primary contact, the tornUsers
- * cache (populated by the API's resolver), then a live Torn API lookup. The
- * paper book has no real recipients — simulations go to the owner so the whole
- * path can be exercised safely.
- */
-async function resolveRecipient(
-	book: CapitalBook,
-	investor: InvestorRow,
+function portfolioField(investor: InvestorRow): CapitalAlertField {
+	return { name: "Portfolio", value: investor.displayName, inline: false };
+}
+
+/** Resolves a Torn identity to a Discord snowflake, cache first then Torn. */
+async function discordForTornId(
+	tornId: number,
+	fallbackName: string,
 ): Promise<string | null> {
-	if (book === "paper") {
-		return process.env.DISCORD_USER_ID?.trim() || null;
-	}
-
-	const [access] = await db
-		.select({ discordId: capitalAccess.discordId })
-		.from(capitalAccess)
-		.where(
-			and(
-				eq(capitalAccess.book, "live"),
-				eq(capitalAccess.investorId, investor.id),
-			),
-		)
-		.limit(1);
-	if (access?.discordId) return access.discordId;
-
-	const [contact] = await db
-		.select({ discordId: capitalInvestorContacts.discordId })
-		.from(capitalInvestorContacts)
-		.where(
-			and(
-				eq(capitalInvestorContacts.book, "live"),
-				eq(capitalInvestorContacts.investorId, investor.id),
-				eq(capitalInvestorContacts.role, "primary"),
-			),
-		)
-		.limit(1);
-	if (contact?.discordId) return contact.discordId;
-
-	if (!investor.tornId) return null;
-
 	const [cached] = await db
 		.select({
 			discordId: tornUsers.discordId,
 			updatedAt: tornUsers.updatedAt,
 		})
 		.from(tornUsers)
-		.where(eq(tornUsers.tornId, investor.tornId))
+		.where(eq(tornUsers.tornId, tornId))
 		.limit(1);
 	if (
 		cached?.discordId &&
@@ -153,7 +122,7 @@ async function resolveRecipient(
 					userId: key.userId,
 					queryParams: {
 						selections: ["discord", "profile"],
-						id: investor.tornId as number,
+						id: tornId,
 					},
 				}),
 		);
@@ -165,10 +134,8 @@ async function resolveRecipient(
 		};
 		const discordId =
 			response?.discord?.discordID || response?.discord?.discord_id || null;
-		const profileId =
-			response?.profile?.id ?? response?.player_id ?? investor.tornId;
-		const name =
-			response?.profile?.name ?? response?.name ?? investor.displayName;
+		const profileId = response?.profile?.id ?? response?.player_id ?? tornId;
+		const name = response?.profile?.name ?? response?.name ?? fallbackName;
 		if (discordId) {
 			// Clear a stale mapping for a different Torn player before writing.
 			await db
@@ -186,10 +153,82 @@ async function resolveRecipient(
 		return discordId;
 	} catch (error) {
 		logger.warn(
-			`Could not resolve Discord ID for Torn ${investor.tornId}: ${error instanceof Error ? error.message : String(error)}`,
+			`Could not resolve Discord ID for Torn ${tornId}: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		return cached?.discordId ?? null;
 	}
+}
+
+/**
+ * Resolves every Discord recipient for one portfolio.
+ *
+ * Anyone added to an investor is a full-access peer and gets an alert; there
+ * is no primary/admin/viewer contact distinction. Explicit non-viewer access
+ * rows, the investor's own Torn identity and the operator owner are included
+ * too, then the list is de-duplicated. Torn identities go through the cache
+ * and then a live API lookup. Paper has no real recipients, so it goes to the
+ * owner.
+ */
+async function resolveRecipients(
+	book: CapitalBook,
+	investor: InvestorRow,
+): Promise<string[]> {
+	if (book === "paper") {
+		return process.env.DISCORD_USER_ID?.trim()
+			? [process.env.DISCORD_USER_ID.trim() as string]
+			: [];
+	}
+
+	const recipientIds = new Set<string>();
+	const addTornIdentity = async (tornId: number): Promise<void> => {
+		const resolved = await discordForTornId(tornId, investor.displayName);
+		if (resolved) recipientIds.add(resolved);
+	};
+
+	const contacts = await db
+		.select({
+			discordId: capitalInvestorContacts.discordId,
+			tornId: capitalInvestorContacts.tornId,
+		})
+		.from(capitalInvestorContacts)
+		.where(
+			and(
+				eq(capitalInvestorContacts.book, "live"),
+				eq(capitalInvestorContacts.investorId, investor.id),
+			),
+		)
+		.orderBy(capitalInvestorContacts.createdAt);
+	for (const contact of contacts) {
+		if (contact.discordId) recipientIds.add(contact.discordId);
+		else if (contact.tornId) await addTornIdentity(contact.tornId);
+	}
+
+	const accessRows = await db
+		.select({
+			discordId: capitalAccess.discordId,
+			tornId: capitalAccess.tornId,
+		})
+		.from(capitalAccess)
+		.where(
+			and(
+				eq(capitalAccess.book, "live"),
+				eq(capitalAccess.investorId, investor.id),
+				inArray(capitalAccess.role, ["investor", "admin"]),
+			),
+		)
+		.orderBy(capitalAccess.createdAt);
+	for (const access of accessRows) {
+		if (access.discordId) recipientIds.add(access.discordId);
+		else if (access.tornId) await addTornIdentity(access.tornId);
+	}
+
+	if (investor.kind === "operator") {
+		const ownerDiscordId = process.env.DISCORD_USER_ID?.trim();
+		if (ownerDiscordId) recipientIds.add(ownerDiscordId);
+	}
+	if (investor.tornId) await addTornIdentity(investor.tornId);
+
+	return [...recipientIds];
 }
 
 /** Emits payout due/paid notices for obligations created or settled recently. */
@@ -224,7 +263,7 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 			investor,
 		]),
 	);
-	const recipients = new Map<string, string | null>();
+	const recipients = new Map<string, string[]>();
 	let emitted = 0;
 
 	for (const obligation of obligations) {
@@ -247,14 +286,11 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 			["due", "unfunded"].includes(obligation.status);
 		if (!isPaid && !isDue) continue;
 
-		const preferences = await getCapitalAlertPreferences(investor.id);
-		if (!preferences.payoutsEnabled) continue;
-
 		if (!recipients.has(investor.id)) {
-			recipients.set(investor.id, await resolveRecipient(book, investor));
+			recipients.set(investor.id, await resolveRecipients(book, investor));
 		}
-		const recipientDiscordId = recipients.get(investor.id);
-		if (!recipientDiscordId) continue;
+		const recipientDiscordIds = recipients.get(investor.id) ?? [];
+		if (recipientDiscordIds.length === 0) continue;
 
 		const reinvested =
 			obligation.paidBy === "system:reinvest" ||
@@ -271,47 +307,55 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 				: `Your ${obligation.frequency} distribution has been marked paid.`
 			: `Your ${obligation.frequency} distribution is ready. The owner has been notified to send it.`;
 
-		broadcast({
-			recipientDiscordId,
-			investorId: investor.id,
-			book,
-			kind,
-			title,
-			body,
-			fields: [
-				{
-					name: "Type",
-					value: reinvested ? "Reinvested" : "Cash",
-					inline: true,
-				},
-				{
-					name: "Gross",
-					value: `$${formatMoney(parseMoney(obligation.grossAmount))}`,
-					inline: true,
-				},
-				{
-					name: "Fee",
-					value: `$${formatMoney(parseMoney(obligation.feeAmount))}`,
-					inline: true,
-				},
-				...(parseMoney(obligation.roundingAmount) > 0n
-					? [
-							{
-								name: "Rounding to operator",
-								value: `$${formatMoney(parseMoney(obligation.roundingAmount))}`,
-								inline: true,
-							},
-						]
-					: []),
-				{
-					name: "Net",
-					value: `$${formatMoney(parseMoney(obligation.netAmount))}`,
-					inline: true,
-				},
-			],
-			link: linkFor(book),
-		});
-		emitted++;
+		for (const recipientDiscordId of recipientDiscordIds) {
+			const preferences = await getCapitalAlertPreferences(
+				investor.id,
+				recipientDiscordId,
+			);
+			if (!preferences.payoutsEnabled) continue;
+			broadcast({
+				recipientDiscordId,
+				investorId: investor.id,
+				book,
+				kind,
+				title,
+				body,
+				fields: [
+					portfolioField(investor),
+					{
+						name: "Type",
+						value: reinvested ? "Reinvested" : "Cash",
+						inline: true,
+					},
+					{
+						name: "Gross",
+						value: `$${formatMoney(parseMoney(obligation.grossAmount))}`,
+						inline: true,
+					},
+					{
+						name: "Fee",
+						value: `$${formatMoney(parseMoney(obligation.feeAmount))}`,
+						inline: true,
+					},
+					...(parseMoney(obligation.roundingAmount) > 0n
+						? [
+								{
+									name: "Rounding to operator",
+									value: `$${formatMoney(parseMoney(obligation.roundingAmount))}`,
+									inline: true,
+								},
+							]
+						: []),
+					{
+						name: "Net",
+						value: `$${formatMoney(parseMoney(obligation.netAmount))}`,
+						inline: true,
+					},
+				],
+				link: linkFor(book, investor.id),
+			});
+			emitted++;
+		}
 	}
 
 	await upsertWorkerState({
@@ -407,9 +451,7 @@ async function runReturnAlerts(now: Date): Promise<void> {
 			const currentReturn = metrics.totalReturnPct;
 			if (currentReturn === null) continue;
 
-			const preferences = await getCapitalAlertPreferences(investor.id);
-			if (!preferences.returnEnabled) continue;
-
+			const recipientDiscordIds = await resolveRecipients(book, investor);
 			const prior = states[investor.id] ?? { lastReturnPct: null, fired: [] };
 			const fired = new Set(prior.fired);
 			for (const level of RETURN_MILESTONES) {
@@ -424,29 +466,35 @@ async function runReturnAlerts(now: Date): Promise<void> {
 				if (!crossed || fired.has(level)) continue;
 				fired.add(level);
 
-				const recipientDiscordId = await resolveRecipient(book, investor);
-				if (!recipientDiscordId) continue;
-				broadcast({
-					recipientDiscordId,
-					investorId: investor.id,
-					book,
-					kind: "return",
-					title: `Your total return ${level > 0 ? "reached" : "fell to"} ${level}%`,
-					body: `Your portfolio's total return has ${level > 0 ? "risen above" : "fallen below"} ${level}%.`,
-					fields: [
-						{
-							name: "Total return",
-							value: signedPct(currentReturn),
-							inline: true,
-						},
-						{
-							name: "Days invested",
-							value: String(metrics.daysInvested ?? 0),
-							inline: true,
-						},
-					],
-					link: linkFor(book),
-				});
+				for (const recipientDiscordId of recipientDiscordIds) {
+					const preferences = await getCapitalAlertPreferences(
+						investor.id,
+						recipientDiscordId,
+					);
+					if (!preferences.returnEnabled) continue;
+					broadcast({
+						recipientDiscordId,
+						investorId: investor.id,
+						book,
+						kind: "return",
+						title: `Your total return ${level > 0 ? "reached" : "fell to"} ${level}%`,
+						body: `Your portfolio's total return has ${level > 0 ? "risen above" : "fallen below"} ${level}%.`,
+						fields: [
+							portfolioField(investor),
+							{
+								name: "Total return",
+								value: signedPct(currentReturn),
+								inline: true,
+							},
+							{
+								name: "Days invested",
+								value: String(metrics.daysInvested ?? 0),
+								inline: true,
+							},
+						],
+						link: linkFor(book, investor.id),
+					});
+				}
 			}
 			states[investor.id] = { lastReturnPct: currentReturn, fired: [...fired] };
 			changed = true;
@@ -490,9 +538,7 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 			price: position.price,
 		})),
 	});
-	const investors = (await getCapitalInvestors(book)).filter(
-		(investor) => investor.kind !== "operator",
-	);
+	const investors = await getCapitalInvestors(book);
 	let sent = 0;
 
 	if (investors.length > 0) {
@@ -544,9 +590,6 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 			const investorLots = byInvestor.get(investor.id) ?? [];
 			if (investorLots.length === 0) continue;
 
-			const preferences = await getCapitalAlertPreferences(investor.id);
-			if (!preferences.digestEnabled) continue;
-
 			const principal = investorLots.reduce(
 				(total, lot) => total + parseMoney(lot.principal),
 				0n,
@@ -591,10 +634,11 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 				}),
 			);
 			const xirr = computeXirr(flows);
-			const recipientDiscordId = await resolveRecipient(book, investor);
-			if (!recipientDiscordId) continue;
+			const recipientDiscordIds = await resolveRecipients(book, investor);
+			if (recipientDiscordIds.length === 0) continue;
 
 			const fields: CapitalAlertField[] = [
+				portfolioField(investor),
 				{
 					name: "Unit price",
 					value: `$${formatNavPerUnit(nav.navPerUnit)}`,
@@ -639,17 +683,24 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 				},
 			];
 
-			broadcast({
-				recipientDiscordId,
-				investorId: investor.id,
-				book,
-				kind: "digest",
-				title: "Your daily portfolio digest",
-				body: `A snapshot of your ${book === "paper" ? "simulated " : ""}investment in the fund.`,
-				fields,
-				link: linkFor(book),
-			});
-			sent++;
+			for (const recipientDiscordId of recipientDiscordIds) {
+				const preferences = await getCapitalAlertPreferences(
+					investor.id,
+					recipientDiscordId,
+				);
+				if (!preferences.digestEnabled) continue;
+				broadcast({
+					recipientDiscordId,
+					investorId: investor.id,
+					book,
+					kind: "digest",
+					title: "Your daily portfolio digest",
+					body: `A snapshot of your ${book === "paper" ? "simulated " : ""}investment in the fund.`,
+					fields,
+					link: linkFor(book, investor.id),
+				});
+				sent++;
+			}
 		}
 	}
 
@@ -661,7 +712,7 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 	});
 }
 
-/** Runs the opt-in investor digest for the operating books, isolated per book. */
+/** Runs the default-on investor digest for the operating books, isolated per book. */
 export async function runCapitalInvestorDigests(
 	now = new Date(),
 ): Promise<void> {

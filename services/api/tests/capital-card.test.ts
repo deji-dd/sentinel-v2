@@ -59,12 +59,19 @@ describe("capital stats card", () => {
 	test("escapes user text and renders every public metric", () => {
 		const svg = renderCapitalStatsCard({ summary, performance });
 		expect(svg.startsWith("<svg")).toBe(true);
-		expect(svg).toContain('BLASTED &amp; <tspan fill="#3581f6">STOCKS</tspan>');
+		expect(svg).toContain(
+			'font-size="30" font-weight="400" letter-spacing="-1">Blasted &amp;</text>',
+		);
+		expect(svg).toContain(
+			'fill="#08765d" font-family="DejaVu Serif, Georgia, serif" font-size="30" font-weight="400" letter-spacing="-1">Stocks<tspan fill="#b3884a">.</tspan></text>',
+		);
 		expect(svg).toContain("$1.034200");
 		expect(svg).toContain("GROWTH OF $1");
 		expect(svg).toContain("+3.42%");
 		expect(svg).toContain("+3.59%");
-		expect(svg).toContain('font-size="48" font-weight="800">+3.59%</text>');
+		expect(svg).toContain(
+			'font-family="DejaVu Serif, Georgia, serif" font-size="64" font-weight="400" letter-spacing="-1.5">+3.59%</text>',
+		);
 		expect(svg).toContain("1.05%");
 		expect(svg).toContain("5.60");
 		expect(svg).toContain("12");
@@ -79,14 +86,11 @@ describe("capital stats card", () => {
 	});
 
 	test("draws the unit-price sparkline only with enough history", () => {
-		expect(renderCapitalStatsCard({ summary })).not.toContain(
-			'stroke="#38bdf8"',
-		);
+		expect(renderCapitalStatsCard({ summary })).not.toContain("Dec 13");
 		expect(
 			renderCapitalStatsCard({ summary, performance: performance.slice(0, 1) }),
-		).not.toContain('stroke="#38bdf8"');
+		).not.toContain("Dec 13");
 		const svg = renderCapitalStatsCard({ summary, performance });
-		expect(svg).toContain('stroke="#38bdf8"');
 		expect(svg).toContain("Dec 13");
 		expect(svg).toContain("Dec 15 · daily");
 	});
@@ -123,22 +127,22 @@ describe("capital stats card", () => {
 		expect(svg).toContain("+3.59%");
 	});
 
-	test("colours the trailing wordmark word with the theme primary", () => {
-		const dark = renderCapitalStatsCard({ summary });
+	test("colours the trailing wordmark word and its gold full stop", () => {
+		const dark = renderCapitalStatsCard({ summary, theme: "dark" });
 		expect(dark).toContain(
-			'BLASTED &amp; <tspan fill="#3581f6">STOCKS</tspan>',
+			'fill="#73c6b1" font-family="DejaVu Serif, Georgia, serif" font-size="30" font-weight="400" letter-spacing="-1">Stocks<tspan fill="#d5ad6f">.</tspan></text>',
 		);
 
 		const light = renderCapitalStatsCard({ summary, theme: "light" });
 		expect(light).toContain(
-			'BLASTED &amp; <tspan fill="#146ae3">STOCKS</tspan>',
+			'fill="#08765d" font-family="DejaVu Serif, Georgia, serif" font-size="30" font-weight="400" letter-spacing="-1">Stocks<tspan fill="#b3884a">.</tspan></text>',
 		);
 
 		const singleWord = renderCapitalStatsCard({
 			summary: { ...summary, displayName: "Blasted" },
 		});
 		expect(singleWord).toContain(
-			'fill="#e5e7eb" font-size="24" font-weight="800" letter-spacing="2.5">BLASTED</text>',
+			'fill="#14212e" font-family="DejaVu Serif, Georgia, serif" font-size="30" font-weight="400" letter-spacing="-1">Blasted<tspan fill="#b3884a">.</tspan></text>',
 		);
 	});
 

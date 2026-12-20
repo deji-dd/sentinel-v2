@@ -18,6 +18,7 @@ import {
 	capitalTransactions,
 	db,
 	eq,
+	getCapitalAlertPreferences,
 	inArray,
 	resetCapitalPaperBook,
 	updateCapitalConfig,
@@ -397,7 +398,6 @@ describe("capital API", () => {
 					book: "live",
 					investorId: faction.id,
 					tornId,
-					role: "admin",
 				})
 				.returning();
 			contactId = contact?.id ?? null;
@@ -484,7 +484,7 @@ describe("capital API", () => {
 		}
 	});
 
-	test("a faction admin can withdraw from faction lots but a viewer cannot", async () => {
+	test("a faction contact can withdraw from faction lots", async () => {
 		const suffix = crypto.randomUUID().slice(0, 8);
 		const tornId = 8_000_000 + Math.floor(Math.random() * 900_000);
 		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
@@ -532,7 +532,6 @@ describe("capital API", () => {
 					book: "live",
 					investorId: faction.id,
 					tornId,
-					role: "admin",
 				})
 				.returning();
 			contactId = contact?.id ?? null;
@@ -562,24 +561,6 @@ describe("capital API", () => {
 				}),
 			);
 			expect(asAdmin.status).toBe(200);
-
-			if (contactId) {
-				await db
-					.update(capitalInvestorContacts)
-					.set({ role: "viewer" })
-					.where(eq(capitalInvestorContacts.id, contactId));
-			}
-			const asViewer = await app.handle(
-				new Request("http://localhost/v2/capital/me/withdrawals/quote", {
-					method: "POST",
-					headers: {
-						...cookieFor(session.id),
-						"content-type": "application/json",
-					},
-					body: JSON.stringify({ investmentId: lotId }),
-				}),
-			);
-			expect(asViewer.status).toBe(403);
 		} finally {
 			if (lotId) {
 				await db
@@ -610,7 +591,7 @@ describe("capital API", () => {
 		}
 	});
 
-	test("a viewer cannot act on a portfolio using a role from another", async () => {
+	test("a contact can manage every portfolio they are linked to", async () => {
 		const suffix = crypto.randomUUID().slice(0, 8);
 		const tornId = 8_000_000 + Math.floor(Math.random() * 900_000);
 		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
@@ -643,8 +624,8 @@ describe("capital API", () => {
 			if (!session) throw new Error("session fixture failed");
 			createdSessionId = session.id;
 
-			// The account owns a personal investor (role investor) and is only a
-			// viewer on the faction portfolio.
+			// The account owns a personal investor and is a contact on the
+			// faction portfolio. Both are full-access relationships now.
 			const [personal] = await db
 				.insert(capitalInvestors)
 				.values({
@@ -672,7 +653,6 @@ describe("capital API", () => {
 					book: "live",
 					investorId: faction.id,
 					tornId,
-					role: "viewer",
 				})
 				.returning();
 			contactId = contact?.id ?? null;
@@ -709,10 +689,8 @@ describe("capital API", () => {
 					}),
 				);
 
-			// The personal lot proves the account's overall role is "investor"…
 			expect((await quote(personalLotId ?? "")).status).toBe(200);
-			// …but it must not carry over to the portfolio where it is a viewer.
-			expect((await quote(factionLotId ?? "")).status).toBe(403);
+			expect((await quote(factionLotId ?? "")).status).toBe(200);
 
 			const read = await app.handle(
 				new Request(
@@ -734,7 +712,7 @@ describe("capital API", () => {
 					}),
 				}),
 			);
-			expect(write.status).toBe(403);
+			expect(write.status).toBe(200);
 		} finally {
 			if (personalLotId) {
 				await db
@@ -776,7 +754,7 @@ describe("capital API", () => {
 		}
 	});
 
-	test("creating a faction investor records multiple admin contacts", async () => {
+	test("creating a faction investor records every contact with full access", async () => {
 		if (!sessionId) throw new Error("No session fixture.");
 		const suffix = crypto.randomUUID().slice(0, 8);
 		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
@@ -796,11 +774,10 @@ describe("capital API", () => {
 						displayName: `Faction investor ${suffix}`,
 						factionId,
 						contacts: [
-							{ tornId: adminTornId, name: "Admin One", role: "admin" },
+							{ tornId: adminTornId, name: "Contact One" },
 							{
 								tornId: viewerTornId,
-								discordId: `viewer-${suffix}`,
-								role: "viewer",
+								discordId: `contact-${suffix}`,
 							},
 						],
 					}),
@@ -815,13 +792,10 @@ describe("capital API", () => {
 			expect(body.investor.factionId).toBe(factionId);
 
 			const contacts = await db
-				.select({ role: capitalInvestorContacts.role })
+				.select({ id: capitalInvestorContacts.id })
 				.from(capitalInvestorContacts)
 				.where(eq(capitalInvestorContacts.investorId, body.investor.id));
-			expect(contacts.map((contact) => contact.role).sort()).toEqual([
-				"admin",
-				"viewer",
-			]);
+			expect(contacts).toHaveLength(2);
 		} finally {
 			if (investorId) {
 				await db
@@ -1388,7 +1362,7 @@ describe("capital API", () => {
 			};
 			expect(body.preferences.payoutsEnabled).toBe(true);
 			expect(body.preferences.returnEnabled).toBe(true);
-			expect(body.preferences.digestEnabled).toBe(false);
+			expect(body.preferences.digestEnabled).toBe(true);
 			expect(body.delivery?.dmClosed).toBe(true);
 
 			const updated = await app.handle(
@@ -1398,7 +1372,7 @@ describe("capital API", () => {
 						...cookieFor(session!.id),
 						"content-type": "application/json",
 					},
-					body: JSON.stringify({ returnEnabled: false, digestEnabled: true }),
+					body: JSON.stringify({ returnEnabled: false, digestEnabled: false }),
 				}),
 			);
 			expect(updated.status).toBe(200);
@@ -1411,7 +1385,13 @@ describe("capital API", () => {
 			};
 			expect(changed.preferences.payoutsEnabled).toBe(true);
 			expect(changed.preferences.returnEnabled).toBe(false);
-			expect(changed.preferences.digestEnabled).toBe(true);
+			expect(changed.preferences.digestEnabled).toBe(false);
+
+			const otherRecipient = await getCapitalAlertPreferences(
+				investor.id,
+				`another-recipient-${suffix}`,
+			);
+			expect(otherRecipient.digestEnabled).toBe(true);
 		} finally {
 			await db
 				.delete(capitalAccess)

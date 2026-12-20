@@ -1,5 +1,5 @@
-import { Menu, Moon, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Menu } from "lucide-react";
+import { useState } from "react";
 
 import {
 	Button,
@@ -23,36 +23,18 @@ export function isOwnerRole(role: string | null | undefined): boolean {
 	return role === "owner" || role === "admin";
 }
 
-function ThemeToggle() {
-	const [light, setLight] = useState(
-		() => document.documentElement.getAttribute("data-theme") === "light",
-	);
-	useEffect(() => {
-		const theme = light ? "light" : "dark";
-		document.documentElement.classList.toggle("dark", !light);
-		document.documentElement.setAttribute("data-theme", theme);
-		localStorage.setItem("sentinel-theme", theme);
-	}, [light]);
-	return (
-		<Button
-			type="button"
-			variant="outline"
-			size="icon"
-			onClick={() => setLight((value) => !value)}
-			aria-label="Toggle theme"
-		>
-			{light ? <Moon className="size-4" /> : <Sun className="size-4" />}
-		</Button>
-	);
-}
-
 function linkClass(active: boolean, mobile = false): string {
 	const base = mobile
-		? "flex w-full items-center rounded-lg px-3 py-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-		: "rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-primary/60";
+		? "flex w-full items-center rounded-md px-3 py-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+		: "relative flex h-[68px] items-center text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-primary/60";
+	if (mobile) {
+		return active
+			? `${base} bg-primary/10 text-primary`
+			: `${base} text-muted-foreground hover:bg-accent hover:text-foreground`;
+	}
 	return active
-		? `${base} bg-primary/10 text-primary`
-		: `${base} text-muted-foreground hover:bg-accent hover:text-foreground`;
+		? `${base} text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary`
+		: `${base} text-muted-foreground hover:text-foreground`;
 }
 
 export function App() {
@@ -78,15 +60,24 @@ export function App() {
 
 	return (
 		<div className="min-h-dvh bg-background text-foreground">
-			<header className="border-b border-border/60 bg-background/80 backdrop-blur">
-				<div className="mx-auto flex w-full max-w-7xl items-center gap-2 px-4 py-3 sm:px-6 lg:px-8">
+			<header className="border-b border-border bg-background/95 backdrop-blur">
+				<div className="mx-auto flex h-[68px] w-full max-w-7xl items-center gap-8 px-4 sm:px-6 lg:px-8">
 					<a
 						href="#/"
-						className="mr-2 shrink-0 text-[13px] font-semibold uppercase tracking-[0.22em]"
+						aria-label="Blasted Stocks — home"
+						className="flex shrink-0 items-center"
 					>
-						Blasted <span className="text-primary">Stocks</span>
+						<span
+							aria-hidden="true"
+							className="flex flex-col font-serif text-[22px] font-medium leading-[0.78] tracking-[-0.04em]"
+						>
+							<span>Blasted</span>
+							<span className="text-primary">
+								Stocks<span className="text-[#b3884a]">.</span>
+							</span>
+						</span>
 					</a>
-					<nav className="ml-2 hidden flex-1 items-center gap-1 md:flex">
+					<nav className="hidden h-full flex-1 items-center gap-8 md:flex">
 						{links.map((link) => (
 							<a
 								key={link.href}
@@ -99,7 +90,6 @@ export function App() {
 						))}
 					</nav>
 					<div className="ml-auto flex shrink-0 items-center gap-2">
-						<ThemeToggle />
 						{user ? (
 							<>
 								<span className="hidden max-w-36 truncate text-xs text-muted-foreground lg:inline">

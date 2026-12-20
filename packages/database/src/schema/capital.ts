@@ -9,6 +9,7 @@ import {
 	jsonb,
 	numeric,
 	pgTable,
+	primaryKey,
 	text,
 	timestamp,
 	uniqueIndex,
@@ -241,11 +242,6 @@ export const capitalInvestorContacts = pgTable(
 		tornId: integer("torn_id"),
 		discordId: text("discord_id"),
 		name: text("name"),
-		/**
-		 * `primary` receives notifications and manages the portfolio; `admin`
-		 * manages it too; `viewer` gets read access only.
-		 */
-		role: text("role").default("viewer").notNull(),
 		createdAt,
 	},
 	(table) => [
@@ -259,22 +255,35 @@ export type CapitalInvestorContactRow =
 export type NewCapitalInvestorContactRow =
 	typeof capitalInvestorContacts.$inferInsert;
 
-/** Per-investor notification preferences, edited from `/portfolio`. */
-export const capitalAlertPreferences = pgTable("capital_alert_preferences", {
-	investorId: text("investor_id")
-		.primaryKey()
-		.references(() => capitalInvestors.id, { onDelete: "cascade" }),
-	payoutsEnabled: boolean("payouts_enabled").default(true).notNull(),
-	/**
-	 * Total-return milestone preference. The column keeps its historical name
-	 * from migration 0089; the API exposes it as `returnEnabled`.
-	 */
-	aprEnabled: boolean("apr_enabled").default(true).notNull(),
-	/** Opt-in daily DM summarizing the investor's own position. */
-	digestEnabled: boolean("digest_enabled").default(false).notNull(),
-	createdAt,
-	updatedAt,
-});
+/**
+ * Per-recipient notification preferences, edited from `/portfolio`.
+ *
+ * One row per investor and Discord recipient: everyone with access to a
+ * portfolio controls their own notices. Missing rows use all-on defaults, so
+ * digest delivery is opt-out rather than opt-in.
+ */
+export const capitalAlertPreferences = pgTable(
+	"capital_alert_subscriptions",
+	{
+		investorId: text("investor_id")
+			.notNull()
+			.references(() => capitalInvestors.id, { onDelete: "cascade" }),
+		discordId: text("discord_id").notNull(),
+		payoutsEnabled: boolean("payouts_enabled").default(true).notNull(),
+		/**
+		 * Total-return milestone preference. The column keeps its historical name
+		 * from migration 0089; the API exposes it as `returnEnabled`.
+		 */
+		aprEnabled: boolean("apr_enabled").default(true).notNull(),
+		digestEnabled: boolean("digest_enabled").default(true).notNull(),
+		createdAt,
+		updatedAt,
+	},
+	(table) => [
+		primaryKey({ columns: [table.investorId, table.discordId] }),
+		index("capital_alert_subscriptions_investor_idx").on(table.investorId),
+	],
+);
 
 export type CapitalAlertPreferencesRow =
 	typeof capitalAlertPreferences.$inferSelect;

@@ -49,14 +49,6 @@ function normalizeAccessRole(role: string): CapitalAccessRole {
 	return role === "admin" || role === "investor" ? role : "viewer";
 }
 
-/**
- * A contact's access follows their contact role: the notification recipient
- * and listed admins manage the portfolio, viewers can only read it.
- */
-function contactAccessRole(role: string): CapitalAccessRole {
-	return role === "primary" || role === "admin" ? "admin" : "viewer";
-}
-
 function isPlatformAdmin(user: AuthUser, ownerDiscordId: string): boolean {
 	if (user.role === "owner" || user.role === "admin") return true;
 	return Boolean(ownerDiscordId) && user.discordId === ownerDiscordId;
@@ -118,7 +110,7 @@ export async function resolveCapitalAccess(
 		}
 	}
 
-	// 2. Contact links: a faction's admins see that faction's portfolio.
+	// 2. Contact links: anyone added to a portfolio gets full access.
 	const identityConditions = [];
 	if (tornId) {
 		identityConditions.push(eq(capitalInvestorContacts.tornId, tornId));
@@ -130,10 +122,7 @@ export async function resolveCapitalAccess(
 	}
 	if (identityConditions.length > 0) {
 		const contacts = await db
-			.select({
-				investorId: capitalInvestorContacts.investorId,
-				role: capitalInvestorContacts.role,
-			})
+			.select({ investorId: capitalInvestorContacts.investorId })
 			.from(capitalInvestorContacts)
 			.innerJoin(
 				capitalInvestors,
@@ -147,7 +136,7 @@ export async function resolveCapitalAccess(
 				),
 			);
 		for (const contact of contacts) {
-			addPortfolio(contact.investorId, contactAccessRole(contact.role));
+			addPortfolio(contact.investorId, "admin");
 		}
 	}
 

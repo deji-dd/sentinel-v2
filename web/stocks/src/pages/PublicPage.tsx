@@ -3,7 +3,7 @@ import {
 	type CapitalPublicOverview,
 } from "@sentinel/schemas";
 import { ArrowUpRight, TrendingUp } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
 // Lazy: pull in recharts; keep it out of the initial bundle.
 const PerformanceChart = lazy(() =>
@@ -15,11 +15,11 @@ import {
 	Button,
 	EmptyState,
 	ErrorBanner,
+	HelpTip,
 	PageHeader,
 	PageShell,
 	SectionCard,
 	Spinner,
-	StatCard,
 	Table,
 	TableBody,
 	TableCell,
@@ -42,7 +42,6 @@ import {
 	tctDate,
 } from "../lib/api";
 import {
-	CAGR_BANDS,
 	CALMAR_BANDS,
 	calmarDisplay,
 	kpiBandTone,
@@ -58,13 +57,45 @@ import {
 
 type Book = "live" | "paper";
 
+function FundMetric({
+	label,
+	value,
+	hint,
+	toneClass,
+	help,
+}: {
+	label: string;
+	value: string;
+	hint?: string;
+	toneClass?: string;
+	help?: ReactNode;
+}) {
+	return (
+		<div>
+			<div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+				{label}
+				{help ? <HelpTip>{help}</HelpTip> : null}
+			</div>
+			<p
+				className={`mt-2 font-serif text-[28px] leading-none tracking-[-0.025em] tabular-nums ${toneClass ?? ""}`}
+			>
+				{value}
+			</p>
+			{hint ? (
+				<p className="mt-1.5 text-xs leading-4 text-muted-foreground">{hint}</p>
+			) : null}
+		</div>
+	);
+}
+
 export function PublicPage() {
 	const { authenticated, loginWithDiscord } = useAuth();
 
 	return (
 		<PageShell>
 			<PageHeader
-				title="Fund"
+				eyebrow="The live book"
+				title="The fund"
 				description="A managed, transparent Torn City stock trading fund."
 				actions={
 					authenticated ? (
@@ -144,9 +175,6 @@ function BookOverview({ book }: { book: Book }) {
 	const summary = data?.summary;
 	const showDollars = data?.flags.showDollarFigures ?? false;
 	const delayHours = data?.flags.positionDelayHours ?? 0;
-	/** Cash figures render as a placeholder while disclosure is rate-only. */
-	const fig = (value: string) => (showDollars ? compactMoney(value) : "—");
-	const cagrHint = `${summary?.daysRunning ?? "—"} days`;
 	const calmar = summary ? calmarDisplay(summary) : null;
 	const sharpeHint = "Return per unit of risk";
 	const calmarHint =
@@ -182,106 +210,54 @@ function BookOverview({ book }: { book: Book }) {
 
 			{summary ? (
 				<>
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-						<StatCard
-							label="CAGR"
-							value={pct(summary.cagrSinceInceptionPct)}
-							hint={cagrHint}
-							tone={kpiBandTone(summary.cagrSinceInceptionPct, CAGR_BANDS)}
-							help="Compound annual growth rate: the steady yearly rate that would turn $1.00 into today's unit price. It compounds, so it is comparable across different time spans. Rough bands: below 10% weak, 10–15% decent, 15–20% good, above 20% excellent."
-						/>
-						<StatCard
-							label="Growth since inception"
-							value={pct(summary.sinceInceptionReturnPct)}
-							hint="Since inception"
-							tone={
-								(summary.sinceInceptionReturnPct ?? 0) >= 0
-									? "success"
-									: "danger"
-							}
-							help="How much one unit has gained or lost since the fund started at $1.00. Cash paid out to investors is not included, so this is the fund's compounding result, not an investor's total return."
-						/>
-						<StatCard
-							label="Max drawdown"
-							value={pct(summary.maxDrawdownPct)}
-							hint="Peak to trough · lower is better"
-							help="The worst fall from a running high to a later low in unit price: 'if I bought at the top, how far down did I go?' Smaller is better. It is measured on unit price, so deposits and withdrawals cannot create or hide a drawdown."
-						/>
-						<StatCard
-							label="Sharpe"
-							value={ratio(summary.sharpeSinceInception)}
-							hint={sharpeHint}
-							tone={kpiBandTone(summary.sharpeSinceInception, SHARPE_BANDS)}
-							help="How much return the fund earned per unit of ups-and-downs (volatility), annualized with no risk-free rate. Higher is better. Rough bands: below 3 weak, 3–4.5 decent, 4.5–6 good, above 6 excellent."
-						/>
-						<StatCard
-							label="Calmar"
-							value={ratio(calmar)}
-							hint={calmarHint}
-							tone={kpiBandTone(calmar, CALMAR_BANDS)}
-							help="Annual return divided by the worst drawdown: return per unit of worst-case pain. Higher is better. Rough bands: below 5 weak, 5–10 decent, 10–15 good, above 15 excellent."
-						/>
-						<StatCard
-							label="Growth of $1"
-							value={money(summary.navPerUnit, 6)}
-							hint={`${summary.daysRunning ?? "—"} days running`}
-							help="The unit price shown as growth of $1: one unit's share of the fund, starting at $1.00. Deposits and withdrawals buy or redeem units at this price, so new money does not move it — only profit or loss does."
-						/>
-						<StatCard
-							label={`Amount Invested${data?.flags.showAum ? "" : " (private)"}`}
-							value={data?.flags.showAum ? fig(summary.investedCapital) : "—"}
-							hint="Capital deployed"
-							help="Total capital put in by investors: all deposits minus withdrawals. It is not what the fund is worth today — for that, multiply units by unit price."
-						/>
-						<StatCard
-							label="Distributions"
-							value={fig(summary.cumulativePayouts)}
-							hint={
-								data?.flags.showFees
-									? `${compactMoney(summary.cumulativeFees)} performance fees`
-									: undefined
-							}
-							help="Cash actually paid out to investors so far, plus any performance fees taken (when shown). Distributions are not part of growth since inception: they are profit handed out rather than left to compound."
-						/>
-					</div>
-
-					<div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-						<span>Shareable stats card:</span>
-						<a
-							className="font-medium text-primary underline-offset-2 hover:underline"
-							href={`${cardOrigin}/card.png`}
-							target="_blank"
-							rel="noreferrer"
-						>
-							PNG
-						</a>
-						<span>·</span>
-						<a
-							className="font-medium text-primary underline-offset-2 hover:underline"
-							href={`${cardOrigin}/card.svg`}
-							target="_blank"
-							rel="noreferrer"
-						>
-							SVG
-						</a>
-						<span className="text-muted-foreground/70">
-							refreshes at most once a minute
-						</span>
-					</div>
-
-					<div className="mt-4">
-						<div>
-							<SectionCard
-								title="Growth of $1"
-								description={
-									granularity === "minute"
-										? "Growth of $1 — minute snapshots (last 24 hours)."
-										: granularity === "hourly"
-											? "Growth of $1 — hourly snapshots (last 7 days)."
-											: "Growth of $1 — indexed from the fund's daily snapshots."
-								}
-								actions={
-									<div className="flex items-center gap-2">
+					<div className="grid gap-10 xl:grid-cols-[minmax(0,1fr)_340px] xl:gap-14">
+						<div className="min-w-0">
+							<div className="flex flex-wrap items-baseline justify-between gap-3">
+								<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+									CAGR · annualised
+								</p>
+								<p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+									As of {tctDate(summary.asOfIso)} UTC
+								</p>
+							</div>
+							<p
+								className={`mt-3 font-serif text-[clamp(64px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums ${
+									(summary.cagrSinceInceptionPct ?? 0) >= 0
+										? "text-success"
+										: "text-destructive"
+								}`}
+							>
+								{pct(summary.cagrSinceInceptionPct)}
+							</p>
+							<p className="mt-4 flex flex-wrap items-baseline gap-x-2 text-sm">
+								<span className="font-serif text-[27px] leading-none tracking-[-0.025em] tabular-nums">
+									{money(summary.navPerUnit, 6)}
+								</span>
+								<span className="text-muted-foreground">unit price</span>
+								<span className="text-muted-foreground">
+									· {pct(summary.sinceInceptionReturnPct)} since first fill
+								</span>
+							</p>
+							<p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
+								Compound annual growth from the unit price: the yearly pace
+								implied by today’s figure. It is annualised, based on a{" "}
+								{summary.daysRunning ?? "—"}-day record, and is not a forecast.
+							</p>
+							<div className="mt-8">
+								<div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+									<div>
+										<h2 className="font-serif text-[26px] font-normal leading-none tracking-[-0.03em]">
+											Growth of $1
+										</h2>
+										<p className="mt-1.5 text-xs text-muted-foreground">
+											{granularity === "minute"
+												? "Minute snapshots — last 24 hours."
+												: granularity === "hourly"
+													? "Hourly snapshots — last 7 days."
+													: "Daily snapshots from the fund’s history."}
+										</p>
+									</div>
+									<div className="flex flex-wrap items-center gap-2">
 										<Tabs
 											value={granularity}
 											onValueChange={(value) =>
@@ -314,8 +290,7 @@ function BookOverview({ book }: { book: Book }) {
 											Details
 										</Button>
 									</div>
-								}
-							>
+								</div>
 								<Suspense
 									fallback={
 										<div className="h-56 w-full animate-pulse rounded bg-muted" />
@@ -327,8 +302,77 @@ function BookOverview({ book }: { book: Book }) {
 										showDetails={showDetails}
 									/>
 								</Suspense>
-							</SectionCard>
+							</div>
 						</div>
+
+						<aside className="h-fit rounded-xl border border-border/80 bg-card p-6 shadow-[0_24px_50px_-44px_rgb(20_33_46/50%)]">
+							<div className="flex items-start justify-between gap-3">
+								<h2 className="font-serif text-[30px] font-normal leading-none tracking-[-0.03em]">
+									Fund pulse
+								</h2>
+								<span className="whitespace-nowrap rounded-full border border-border px-2 py-1 text-[8px] font-bold uppercase tracking-[0.11em] text-muted-foreground">
+									{summary.daysRunning ?? "—"}-day record
+								</span>
+							</div>
+							<div className="mt-5 grid grid-cols-2 gap-x-5 gap-y-5">
+								<FundMetric
+									label="Growth since first fill"
+									value={pct(summary.sinceInceptionReturnPct)}
+									hint="Unit-price return"
+									toneClass={
+										(summary.sinceInceptionReturnPct ?? 0) >= 0
+											? "text-success"
+											: "text-destructive"
+									}
+									help="How much one unit has gained or lost since the fund started at $1.00. Cash distributions are not included."
+								/>
+								<FundMetric
+									label="Max drawdown"
+									value={pct(summary.maxDrawdownPct)}
+									hint="Peak to trough"
+									help="The worst fall from a running high to a later low in unit price."
+								/>
+								<FundMetric
+									label="Sharpe"
+									value={ratio(summary.sharpeSinceInception)}
+									hint={sharpeHint}
+									toneClass={kpiBandTone(
+										summary.sharpeSinceInception,
+										SHARPE_BANDS,
+									)}
+									help="Return per unit of risk, annualised with no risk-free rate."
+								/>
+								<FundMetric
+									label="Calmar"
+									value={ratio(calmar)}
+									hint={calmarHint}
+									toneClass={kpiBandTone(calmar, CALMAR_BANDS)}
+									help="Annual return divided by the worst drawdown."
+								/>
+							</div>
+							<div className="mt-4 border-t border-border pt-4 text-[10px] leading-4 text-muted-foreground">
+								The record is short, so read annualised figures with caution. A
+								shareable card is available as{" "}
+								<a
+									className="font-bold text-primary underline-offset-2 hover:underline"
+									href={`${cardOrigin}/card.png`}
+									target="_blank"
+									rel="noreferrer"
+								>
+									PNG
+								</a>{" "}
+								or{" "}
+								<a
+									className="font-bold text-primary underline-offset-2 hover:underline"
+									href={`${cardOrigin}/card.svg`}
+									target="_blank"
+									rel="noreferrer"
+								>
+									SVG
+								</a>
+								.
+							</div>
+						</aside>
 					</div>
 
 					<div className="mt-4 grid items-start gap-4 lg:grid-cols-2">

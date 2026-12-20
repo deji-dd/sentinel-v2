@@ -6,7 +6,9 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-	--font-sans: "Outfit", system-ui, -apple-system, sans-serif;
+	--font-sans: "DM Sans", "Avenir Next", "Helvetica Neue", system-ui, sans-serif;
+	--font-serif: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino,
+		Georgia, serif;
 	--font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
 	--color-background: var(--background);
@@ -44,64 +46,35 @@
 }
 
 :root {
-	--background: oklch(0.16 0.024 258);
-	--foreground: oklch(0.98 0.003 247);
-	--card: oklch(0.2 0.026 258);
-	--card-foreground: oklch(0.98 0.003 247);
-	--popover: oklch(0.2 0.026 258);
-	--popover-foreground: oklch(0.98 0.003 247);
-	--primary: oklch(0.62 0.19 259);
-	--primary-foreground: oklch(0.99 0 0);
-	--secondary: oklch(0.26 0.03 258);
-	--secondary-foreground: oklch(0.98 0.003 247);
-	--muted: oklch(0.26 0.03 258);
-	--muted-foreground: oklch(0.72 0.03 252);
-	--accent: oklch(0.28 0.032 258);
-	--accent-foreground: oklch(0.98 0.003 247);
-	--destructive: oklch(0.62 0.21 25);
-	--destructive-foreground: oklch(0.99 0 0);
-	--success: oklch(0.72 0.17 155);
-	--success-foreground: oklch(0.16 0.03 155);
-	--warning: oklch(0.79 0.16 80);
-	--warning-foreground: oklch(0.2 0.04 80);
-	--info: oklch(0.7 0.13 230);
-	--info-foreground: oklch(0.17 0.04 230);
-	--border: oklch(0.3 0.03 258);
-	--input: oklch(0.3 0.03 258);
-	--ring: oklch(0.62 0.19 259);
-	--surface: oklch(0.23 0.028 258);
-	--surface-foreground: oklch(0.98 0.003 247);
+	color-scheme: light;
+	--background: #f7f3e9;
+	--foreground: #14212e;
+	--card: #fcfaf3;
+	--card-foreground: #14212e;
+	--popover: #fcfaf3;
+	--popover-foreground: #14212e;
+	--primary: #08765d;
+	--primary-foreground: #fffdf7;
+	--secondary: #ece6d9;
+	--secondary-foreground: #14212e;
+	--muted: #eae4d7;
+	--muted-foreground: #6d777d;
+	--accent: #e8e1d2;
+	--accent-foreground: #14212e;
+	--destructive: #b44933;
+	--destructive-foreground: #fffdf7;
+	--success: #08765d;
+	--success-foreground: #fffdf7;
+	--warning: #a9772f;
+	--warning-foreground: #fffdf7;
+	--info: #496b84;
+	--info-foreground: #fffdf7;
+	--border: #d9d2c2;
+	--input: #cfc7b4;
+	--ring: #08765d;
+	--surface: #fbf8f0;
+	--surface-foreground: #14212e;
 	--radius: 0.75rem;
-}
-
-[data-theme="light"] {
-	--background: oklch(0.985 0.002 247);
-	--foreground: oklch(0.21 0.03 258);
-	--card: oklch(1 0 0);
-	--card-foreground: oklch(0.21 0.03 258);
-	--popover: oklch(1 0 0);
-	--popover-foreground: oklch(0.21 0.03 258);
-	--primary: oklch(0.55 0.2 259);
-	--primary-foreground: oklch(0.99 0 0);
-	--secondary: oklch(0.96 0.005 247);
-	--secondary-foreground: oklch(0.21 0.03 258);
-	--muted: oklch(0.96 0.005 247);
-	--muted-foreground: oklch(0.53 0.03 252);
-	--accent: oklch(0.95 0.008 247);
-	--accent-foreground: oklch(0.21 0.03 258);
-	--destructive: oklch(0.58 0.22 27);
-	--destructive-foreground: oklch(0.99 0 0);
-	--success: oklch(0.55 0.15 155);
-	--success-foreground: oklch(0.99 0 0);
-	--warning: oklch(0.62 0.14 70);
-	--warning-foreground: oklch(0.99 0 0);
-	--info: oklch(0.55 0.14 240);
-	--info-foreground: oklch(0.99 0 0);
-	--border: oklch(0.9 0.01 247);
-	--input: oklch(0.88 0.012 247);
-	--ring: oklch(0.55 0.2 259);
-	--surface: oklch(0.97 0.004 247);
-	--surface-foreground: oklch(0.21 0.03 258);
 }
 
 @layer base {
@@ -123,6 +96,13 @@
 		min-height: 100dvh;
 		overflow-x: hidden;
 	}
+	::selection {
+		background: rgb(8 118 93 / 18%);
+	}
+	h1,
+	h2 {
+		font-family: var(--font-serif);
+	}
 	/* Same typography/crome conventions as the kobosol mini app. */
 	::-webkit-scrollbar {
 		width: 6px;
@@ -133,7 +113,7 @@
 		border-radius: 999px;
 	}
 	.tabular {
-		font-family: var(--font-mono);
+		font-family: inherit;
 		font-variant-numeric: tabular-nums;
 	}
 	/* Horizontal escape hatch for tables / chip rows that cannot wrap. */

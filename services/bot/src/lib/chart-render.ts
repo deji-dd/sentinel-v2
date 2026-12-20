@@ -22,20 +22,20 @@ import annotationPlugin from "chartjs-plugin-annotation";
  */
 Chart.register(...registerables, annotationPlugin);
 Chart.defaults.font.family = "DejaVu Sans, sans-serif";
-Chart.defaults.color = "#94a3b8";
+Chart.defaults.color = "#6d777d";
 
-const darkBackground: Plugin = {
-	id: "capitalDarkBackground",
+const paperBackground: Plugin = {
+	id: "capitalPaperBackground",
 	beforeDraw: (chart) => {
 		const context = chart.ctx as unknown as {
 			fillStyle: string;
 			fillRect: (x: number, y: number, w: number, h: number) => void;
 		};
-		context.fillStyle = "#0b1220";
+		context.fillStyle = "#f7f3e9";
 		context.fillRect(0, 0, chart.width, chart.height);
 	},
 };
-Chart.register(darkBackground);
+Chart.register(paperBackground);
 
 export function renderChartPng(
 	config: ChartConfiguration,

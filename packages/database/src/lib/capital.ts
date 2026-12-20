@@ -653,6 +653,7 @@ export async function getCapitalContacts(
 
 export interface CapitalAlertPreferenceView {
 	investorId: string;
+	discordId: string;
 	payoutsEnabled: boolean;
 	/** Total-return milestone crossings. */
 	returnEnabled: boolean;
@@ -661,35 +662,40 @@ export interface CapitalAlertPreferenceView {
 }
 
 /**
- * Returns an investor's notification preferences.
+ * Returns one person's notification preferences for one investor portfolio.
  *
- * Payout and return notices default on because they are one-off events; the
- * daily digest defaults off because it is a recurring message and must be
- * opted into.
- *
- * The physical column is still `apr_enabled` (from migration 0089); the view
- * and the API expose it as `returnEnabled` because the milestones now track
- * total return rather than an annualized rate.
+ * Missing rows default all-on: payout, return and daily digest. Digest is
+ * opt-out, and each Discord recipient can silence their own copy without
+ * changing anyone else's. The physical column is still `apr_enabled` (from
+ * migration 0089); the view and the API expose it as `returnEnabled`.
  */
 export async function getCapitalAlertPreferences(
 	investorId: string,
+	discordId: string,
 ): Promise<CapitalAlertPreferenceView> {
 	const [row] = await db
 		.select()
 		.from(capitalAlertPreferences)
-		.where(eq(capitalAlertPreferences.investorId, investorId))
+		.where(
+			and(
+				eq(capitalAlertPreferences.investorId, investorId),
+				eq(capitalAlertPreferences.discordId, discordId),
+			),
+		)
 		.limit(1);
 	return {
 		investorId,
+		discordId,
 		payoutsEnabled: row?.payoutsEnabled ?? true,
 		returnEnabled: row?.aprEnabled ?? true,
-		digestEnabled: row?.digestEnabled ?? false,
+		digestEnabled: row?.digestEnabled ?? true,
 		updatedAtIso: (row?.updatedAt ?? new Date(0)).toISOString(),
 	};
 }
 
 export async function updateCapitalAlertPreferences(
 	investorId: string,
+	discordId: string,
 	patch: Partial<
 		Pick<
 			CapitalAlertPreferenceView,
@@ -701,12 +707,16 @@ export async function updateCapitalAlertPreferences(
 		.insert(capitalAlertPreferences)
 		.values({
 			investorId,
+			discordId,
 			payoutsEnabled: patch.payoutsEnabled ?? true,
 			aprEnabled: patch.returnEnabled ?? true,
-			digestEnabled: patch.digestEnabled ?? false,
+			digestEnabled: patch.digestEnabled ?? true,
 		})
 		.onConflictDoUpdate({
-			target: capitalAlertPreferences.investorId,
+			target: [
+				capitalAlertPreferences.investorId,
+				capitalAlertPreferences.discordId,
+			],
 			set: {
 				...(patch.payoutsEnabled !== undefined
 					? { payoutsEnabled: patch.payoutsEnabled }
@@ -720,7 +730,7 @@ export async function updateCapitalAlertPreferences(
 				updatedAt: new Date(),
 			},
 		});
-	return getCapitalAlertPreferences(investorId);
+	return getCapitalAlertPreferences(investorId, discordId);
 }
 
 export interface CapitalAlertDeliveryView {

@@ -35,7 +35,6 @@ import {
 	type CapitalBook as CapitalBookSchema,
 	type CapitalPayoutView,
 	type CapitalWithdrawalView,
-	isCapitalContactRole,
 	isCapitalPayoutFrequency,
 } from "@sentinel/schemas";
 import {
@@ -231,7 +230,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		"/public/card.svg",
 		async ({ query, request, set }) => {
 			const svg = await renderPublicCardSvgCached(
-				query.theme === "light" ? "light" : "dark",
+				query.theme === "dark" ? "dark" : "light",
 			);
 			const etag = capitalCardEtag(svg);
 			set.headers["cache-control"] = CAPITAL_CARD_CACHE_CONTROL;
@@ -249,7 +248,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		"/public/card.png",
 		async ({ query, request }) => {
 			const svg = await renderPublicCardSvgCached(
-				query.theme === "light" ? "light" : "dark",
+				query.theme === "dark" ? "dark" : "light",
 			);
 			const etag = capitalCardEtag(svg);
 			const headers = {
@@ -327,7 +326,9 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			return {
 				success: true,
 				investorId,
-				preferences: await getCapitalAlertPreferences(investorId),
+				preferences: user.discordId
+					? await getCapitalAlertPreferences(investorId, user.discordId)
+					: null,
 				delivery: user.discordId
 					? await getCapitalAlertDelivery(user.discordId)
 					: null,
@@ -358,6 +359,10 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				set.status = 403;
 				return { success: false, error: "No linked investment is available." };
 			}
+			if (!user.discordId) {
+				set.status = 400;
+				return { success: false, error: "A Discord identity is required." };
+			}
 			const patch: {
 				payoutsEnabled?: boolean;
 				returnEnabled?: boolean;
@@ -375,7 +380,11 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			return {
 				success: true,
 				investorId,
-				preferences: await updateCapitalAlertPreferences(investorId, patch),
+				preferences: await updateCapitalAlertPreferences(
+					investorId,
+					user.discordId,
+					patch,
+				),
 			};
 		},
 		{ body: t.Record(t.String(), t.Unknown()) },
@@ -640,10 +649,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 						error: "Each contact needs a Torn ID or a Discord ID.",
 					};
 				}
-				if (contact.role !== undefined && !isCapitalContactRole(contact.role)) {
-					set.status = 400;
-					return { success: false, error: "Invalid contact role." };
-				}
 			}
 			const frequency = isCapitalPayoutFrequency(body.frequency)
 				? body.frequency
@@ -660,9 +665,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				actor: user?.discordId ?? null,
 			});
 			for (const contact of contacts) {
-				const role = isCapitalContactRole(contact.role)
-					? contact.role
-					: "viewer";
 				const contactTornId =
 					Number.isInteger(contact.tornId) && (contact.tornId ?? 0) > 0
 						? contact.tornId
@@ -676,7 +678,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					name:
 						contact.name?.trim() ||
 						(contactTornId ? await lookupTornUserName(contactTornId) : null),
-					role,
 				});
 			}
 			if (investor.tornId) {
@@ -715,7 +716,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 							tornId: t.Optional(t.Number()),
 							discordId: t.Optional(t.String()),
 							name: t.Optional(t.String()),
-							role: t.Optional(t.String()),
 						}),
 					),
 				),
@@ -801,11 +801,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				set.status = 400;
 				return { success: false, error: "Invalid Torn ID." };
 			}
-			if (body.role !== undefined && !isCapitalContactRole(body.role)) {
-				set.status = 400;
-				return { success: false, error: "Invalid contact role." };
-			}
-			const role = isCapitalContactRole(body.role) ? body.role : "viewer";
 			const contact = await addInvestorContact({
 				book,
 				investorId: params.id,
@@ -815,7 +810,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				name:
 					body.name?.trim() ||
 					(body.tornId ? await lookupTornUserName(body.tornId) : null),
-				role,
 			});
 			return { success: true, contact };
 		},
@@ -824,7 +818,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				tornId: t.Optional(t.Number()),
 				discordId: t.Optional(t.String()),
 				name: t.Optional(t.String()),
-				role: t.Optional(t.String()),
 			}),
 		},
 	)
