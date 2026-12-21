@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-	cadenceChangeNextPayoutAt,
 	capitalDayKey,
 	capitalDaysBetween,
 	capitalDayStart,
@@ -166,54 +165,6 @@ describe("capital payout minimum accrual", () => {
 				"monthly",
 			).toISOString(),
 		).toBe("2026-03-01T00:00:00.000Z");
-	});
-
-	test("a cadence change never pulls the next payout earlier", () => {
-		const now = new Date("2026-12-17T12:00:00Z");
-		// Monthly -> daily: the new daily boundary is tomorrow, but the lot was
-		// already scheduled for the next monthly boundary, so it must wait.
-		expect(
-			cadenceChangeNextPayoutAt(
-				new Date("2027-01-01T00:00:00Z"),
-				new Date("2026-12-01T00:00:00Z"),
-				"daily",
-				now,
-			).toISOString(),
-		).toBe("2027-01-01T00:00:00.000Z");
-	});
-
-	test("a cadence change respects the new cadence's minimum accrual", () => {
-		const now = new Date("2026-12-17T12:00:00Z");
-		// Daily -> monthly: tomorrow's old daily boundary would be a stub under
-		// monthly, so the schedule moves to the first eligible monthly boundary.
-		expect(
-			cadenceChangeNextPayoutAt(
-				new Date("2026-12-18T00:00:00Z"),
-				new Date("2026-12-16T00:00:00Z"),
-				"monthly",
-				now,
-			).toISOString(),
-		).toBe("2027-01-01T00:00:00.000Z");
-	});
-
-	test("a missing or past next payout moves to the new cadence", () => {
-		const now = new Date("2026-12-17T12:00:00Z");
-		expect(
-			cadenceChangeNextPayoutAt(
-				null,
-				new Date("2026-12-01T00:00:00Z"),
-				"daily",
-				now,
-			).toISOString(),
-		).toBe("2026-12-18T00:00:00.000Z");
-		expect(
-			cadenceChangeNextPayoutAt(
-				new Date("2026-12-10T00:00:00Z"),
-				new Date("2026-12-01T00:00:00Z"),
-				"weekly",
-				now,
-			).toISOString(),
-		).toBe("2026-12-21T00:00:00.000Z");
 	});
 
 	test("a backdated lot keeps its next boundary in the future", () => {

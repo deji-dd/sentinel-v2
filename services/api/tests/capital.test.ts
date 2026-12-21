@@ -901,7 +901,7 @@ describe("capital API", () => {
 		expect(Array.isArray(body.positions)).toBe(true);
 	});
 
-	test("payment intents carry the deposit cadence", async () => {
+	test("payment intents carry no deposit cadence or payout-mode override", async () => {
 		if (!sessionId) throw new Error("No session fixture.");
 		const investors = await app.handle(
 			new Request("http://localhost/v2/capital/admin/paper/overview", {
@@ -934,12 +934,16 @@ describe("capital API", () => {
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as {
 			intent: {
-				frequency: string;
+				frequency: string | null;
+				payoutMode: string;
 				expectedAmount: string;
 				referenceCode: string;
 			};
 		};
-		expect(body.intent.frequency).toBe("weekly");
+		// Payment intents no longer store deposit settings: the worker reads the
+		// investor's current cadence and payout mode when a deposit is recorded.
+		expect(body.intent.frequency).toBeNull();
+		expect(body.intent.payoutMode).toBe("cash");
 		expect(body.intent.expectedAmount).toBe("5000000.000000000000");
 		expect(body.intent.referenceCode.startsWith("DEP-")).toBe(true);
 	});

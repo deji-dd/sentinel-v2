@@ -56,10 +56,13 @@ with any performance figure.
   later deposits can be any positive amount.
 - **Unit price.** Deposits and withdrawals issue or redeem units at the
   current unit price (NAV per unit), so they do not change the unit price.
-- **Payouts.** You choose a payout cadence. A period must accrue at least half
-  a cadence before it can settle. Cash payouts are rounded down to whole
+- **Payouts.** You choose a payout cadence; it is an investor-level setting,
+  and new deposits use it immediately. A cadence change takes effect for each
+  active lot after its current payout period settles, so that period keeps the
+  cadence and fee rate it started with. A period must accrue at least half a
+  cadence before it can settle. Cash payouts are rounded down to whole
   dollars; the sub-dollar remainder stays in your lot. Payouts can be taken in
-  cash or reinvested, depending on your lot's payout mode.
+  cash or reinvested, depending on your payout mode.
 - **Performance fee.** Charged only on a positive profit portion and waived on
   a loss. Scheduled payouts use your chosen cadence rate (current rates: daily
   25%, weekly 15%, monthly 5% of profit). Withdrawals use one flat 10% of the

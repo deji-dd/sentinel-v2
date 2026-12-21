@@ -75,7 +75,6 @@ import {
 } from "@sentinel/schemas";
 import {
 	allocateValue,
-	cadenceChangeNextPayoutAt,
 	cagrFromParPct,
 	CAPITAL_ENTRY_OPENS_AT_ISO,
 	CAPITAL_SIZING,
@@ -1936,22 +1935,17 @@ export async function updateInvestor(input: {
 			.returning();
 		if (!investor) throw new Error("Investor not found.");
 
-		// An investor-level cadence or payout setting is the source of truth for
-		// their whole book, so apply it to every active lot as well. A cadence
-		// change takes effect at the later of the lot's already-scheduled payout
-		// and the new cadence's next eligible boundary: it never pulls a payout
-		// earlier and never settles a stub under the new cadence. The minimum
-		// accrual is measured from each lot's own accrual start, never from the
-		// moment of the change.
-		if (input.frequency !== undefined || input.payoutMode !== undefined) {
-			const lots = await tx
-				.select({
-					id: capitalInvestments.id,
-					openedAt: capitalInvestments.openedAt,
-					lastPayoutAt: capitalInvestments.lastPayoutAt,
-					nextPayoutAt: capitalInvestments.nextPayoutAt,
-				})
-				.from(capitalInvestments)
+		// Payout mode applies immediately to the investor's active lots. Cadence
+		// is different: the cadence in force when a period began governs that
+		// period's payout, both its schedule and its fee rate. Changing the
+		// investor's cadence therefore only sets the cadence for future periods;
+		// the accounting worker moves each lot to the investor's current cadence
+		// when its current period settles. That stops profit accrued under one
+		// cadence from being settled at another cadence's rate.
+		if (input.payoutMode !== undefined) {
+			await tx
+				.update(capitalInvestments)
+				.set({ payoutMode: input.payoutMode, updatedAt: new Date() })
 				.where(
 					and(
 						eq(capitalInvestments.book, input.book),
@@ -1959,30 +1953,6 @@ export async function updateInvestor(input: {
 						eq(capitalInvestments.status, "active"),
 					),
 				);
-			const now = new Date();
-			for (const lot of lots) {
-				const nextPayoutAt =
-					input.frequency === undefined
-						? undefined
-						: cadenceChangeNextPayoutAt(
-								lot.nextPayoutAt,
-								lot.lastPayoutAt ?? lot.openedAt,
-								input.frequency,
-								now,
-							);
-				await tx
-					.update(capitalInvestments)
-					.set({
-						...(input.frequency === undefined
-							? {}
-							: { frequency: input.frequency, nextPayoutAt }),
-						...(input.payoutMode === undefined
-							? {}
-							: { payoutMode: input.payoutMode }),
-						updatedAt: now,
-					})
-					.where(eq(capitalInvestments.id, lot.id));
-			}
 		}
 
 		const contacts = await tx
@@ -2018,10 +1988,6 @@ export async function createDepositLot(input: {
 	book: CapitalBook;
 	investorId: string;
 	amount: string;
-	/** Omit to inherit the investor's saved cadence. */
-	frequency?: "daily" | "weekly" | "monthly";
-	/** Omit to inherit the investor's saved profit handling. */
-	payoutMode?: "cash" | "reinvest";
 	occurredAt: Date;
 	actor: string | null;
 	note?: string | null;
@@ -2067,15 +2033,12 @@ export async function createDepositLot(input: {
 			if (minimumError) throw new CapitalServiceError(minimumError, 400);
 		}
 		const frequency =
-			input.frequency ??
-			(investor.frequency === "daily" ||
+			investor.frequency === "daily" ||
 			investor.frequency === "weekly" ||
 			investor.frequency === "monthly"
 				? investor.frequency
-				: "weekly");
-		const payoutMode =
-			input.payoutMode ??
-			(investor.payoutMode === "reinvest" ? "reinvest" : "cash");
+				: "weekly";
+		const payoutMode = investor.payoutMode === "reinvest" ? "reinvest" : "cash";
 
 		const nav = computeNav({
 			cash: state.cash,
@@ -2172,7 +2135,10 @@ export async function payPayout(input: {
 			.limit(1);
 		if (!investment) throw new Error("Investment lot not found.");
 		const [payoutInvestor] = await tx
-			.select({ kind: capitalInvestors.kind })
+			.select({
+				kind: capitalInvestors.kind,
+				frequency: capitalInvestors.frequency,
+			})
 			.from(capitalInvestors)
 			.where(eq(capitalInvestors.id, obligation.investorId))
 			.limit(1);
@@ -2214,6 +2180,16 @@ export async function payPayout(input: {
 		const newUnits = units - redeemed;
 		const fullyPaid = payGross >= remaining;
 		const now = new Date();
+		const nextFrequency =
+			payoutInvestor?.frequency === "daily" ||
+			payoutInvestor?.frequency === "weekly" ||
+			payoutInvestor?.frequency === "monthly"
+				? payoutInvestor.frequency
+				: investment.frequency === "daily" ||
+					  investment.frequency === "weekly" ||
+					  investment.frequency === "monthly"
+					? investment.frequency
+					: "monthly";
 
 		await tx
 			.update(capitalInvestments)
@@ -2232,11 +2208,9 @@ export async function payPayout(input: {
 					? obligation.navAtCreation
 					: investment.highWaterNav,
 				lastPayoutAt: fullyPaid ? now : investment.lastPayoutAt,
+				frequency: fullyPaid ? nextFrequency : investment.frequency,
 				nextPayoutAt: fullyPaid
-					? nextEligiblePayoutAt(
-							now,
-							investment.frequency as "daily" | "weekly" | "monthly",
-						)
+					? nextEligiblePayoutAt(now, nextFrequency)
 					: investment.nextPayoutAt,
 				updatedAt: now,
 			})
@@ -3180,13 +3154,6 @@ export async function getCapitalAdminOverview(
 			investors.find((investor) => investor.id === intent.investorId)
 				?.displayName ?? null,
 		investmentId: intent.investmentId,
-		frequency:
-			intent.frequency === "daily" ||
-			intent.frequency === "weekly" ||
-			intent.frequency === "monthly"
-				? intent.frequency
-				: null,
-		payoutMode: intent.payoutMode === "reinvest" ? "reinvest" : "cash",
 		payoutIds: intent.payoutIds,
 		counterpartyTornId: intent.counterpartyTornId,
 		expectedAmount: intent.expectedAmount,

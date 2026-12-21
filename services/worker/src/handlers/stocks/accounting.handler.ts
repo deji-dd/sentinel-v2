@@ -23,7 +23,12 @@ import {
 	withCapitalTransaction,
 } from "@sentinel/database";
 import { enqueueBotEvent } from "@sentinel/queue";
-import type { CapitalAlertPayload, CapitalBook } from "@sentinel/schemas";
+import {
+	type CapitalAlertPayload,
+	type CapitalBook,
+	type CapitalPayoutFrequency,
+	isCapitalPayoutFrequency,
+} from "@sentinel/schemas";
 import {
 	capitalDayStart,
 	computeDeposit,
@@ -135,6 +140,18 @@ async function payPaperObligation(
 			.where(eq(capitalInvestments.id, obligation.investmentId))
 			.limit(1);
 		if (!investment) return;
+		const [investor] = await tx
+			.select({ frequency: capitalInvestors.frequency })
+			.from(capitalInvestors)
+			.where(eq(capitalInvestors.id, investment.investorId))
+			.limit(1);
+		// The settled period keeps the cadence recorded on its obligation; the
+		// next period uses the investor's current setting.
+		const nextFrequency = isCapitalPayoutFrequency(investor?.frequency)
+			? investor.frequency
+			: isCapitalPayoutFrequency(investment.frequency)
+				? investment.frequency
+				: "monthly";
 
 		const fee = parseMoney(obligation.feeAmount);
 		const rounding = parseMoney(obligation.roundingAmount);
@@ -158,10 +175,8 @@ async function payPaperObligation(
 				),
 				highWaterNav: obligation.navAtCreation,
 				lastPayoutAt: now,
-				nextPayoutAt: nextEligiblePayoutAt(
-					now,
-					investment.frequency as "daily" | "weekly" | "monthly",
-				),
+				frequency: nextFrequency,
+				nextPayoutAt: nextEligiblePayoutAt(now, nextFrequency),
 				updatedAt: now,
 			})
 			.where(eq(capitalInvestments.id, investment.id));
@@ -233,6 +248,10 @@ async function reinvestPayout(input: {
 	book: CapitalBook;
 	lot: typeof capitalInvestments.$inferSelect;
 	feeBps: number;
+	/** Cadence the next accrual period will use. */
+	nextFrequency: CapitalPayoutFrequency;
+	/** Cadence the settled period accrued under. */
+	periodFrequency: CapitalPayoutFrequency;
 }): Promise<boolean> {
 	return withCapitalTransaction(input.book, async (tx, state) => {
 		const nav = computeNav({
@@ -262,10 +281,7 @@ async function reinvestPayout(input: {
 		const unitsIssued = unitsForAmount(payout.net, nav.navPerUnit);
 		const newUnits = units - payout.unitsRedeemed + unitsIssued;
 		const now = new Date();
-		const next = nextEligiblePayoutAt(
-			now,
-			lot.frequency as "daily" | "weekly" | "monthly",
-		);
+		const next = nextEligiblePayoutAt(now, input.nextFrequency);
 
 		await tx
 			.update(capitalInvestments)
@@ -280,6 +296,7 @@ async function reinvestPayout(input: {
 				),
 				highWaterNav: formatMoney(nav.navPerUnit),
 				lastPayoutAt: now,
+				frequency: input.nextFrequency,
 				nextPayoutAt: next,
 				updatedAt: now,
 			})
@@ -339,7 +356,7 @@ async function reinvestPayout(input: {
 			book: input.book,
 			investmentId: lot.id,
 			investorId: lot.investorId,
-			frequency: lot.frequency,
+			frequency: input.periodFrequency,
 			periodStart: lot.lastPayoutAt ?? lot.openedAt,
 			periodEnd: now,
 			dueAt: now,
@@ -406,6 +423,25 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 	);
 
 	let created = 0;
+	const dueAlerts = new Map<
+		string,
+		{
+			investor: typeof capitalInvestors.$inferSelect | undefined;
+			contacts: string;
+			lotCount: number;
+			net: bigint;
+			rows: Array<{
+				investmentId: string;
+				cadence: string;
+				status: string;
+				mode: "cash" | "reinvest";
+				gross: bigint;
+				fee: bigint;
+				rounding: bigint;
+				net: bigint;
+			}>;
+		}
+	>();
 	for (const lot of dueLots) {
 		const now = new Date();
 		// `next_payout_at` is the schedule, not proof the period is eligible.
@@ -442,6 +478,20 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 			.limit(1);
 		if (open.length > 0) continue;
 
+		const [investor] = await db
+			.select()
+			.from(capitalInvestors)
+			.where(eq(capitalInvestors.id, lot.investorId))
+			.limit(1);
+		// This period settles on the cadence stored on the lot. The next period
+		// adopts the investor's current cadence, so switching cadence cannot
+		// change the fee rate for profit that has already accrued.
+		const nextFrequency = isCapitalPayoutFrequency(investor?.frequency)
+			? investor.frequency
+			: isCapitalPayoutFrequency(lot.frequency)
+				? lot.frequency
+				: "weekly";
+
 		// The operator owns the fund, so its own scheduled payouts never book a
 		// performance fee (which would only be reinvested back into the same
 		// operator).
@@ -454,22 +504,64 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 			highWaterNav: parseMoney(lot.highWaterNav),
 			feeBps: lotFeeBps,
 		});
-		const next = nextEligiblePayoutAt(
-			now,
-			lot.frequency as "daily" | "weekly" | "monthly",
-		);
+		const next = nextEligiblePayoutAt(now, nextFrequency);
 
 		if (lot.payoutMode === "reinvest") {
 			if (!payout.shouldPay) continue;
 			await db
 				.update(capitalInvestments)
-				.set({ nextPayoutAt: next, updatedAt: now })
+				.set({
+					frequency: nextFrequency,
+					nextPayoutAt: next,
+					updatedAt: now,
+				})
 				.where(eq(capitalInvestments.id, lot.id));
-			await reinvestPayout({
+			const reinvested = await reinvestPayout({
 				book,
 				lot,
 				feeBps: lotFeeBps,
+				nextFrequency,
+				periodFrequency: isCapitalPayoutFrequency(lot.frequency)
+					? lot.frequency
+					: nextFrequency,
 			});
+			if (reinvested && book !== "paper") {
+				const contacts = await db
+					.select()
+					.from(capitalInvestorContacts)
+					.where(eq(capitalInvestorContacts.investorId, lot.investorId));
+				const key = `${lot.investorId}:reinvest`;
+				let alert = dueAlerts.get(key);
+				if (!alert) {
+					alert = {
+						investor,
+						contacts:
+							contacts
+								.map(
+									(contact) =>
+										contact.name ?? contact.discordId ?? contact.tornId,
+								)
+								.filter(Boolean)
+								.join(", ") || "—",
+						lotCount: 0,
+						net: 0n,
+						rows: [],
+					};
+					dueAlerts.set(key, alert);
+				}
+				alert.lotCount += 1;
+				alert.net += payout.net;
+				alert.rows.push({
+					investmentId: lot.id,
+					cadence: lot.frequency,
+					status: "reinvested",
+					mode: "reinvest",
+					gross: payout.available,
+					fee: payout.fee,
+					rounding: 0n,
+					net: payout.net,
+				});
+			}
 			created += 1;
 			continue;
 		}
@@ -495,7 +587,11 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 			});
 			await db
 				.update(capitalInvestments)
-				.set({ nextPayoutAt: next, updatedAt: now })
+				.set({
+					frequency: nextFrequency,
+					nextPayoutAt: next,
+					updatedAt: now,
+				})
 				.where(eq(capitalInvestments.id, lot.id));
 			continue;
 		}
@@ -533,23 +629,22 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 			.returning();
 		await db
 			.update(capitalInvestments)
-			.set({ nextPayoutAt: next, updatedAt: now })
+			.set({
+				frequency: nextFrequency,
+				nextPayoutAt: next,
+				updatedAt: now,
+			})
 			.where(eq(capitalInvestments.id, lot.id));
 		created += 1;
 
 		if (book === "paper") {
 			if (obligation) await payPaperObligation(obligation.id, null);
 		} else {
-			const investor = await db
-				.select()
-				.from(capitalInvestors)
-				.where(eq(capitalInvestors.id, lot.investorId))
-				.limit(1);
 			const contacts = await db
 				.select()
 				.from(capitalInvestorContacts)
 				.where(eq(capitalInvestorContacts.investorId, lot.investorId));
-			if (obligation && investor[0]?.tornId) {
+			if (obligation && investor?.tornId) {
 				await db
 					.insert(capitalPaymentIntents)
 					.values({
@@ -558,7 +653,7 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 						investorId: lot.investorId,
 						investmentId: lot.id,
 						payoutIds: [obligation.id],
-						counterpartyTornId: investor[0].tornId,
+						counterpartyTornId: investor.tornId,
 						expectedAmount: formatMoney(netWhole),
 						tolerancePct: cfg.paymentMatchTolerancePct,
 						referenceCode: makeReferenceCode("PAY"),
@@ -567,25 +662,67 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 					})
 					.onConflictDoNothing();
 			}
+			const key = `${lot.investorId}:cash`;
+			let alert = dueAlerts.get(key);
+			if (!alert) {
+				alert = {
+					investor,
+					contacts:
+						contacts
+							.map(
+								(contact) =>
+									contact.name ?? contact.discordId ?? contact.tornId,
+							)
+							.filter(Boolean)
+							.join(", ") || "—",
+					lotCount: 0,
+					net: 0n,
+					rows: [],
+				};
+				dueAlerts.set(key, alert);
+			}
+			alert.lotCount += 1;
+			alert.net += netWhole;
+			alert.rows.push({
+				investmentId: lot.id,
+				cadence: lot.frequency,
+				status,
+				mode: "cash",
+				gross: grossWithCarry,
+				fee: payout.fee,
+				rounding,
+				net: netWhole,
+			});
+		}
+	}
+
+	// Keep the desk alerts separated by lot, but give every lot in the same
+	// investor/mode batch the same combined total so the batch is still clear.
+	const alertedAt = new Date();
+	for (const alert of dueAlerts.values()) {
+		const totalLabel = `${formatMoney(alert.net)} net across ${alert.lotCount} ${
+			alert.lotCount === 1 ? "lot" : "lots"
+		}`;
+		for (const row of alert.rows) {
+			const reinvested = row.mode === "reinvest";
+			const title = reinvested
+				? `Reinvested: ${alert.investor?.displayName ?? "Investor"}`
+				: `Payout ${row.status === "unfunded" ? "unfunded" : "due"}: ${alert.investor?.displayName ?? "Investor"}`;
 			broadcastAlert({
 				kind: "payout_due",
 				book,
-				title: `Payout ${status === "unfunded" ? "unfunded" : "due"}: ${investor[0]?.displayName ?? "Investor"}`,
-				body: `Gross ${formatMoney(grossWithCarry)} · fee ${formatMoney(payout.fee)} · rounding carried ${formatMoney(rounding)} · net ${formatMoney(netWhole)}.`,
+				title,
+				body: `Gross ${formatMoney(row.gross)} · fee ${formatMoney(row.fee)} · rounding carried ${formatMoney(row.rounding)} · net ${formatMoney(row.net)}.`,
 				fields: [
-					{ name: "Cadence", value: lot.frequency, inline: true },
-					{ name: "Due", value: now.toISOString(), inline: true },
+					{ name: "Cadence", value: row.cadence, inline: true },
 					{
-						name: "Contacts",
-						value:
-							contacts
-								.map(
-									(contact) =>
-										contact.name ?? contact.discordId ?? contact.tornId,
-								)
-								.filter(Boolean)
-								.join(", ") || "—",
+						name: "Lot",
+						value: row.investmentId.slice(0, 8),
+						inline: true,
 					},
+					{ name: "Due", value: alertedAt.toISOString(), inline: true },
+					{ name: "Total", value: totalLabel, inline: true },
+					{ name: "Contacts", value: alert.contacts },
 				],
 				link: "https://stocks.blasted-labs.tech/desk",
 			});

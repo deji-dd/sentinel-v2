@@ -19,10 +19,11 @@ import {
 	WORKER_STATE_IDS,
 } from "@sentinel/database";
 import { enqueueBotEvent } from "@sentinel/queue";
-import type {
-	CapitalAlertPayload,
-	CapitalBook,
-	TornSchema,
+import {
+	type CapitalAlertPayload,
+	type CapitalBook,
+	isCapitalPayoutFrequency,
+	type TornSchema,
 } from "@sentinel/schemas";
 import {
 	type CapitalMoneyLogEvent,
@@ -56,8 +57,6 @@ async function depositFromIntent(input: {
 	logId: string;
 	amount: string;
 	investorId: string;
-	frequency: "daily" | "weekly" | "monthly";
-	payoutMode: "cash" | "reinvest";
 	occurredAt: Date;
 }): Promise<void> {
 	await withCapitalTransaction("live", async (tx, state) => {
@@ -67,6 +66,23 @@ async function depositFromIntent(input: {
 			.where(eq(capitalTransactions.sourceLogId, input.logId))
 			.limit(1);
 		if (existing.length > 0) return;
+
+		// Deposits inherit the investor's settings at the moment they are
+		// recorded. Payment intents do not carry their own cadence or payout
+		// mode, so there is one source of truth.
+		const [investor] = await tx
+			.select({
+				frequency: capitalInvestors.frequency,
+				payoutMode: capitalInvestors.payoutMode,
+			})
+			.from(capitalInvestors)
+			.where(eq(capitalInvestors.id, input.investorId))
+			.limit(1);
+		if (!investor) throw new Error("Investor not found for deposit intent.");
+		const frequency = isCapitalPayoutFrequency(investor.frequency)
+			? investor.frequency
+			: "weekly";
+		const payoutMode = investor.payoutMode === "reinvest" ? "reinvest" : "cash";
 
 		const nav = computeNav({
 			cash: state.cash,
@@ -83,8 +99,8 @@ async function depositFromIntent(input: {
 			.values({
 				book: "live",
 				investorId: input.investorId,
-				frequency: input.frequency,
-				payoutMode: input.payoutMode,
+				frequency,
+				payoutMode,
 				principal: formatMoney(deposit.principal),
 				units: formatUnits(deposit.unitsIssued),
 				navAtDeposit: formatMoney(deposit.navPerUnit),
@@ -92,7 +108,7 @@ async function depositFromIntent(input: {
 				openedAt: input.occurredAt,
 				nextPayoutAt: nextEligiblePayoutAt(
 					input.occurredAt,
-					input.frequency,
+					frequency,
 					new Date(),
 				),
 			})
@@ -249,18 +265,10 @@ async function processMoneyEvent(
 				});
 				return;
 			}
-			const frequency =
-				intent.frequency === "daily" ||
-				intent.frequency === "weekly" ||
-				intent.frequency === "monthly"
-					? intent.frequency
-					: "monthly";
 			await depositFromIntent({
 				logId: sourceLogId,
 				amount: event.amountRaw,
 				investorId: intent.investorId,
-				frequency,
-				payoutMode: intent.payoutMode === "reinvest" ? "reinvest" : "cash",
 				occurredAt: new Date(event.timestamp * 1000),
 			});
 		}

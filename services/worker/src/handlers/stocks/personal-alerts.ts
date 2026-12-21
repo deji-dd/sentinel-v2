@@ -266,6 +266,14 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 	const recipients = new Map<string, string[]>();
 	let emitted = 0;
 
+	type PayoutAlertBatch = {
+		investor: InvestorRow;
+		isPaid: boolean;
+		reinvested: boolean;
+		obligations: (typeof obligations)[number][];
+	};
+	const batches = new Map<string, PayoutAlertBatch>();
+
 	for (const obligation of obligations) {
 		if (
 			obligation.status === "skipped_no_profit" ||
@@ -286,77 +294,113 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 			["due", "unfunded"].includes(obligation.status);
 		if (!isPaid && !isDue) continue;
 
+		const reinvested =
+			obligation.paidBy === "system:reinvest" ||
+			(obligation.note ?? "").toLowerCase().includes("reinvest");
+		const key = `${investor.id}:${
+			isPaid ? (reinvested ? "reinvested" : "paid") : "due"
+		}`;
+		let batch = batches.get(key);
+		if (!batch) {
+			batch = { investor, isPaid, reinvested, obligations: [] };
+			batches.set(key, batch);
+		}
+		batch.obligations.push(obligation);
+	}
+
+	for (const batch of batches.values()) {
+		const { investor, isPaid, reinvested, obligations: rows } = batch;
 		if (!recipients.has(investor.id)) {
 			recipients.set(investor.id, await resolveRecipients(book, investor));
 		}
 		const recipientDiscordIds = recipients.get(investor.id) ?? [];
 		if (recipientDiscordIds.length === 0) continue;
 
-		const reinvested =
-			obligation.paidBy === "system:reinvest" ||
-			(obligation.note ?? "").toLowerCase().includes("reinvest");
+		// Keep one message per lot so each lot's own numbers stay clear, but add
+		// the investor's total for this payout run to every message in the run.
+		const count = rows.length;
 		const kind = isPaid ? "payout_paid" : "payout_due";
 		const title = isPaid
 			? reinvested
 				? "Distribution reinvested"
 				: "Distribution paid"
 			: "Distribution ready to pay";
-		const body = isPaid
-			? reinvested
-				? `Your ${obligation.frequency} distribution was compounded into your investment.`
-				: `Your ${obligation.frequency} distribution has been marked paid.`
-			: `Your ${obligation.frequency} distribution is ready. The owner has been notified to send it.`;
+		const totalNet = rows.reduce(
+			(total, row) => total + parseMoney(row.netAmount),
+			0n,
+		);
+		const totalLabel = `${formatUsdWithCommas(totalNet)} net across ${count} ${
+			count === 1 ? "lot" : "lots"
+		}`;
 
-		for (const recipientDiscordId of recipientDiscordIds) {
-			const preferences = await getCapitalAlertPreferences(
-				investor.id,
-				recipientDiscordId,
-			);
-			if (!preferences.payoutsEnabled) continue;
-			broadcast({
-				recipientDiscordId,
-				investorId: investor.id,
-				book,
-				kind,
-				title,
-				body,
-				fields: [
-					portfolioField(investor),
-					{
-						name: "Type",
-						value: reinvested ? "Reinvested" : "Cash",
-						inline: true,
-					},
-					{
-						name: "Gross",
-						value: formatUsdWithCommas(parseMoney(obligation.grossAmount)),
-						inline: true,
-					},
-					{
-						name: "Fee",
-						value: formatUsdWithCommas(parseMoney(obligation.feeAmount)),
-						inline: true,
-					},
-					...(parseMoney(obligation.roundingAmount) > 0n
-						? [
-								{
-									name: "Rounding carried",
-									value: formatUsdWithCommas(
-										parseMoney(obligation.roundingAmount),
-									),
-									inline: true,
-								},
-							]
-						: []),
-					{
-						name: "Net",
-						value: formatUsdWithCommas(parseMoney(obligation.netAmount)),
-						inline: true,
-					},
-				],
-				link: linkFor(book, investor.id),
-			});
-			emitted++;
+		for (const obligation of rows) {
+			const body = isPaid
+				? reinvested
+					? `Your ${obligation.frequency} distribution was compounded into your investment.`
+					: `Your ${obligation.frequency} distribution has been marked paid.`
+				: `Your ${obligation.frequency} distribution is ready. The owner has been notified to send it.`;
+
+			for (const recipientDiscordId of recipientDiscordIds) {
+				const preferences = await getCapitalAlertPreferences(
+					investor.id,
+					recipientDiscordId,
+				);
+				if (!preferences.payoutsEnabled) continue;
+				broadcast({
+					recipientDiscordId,
+					investorId: investor.id,
+					book,
+					kind,
+					title,
+					body,
+					fields: [
+						portfolioField(investor),
+						{
+							name: "Lot",
+							value: obligation.investmentId.slice(0, 8),
+							inline: true,
+						},
+						{
+							name: "Type",
+							value: reinvested ? "Reinvested" : "Cash",
+							inline: true,
+						},
+						{
+							name: "Gross",
+							value: formatUsdWithCommas(parseMoney(obligation.grossAmount)),
+							inline: true,
+						},
+						{
+							name: "Fee",
+							value: formatUsdWithCommas(parseMoney(obligation.feeAmount)),
+							inline: true,
+						},
+						...(parseMoney(obligation.roundingAmount) > 0n
+							? [
+									{
+										name: "Rounding carried",
+										value: formatUsdWithCommas(
+											parseMoney(obligation.roundingAmount),
+										),
+										inline: true,
+									},
+								]
+							: []),
+						{
+							name: "Net",
+							value: formatUsdWithCommas(parseMoney(obligation.netAmount)),
+							inline: true,
+						},
+						{
+							name: "Total",
+							value: totalLabel,
+							inline: true,
+						},
+					],
+					link: linkFor(book, investor.id),
+				});
+				emitted++;
+			}
 		}
 	}
 

@@ -30,6 +30,16 @@ import {
 // pages import from one place; do not hand-roll buttons, inputs or selects.
 export { Button } from "./ui/button";
 export { Checkbox } from "./ui/checkbox";
+export {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+	DialogTrigger,
+} from "./ui/dialog";
 export { Input } from "./ui/input";
 export { Label } from "./ui/label";
 export { NumberInput } from "./ui/number-input";

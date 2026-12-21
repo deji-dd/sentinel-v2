@@ -187,30 +187,3 @@ export function nextEligiblePayoutAt(
 
 	return next;
 }
-
-/**
- * Next payout date when an investor changes cadence.
- *
- * The new cadence takes effect at the later of the lot's already-scheduled
- * payout and the first boundary eligible under the new cadence. That means a
- * change never pulls a payout earlier than it was already scheduled, and it
- * never settles a period shorter than the new cadence's minimum accrual. A lot
- * without a future `nextPayoutAt` simply moves to the new cadence's next
- * eligible boundary.
- */
-export function cadenceChangeNextPayoutAt(
-	currentNextPayoutAt: Date | null | undefined,
-	accrualStart: Date,
-	frequency: CapitalPayoutFrequency,
-	now: Date = new Date(),
-): Date {
-	const eligibleAt = nextEligiblePayoutAt(accrualStart, frequency, now);
-	if (
-		currentNextPayoutAt &&
-		currentNextPayoutAt.getTime() > now.getTime() &&
-		currentNextPayoutAt.getTime() > eligibleAt.getTime()
-	) {
-		return currentNextPayoutAt;
-	}
-	return eligibleAt;
-}

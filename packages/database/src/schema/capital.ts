@@ -195,9 +195,12 @@ export const capitalInvestors = pgTable(
 		book: text("book").notNull(),
 		/** `user`, `faction`, `operator`, or `test`. */
 		kind: text("kind").notNull(),
-		/** Default cadence for this investor's deposits and payouts. */
+		/**
+		 * Investor-level payout cadence. New lots inherit it; an active lot
+		 * adopts it when its current payout period settles.
+		 */
 		frequency: text("frequency").default("weekly").notNull(),
-		/** Default profit handling: `cash` pays out, `reinvest` compounds. */
+		/** Investor-level profit handling: `cash` pays out, `reinvest` compounds. */
 		payoutMode: text("payout_mode").default("cash").notNull(),
 		tornId: integer("torn_id"),
 		factionId: integer("faction_id"),
@@ -319,6 +322,7 @@ export const capitalInvestments = pgTable(
 			.notNull(),
 		/** One lot per deposit; a lot never receives a second deposit. */
 		status: text("status").default("active").notNull(),
+		/** Cadence governing this lot's current payout period. */
 		frequency: text("frequency").notNull(),
 		/** `cash` or `reinvest`: reinvest compounds the net payout into the lot. */
 		payoutMode: text("payout_mode").default("cash").notNull(),
@@ -852,9 +856,9 @@ export const capitalPaymentIntents = pgTable(
 		status: text("status").default("pending").notNull(),
 		investorId: text("investor_id"),
 		investmentId: text("investment_id"),
-		/** Cadence to use when a matched deposit creates a lot. */
+		/** Deprecated: deposits inherit the investor's current cadence. */
 		frequency: text("frequency"),
-		/** Payout mode for a matched deposit lot. */
+		/** Deprecated: deposits inherit the investor's current payout mode. */
 		payoutMode: text("payout_mode").default("cash").notNull(),
 		/** Payout obligation ids this intent settles, when kind = payout. */
 		payoutIds: jsonb("payout_ids").$type<string[]>().default([]).notNull(),

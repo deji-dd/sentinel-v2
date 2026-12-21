@@ -432,6 +432,118 @@ describe("forced payout paths", () => {
 		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(fee);
 	});
 
+	test("a cadence change settles the open period at the old cadence, then switches", async () => {
+		const investorId = await createInvestor({
+			displayName: "Cadence Switch",
+			frequency: "monthly",
+			payoutMode: "cash",
+		});
+		const investmentId = await deposit(investorId, "1000000");
+		await db
+			.update(capitalInvestments)
+			.set({
+				openedAt: daysAgo(60),
+				lastPayoutAt: null,
+				nextPayoutAt: daysAgo(1),
+			})
+			.where(eq(capitalInvestments.id, investmentId));
+
+		// Change cadence while the monthly period is already due. The lot must
+		// finish that period on monthly terms, then move to daily.
+		const changed = await api(
+			`/v2/capital/admin/paper/investors/${investorId}`,
+			{ method: "PATCH", body: { frequency: "daily" } },
+		);
+		expect(changed.status).toBe(200);
+		const [beforeLot] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(eq(capitalInvestments.id, investmentId));
+		expect(beforeLot?.frequency).toBe("monthly");
+
+		await buy(STOCK_ID, 100_000, 10);
+		await setPrice(STOCK_ID, 12);
+		await runStockAccountingCycle();
+
+		const [obligation] = await db
+			.select()
+			.from(capitalPayoutObligations)
+			.where(
+				and(
+					eq(capitalPayoutObligations.book, "paper"),
+					eq(capitalPayoutObligations.investmentId, investmentId),
+				),
+			);
+		expect(obligation?.status).toBe("paid");
+		expect(obligation?.frequency).toBe("monthly");
+		const config = (
+			await db
+				.select()
+				.from(capitalBookConfigs)
+				.where(eq(capitalBookConfigs.book, "paper"))
+				.limit(1)
+		)[0];
+		const gross = parseMoney(obligation?.grossAmount ?? "0");
+		expect(parseMoney(obligation?.feeAmount ?? "0")).toBe(
+			(gross * BigInt(config?.feeRateMonthlyBps ?? 0)) / 10_000n,
+		);
+
+		const [afterLot] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(eq(capitalInvestments.id, investmentId));
+		expect(afterLot?.frequency).toBe("daily");
+		expect(afterLot?.nextPayoutAt?.getTime()).toBeGreaterThan(Date.now());
+		expect(afterLot?.nextPayoutAt?.getUTCHours()).toBe(0);
+		expect(afterLot?.nextPayoutAt?.getUTCMinutes()).toBe(0);
+	});
+
+	test("a cadence change on a reinvest lot keeps the old cadence for the settled obligation", async () => {
+		const investorId = await createInvestor({
+			displayName: "Reinvest Cadence Switch",
+			frequency: "monthly",
+			payoutMode: "reinvest",
+		});
+		const investmentId = await deposit(investorId, "1000000");
+		await db
+			.update(capitalInvestments)
+			.set({
+				openedAt: daysAgo(60),
+				lastPayoutAt: null,
+				nextPayoutAt: daysAgo(1),
+			})
+			.where(eq(capitalInvestments.id, investmentId));
+
+		const changed = await api(
+			`/v2/capital/admin/paper/investors/${investorId}`,
+			{ method: "PATCH", body: { frequency: "daily" } },
+		);
+		expect(changed.status).toBe(200);
+
+		await buy(STOCK_ID, 100_000, 10);
+		await setPrice(STOCK_ID, 12);
+		await runStockAccountingCycle();
+
+		const [obligation] = await db
+			.select()
+			.from(capitalPayoutObligations)
+			.where(
+				and(
+					eq(capitalPayoutObligations.book, "paper"),
+					eq(capitalPayoutObligations.investmentId, investmentId),
+				),
+			);
+		expect(obligation?.status).toBe("paid");
+		expect(obligation?.frequency).toBe("monthly");
+		expect(obligation?.note).toContain("Reinvested");
+
+		const [afterLot] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(eq(capitalInvestments.id, investmentId));
+		expect(afterLot?.frequency).toBe("daily");
+	});
+
 	test("cash payouts round net down and carry the remainder in the investor's lot", async () => {
 		const investorId = await createInvestor({
 			displayName: "Rounded Cash Payout",

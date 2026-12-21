@@ -27,9 +27,18 @@ import {
 	useState,
 } from "react";
 
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PositionPnlDetail } from "../components/PositionPnlDetail";
+import { useToast } from "../components/Toaster";
 import {
 	Button,
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
 	EmptyState,
 	ErrorBanner,
 	HelpTip,
@@ -89,6 +98,11 @@ import {
 	saveChartDetails,
 	saveChartGranularity,
 } from "../lib/preferences";
+import {
+	loadWithdrawalDraft,
+	saveWithdrawalDraft,
+	withdrawalDraftKey,
+} from "../lib/withdrawal-draft";
 
 // Lazy: pull in recharts; keep it out of the initial bundle.
 const PerformanceChart = lazy(() =>
@@ -107,12 +121,20 @@ const FREQUENCIES: Array<{ value: CapitalPayoutFrequency; label: string }> = [
 ];
 
 const PAYOUT_MODES: Array<{ value: PayoutMode; label: string }> = [
-	{ value: "cash", label: "Pay profit out" },
-	{ value: "reinvest", label: "Reinvest profit" },
+	{ value: "cash", label: "Pay out" },
+	{ value: "reinvest", label: "Reinvest" },
 ];
 
 interface ContactDraft {
 	tornId: string;
+}
+
+interface DeskConfirm {
+	title: string;
+	description: string;
+	confirmLabel: string;
+	destructive?: boolean;
+	onConfirm: () => void;
 }
 
 function emptyContactDraft(): ContactDraft {
@@ -169,6 +191,12 @@ function DeskBook({ book }: { book: Book }) {
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [busy, setBusy] = useState(false);
+	const { toast } = useToast();
+	const [investorDialogOpen, setInvestorDialogOpen] = useState(false);
+	const [depositDialogOpen, setDepositDialogOpen] = useState(false);
+	const [contactDialogOpen, setContactDialogOpen] = useState(false);
+	const [withdrawDialogOpen, setWithdrawDialogOpen] = useState(false);
+	const [confirmDialog, setConfirmDialog] = useState<DeskConfirm | null>(null);
 	const [tradesPage, setTradesPage] = useState(1);
 	const [pagedFills, setPagedFills] = useState<CapitalFillView[] | null>(null);
 	const [tradesLoading, setTradesLoading] = useState(false);
@@ -255,6 +283,7 @@ function DeskBook({ book }: { book: Book }) {
 	);
 	const withdrawQuoteExpired =
 		withdrawQuote !== null && withdrawQuoteRemaining <= 0;
+	const withdrawDraftStorageKey = withdrawalDraftKey("desk", book);
 
 	const { markUpdated } = useCapitalLive<CapitalAdminOverview>({
 		view: "admin",
@@ -268,7 +297,6 @@ function DeskBook({ book }: { book: Book }) {
 	});
 
 	const load = useCallback(async () => {
-		setLoading(true);
 		setError(null);
 		try {
 			const overview = await apiFetch<CapitalAdminOverview>(
@@ -297,8 +325,12 @@ function DeskBook({ book }: { book: Book }) {
 		setTradesPage(1);
 		setPagedFills(null);
 		setExpandedStockId(null);
-		setWithdrawQuote(null);
-	}, [book]);
+		const draft = loadWithdrawalDraft(withdrawDraftStorageKey);
+		setWithdrawInvestor(draft?.investorId ?? "");
+		setWithdrawAmount(draft?.amount ?? "");
+		setWithdrawQuote(draft?.quote ?? null);
+		if (draft?.quote) toast("Withdrawal quote restored.", "info");
+	}, [book, withdrawDraftStorageKey, toast]);
 
 	useEffect(() => {
 		if (!authenticated || authLoading) return;
@@ -355,15 +387,19 @@ function DeskBook({ book }: { book: Book }) {
 		};
 	}, [book, tradesPage]);
 
-	const runAction = async (fn: () => Promise<unknown>) => {
+	const runAction = async (
+		fn: () => Promise<unknown>,
+		successMessage?: string,
+	) => {
 		setBusy(true);
 		setError(null);
 		try {
 			await fn();
 			await load();
+			if (successMessage) toast(successMessage, "success");
 			return true;
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Action failed.");
+			toast(err instanceof Error ? err.message : "Action failed.", "error");
 			return false;
 		} finally {
 			setBusy(false);
@@ -394,11 +430,11 @@ function DeskBook({ book }: { book: Book }) {
 		const isFaction = investorKind === "faction";
 		if (isFaction) {
 			if (!Number.isInteger(factionId) || factionId <= 0) {
-				setError("A valid faction ID is required.");
+				toast("A valid faction ID is required.", "error");
 				return;
 			}
 		} else if (!Number.isInteger(tornId) || tornId <= 0) {
-			setError("A valid Torn ID is required.");
+			toast("A valid Torn ID is required.", "error");
 			return;
 		}
 		const contacts = investorContacts
@@ -410,50 +446,67 @@ function DeskBook({ book }: { book: Book }) {
 			.filter(
 				(contact): contact is NonNullable<typeof contact> => contact !== null,
 			);
-		const ok = await runAction(() =>
-			apiFetch(`/v2/capital/admin/${book}/investors`, {
-				method: "POST",
-				body: JSON.stringify({
-					kind: investorKind,
-					...(isFaction ? { factionId } : { tornId }),
-					frequency: investorFrequency,
-					payoutMode: investorPayoutMode,
-					...(contacts.length > 0 ? { contacts } : {}),
+		const ok = await runAction(
+			() =>
+				apiFetch(`/v2/capital/admin/${book}/investors`, {
+					method: "POST",
+					body: JSON.stringify({
+						kind: investorKind,
+						...(isFaction ? { factionId } : { tornId }),
+						frequency: investorFrequency,
+						payoutMode: investorPayoutMode,
+						...(contacts.length > 0 ? { contacts } : {}),
+					}),
 				}),
-			}),
+			"Investor created.",
 		);
 		if (!ok) return;
 		setInvestorTornId("");
 		setInvestorFactionId("");
 		setInvestorContacts([]);
+		setInvestorDialogOpen(false);
 	};
 
 	const addContactToInvestor = async () => {
 		if (!contactInvestor) return;
 		const tornId = Number(contactTornId);
 		if (!Number.isInteger(tornId) || tornId <= 0) {
-			setError("A Torn ID is required.");
+			toast("A Torn ID is required.", "error");
 			return;
 		}
-		const ok = await runAction(() =>
-			apiFetch(
-				`/v2/capital/admin/${book}/investors/${contactInvestor}/contacts`,
-				{
-					method: "POST",
-					body: JSON.stringify({ tornId }),
-				},
-			),
+		const ok = await runAction(
+			() =>
+				apiFetch(
+					`/v2/capital/admin/${book}/investors/${contactInvestor}/contacts`,
+					{
+						method: "POST",
+						body: JSON.stringify({ tornId }),
+					},
+				),
+			"Contact added.",
 		);
 		if (!ok) return;
 		setContactTornId("");
+		setContactDialogOpen(false);
 	};
 
-	const removeContact = async (contactId: string) => {
-		await runAction(() =>
-			apiFetch(`/v2/capital/admin/${book}/contacts/${contactId}`, {
-				method: "DELETE",
-			}),
-		);
+	const removeContact = (contactId: string) => {
+		setConfirmDialog({
+			title: "Remove contact?",
+			description:
+				"They will immediately lose access to this investor's portfolio and alerts.",
+			confirmLabel: "Remove",
+			destructive: true,
+			onConfirm: () => {
+				void runAction(
+					() =>
+						apiFetch(`/v2/capital/admin/${book}/contacts/${contactId}`, {
+							method: "DELETE",
+						}),
+					"Contact removed.",
+				);
+			},
+		});
 	};
 
 	const updateInvestorSettings = async (
@@ -463,43 +516,37 @@ function DeskBook({ book }: { book: Book }) {
 			payoutMode: PayoutMode;
 		}>,
 	) => {
-		setBusy(true);
-		setError(null);
-		try {
-			await apiFetch(`/v2/capital/admin/${book}/investors/${investorId}`, {
-				method: "PATCH",
-				body: JSON.stringify(patch),
-			});
-			await load();
-		} catch (err) {
-			setError(
-				err instanceof Error
-					? err.message
-					: "Failed to update investor settings.",
-			);
-		} finally {
-			setBusy(false);
-		}
+		await runAction(
+			() =>
+				apiFetch(`/v2/capital/admin/${book}/investors/${investorId}`, {
+					method: "PATCH",
+					body: JSON.stringify(patch),
+				}),
+			"Investor settings saved.",
+		);
 	};
 
 	const createDeposit = async () => {
 		if (!depositInvestor || !depositAmount) return;
-		await runAction(() =>
-			apiFetch(
-				`/v2/capital/admin/${book}/investors/${depositInvestor}/deposits`,
-				{
-					method: "POST",
-					body: JSON.stringify({ amount: depositAmount }),
-				},
-			),
+		const ok = await runAction(
+			() =>
+				apiFetch(
+					`/v2/capital/admin/${book}/investors/${depositInvestor}/deposits`,
+					{
+						method: "POST",
+						body: JSON.stringify({ amount: depositAmount }),
+					},
+				),
+			"Deposit recorded.",
 		);
+		if (!ok) return;
 		setDepositAmount("");
+		setDepositDialogOpen(false);
 	};
 
 	const requestWithdrawalQuote = async () => {
 		if (!withdrawInvestor || !withdrawAmount) return;
 		setBusy(true);
-		setError(null);
 		setWithdrawQuote(null);
 		try {
 			const quote = await apiFetch<CapitalWithdrawalQuote>(
@@ -513,8 +560,13 @@ function DeskBook({ book }: { book: Book }) {
 				},
 			);
 			setWithdrawQuote(quote);
+			saveWithdrawalDraft(withdrawDraftStorageKey, {
+				investorId: withdrawInvestor,
+				amount: withdrawAmount,
+				quote,
+			});
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Quote failed.");
+			toast(err instanceof Error ? err.message : "Quote failed.", "error");
 		} finally {
 			setBusy(false);
 		}
@@ -522,15 +574,23 @@ function DeskBook({ book }: { book: Book }) {
 
 	const requestWithdrawal = async () => {
 		if (!withdrawQuote || withdrawQuoteExpired) return;
-		const ok = await runAction(() =>
-			apiFetch(`/v2/capital/admin/${book}/withdrawals`, {
-				method: "POST",
-				body: JSON.stringify({ quoteId: withdrawQuote.quoteId }),
-			}),
+		const ok = await runAction(
+			() =>
+				apiFetch(`/v2/capital/admin/${book}/withdrawals`, {
+					method: "POST",
+					body: JSON.stringify({ quoteId: withdrawQuote.quoteId }),
+				}),
+			"Withdrawal requested.",
 		);
 		if (ok) {
 			setWithdrawAmount("");
 			setWithdrawQuote(null);
+			setWithdrawDialogOpen(false);
+			saveWithdrawalDraft(withdrawDraftStorageKey, {
+				investorId: withdrawInvestor,
+				amount: "",
+				quote: null,
+			});
 		}
 	};
 
@@ -538,11 +598,19 @@ function DeskBook({ book }: { book: Book }) {
 		request: CapitalWithdrawalView,
 		action: "approve" | "reject" | "pay",
 	) => {
-		await runAction(() =>
-			apiFetch(
-				`/v2/capital/admin/${book}/withdrawals/${request.id}/${action}`,
-				{ method: "POST", body: "{}" },
-			),
+		const message =
+			action === "approve"
+				? "Withdrawal approved."
+				: action === "reject"
+					? "Withdrawal rejected."
+					: "Withdrawal marked paid.";
+		await runAction(
+			() =>
+				apiFetch(
+					`/v2/capital/admin/${book}/withdrawals/${request.id}/${action}`,
+					{ method: "POST", body: "{}" },
+				),
+			message,
 		);
 	};
 
@@ -784,222 +852,7 @@ function DeskBook({ book }: { book: Book }) {
 				</>
 			) : null}
 
-			<div className="mt-4">
-				<SectionCard
-					title="Create investor"
-					description="Live users need a Torn ID; factions need a faction ID. Cadence and profit handling are investor settings; every later deposit inherits them."
-				>
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">Kind</Label>
-							<Select
-								value={investorKind}
-								onValueChange={(value) => {
-									setInvestorKind(value);
-									if (value === "faction") {
-										setInvestorContacts((current) =>
-											current.length > 0 ? current : [emptyContactDraft()],
-										);
-									}
-								}}
-							>
-								<SelectTrigger className="w-full">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectItem value="user">User</SelectItem>
-									<SelectItem value="faction">Faction</SelectItem>
-								</SelectContent>
-							</Select>
-						</div>
-						{investorKind === "faction" ? (
-							<div className="space-y-1">
-								<Label className="text-xs text-muted-foreground">
-									Faction ID (required)
-								</Label>
-								<NumberInput
-									group={false}
-									placeholder="e.g. 12345"
-									value={investorFactionId}
-									onValueChange={setInvestorFactionId}
-								/>
-							</div>
-						) : (
-							<div className="space-y-1">
-								<Label className="text-xs text-muted-foreground">
-									Torn ID (required)
-								</Label>
-								<NumberInput
-									group={false}
-									placeholder="e.g. 1934909"
-									value={investorTornId}
-									onValueChange={setInvestorTornId}
-								/>
-							</div>
-						)}
-						<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-							<div className="space-y-1">
-								<Label className="text-xs text-muted-foreground">Cadence</Label>
-								<Select
-									value={investorFrequency}
-									onValueChange={(value) =>
-										setInvestorFrequency(value as CapitalPayoutFrequency)
-									}
-								>
-									<SelectTrigger className="w-full">
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										{FREQUENCIES.map((frequency) => (
-											<SelectItem key={frequency.value} value={frequency.value}>
-												{frequency.label}
-											</SelectItem>
-										))}
-									</SelectContent>
-								</Select>
-							</div>
-							<div className="space-y-1">
-								<Label className="text-xs text-muted-foreground">Profit</Label>
-								<Select
-									value={investorPayoutMode}
-									onValueChange={(value) =>
-										setInvestorPayoutMode(value as PayoutMode)
-									}
-								>
-									<SelectTrigger className="w-full">
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										{PAYOUT_MODES.map((mode) => (
-											<SelectItem key={mode.value} value={mode.value}>
-												{mode.label}
-											</SelectItem>
-										))}
-									</SelectContent>
-								</Select>
-							</div>
-						</div>
-					</div>
-
-					{investorKind === "faction" ? (
-						<div className="mt-3 rounded-lg border border-border/60 p-3">
-							<div className="flex flex-wrap items-center justify-between gap-2">
-								<div>
-									<p className="text-xs font-medium">Admins with access</p>
-									<p className="text-xs text-muted-foreground">
-										Each user sees this faction portfolio. Admins can invest and
-										withdraw; viewers can only read.
-									</p>
-								</div>
-								<Button
-									variant="outline"
-									size="sm"
-									onClick={() =>
-										setInvestorContacts((current) => [
-											...current,
-											emptyContactDraft(),
-										])
-									}
-								>
-									<Plus className="size-4" /> Add user
-								</Button>
-							</div>
-							{investorContacts.length === 0 ? (
-								<p className="mt-2 text-xs text-muted-foreground">
-									No extra users. The faction investor itself still owns the
-									lots.
-								</p>
-							) : (
-								<div className="mt-2 space-y-2">
-									{investorContacts.map((contact, index) => (
-										<div
-											// Draft rows have no stable id; the index is the identity.
-											key={`contact-${index}`}
-											className="flex items-center gap-2 rounded-md border border-border/40 p-2"
-										>
-											<NumberInput
-												group={false}
-												placeholder="Torn ID"
-												value={contact.tornId}
-												onValueChange={(value) =>
-													setInvestorContacts((current) =>
-														current.map((row, rowIndex) =>
-															rowIndex === index
-																? { ...row, tornId: value }
-																: row,
-														),
-													)
-												}
-											/>
-											<Button
-												variant="ghost"
-												size="icon"
-												aria-label="Remove user"
-												onClick={() =>
-													setInvestorContacts((current) =>
-														current.filter((_, rowIndex) => rowIndex !== index),
-													)
-												}
-											>
-												<Trash2 className="size-4" />
-											</Button>
-										</div>
-									))}
-								</div>
-							)}
-						</div>
-					) : null}
-
-					<Button
-						className="mt-2"
-						onClick={createInvestor}
-						disabled={
-							busy ||
-							(investorKind === "faction"
-								? Number(investorFactionId) <= 0
-								: Number(investorTornId) <= 0)
-						}
-					>
-						<Save className="size-4" /> Create
-					</Button>
-				</SectionCard>
-			</div>
-
 			<div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-				<SectionCard
-					title="Record a deposit"
-					description="Only the amount is entered here. Cadence and profit handling come from the investor's settings below. A new investor's first deposit must be at least 1,000,000,000; later deposits can be any positive amount."
-				>
-					<div className="space-y-2">
-						<Select
-							value={depositInvestor || undefined}
-							onValueChange={setDepositInvestor}
-						>
-							<SelectTrigger className="w-full">
-								<SelectValue placeholder="Select investor…" />
-							</SelectTrigger>
-							<SelectContent>
-								{investors.map((row) => (
-									<SelectItem key={row.investor.id} value={row.investor.id}>
-										{row.investor.displayName} · {compactMoney(row.principal)}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-						<NumberInput
-							placeholder="Amount"
-							value={depositAmount}
-							onValueChange={setDepositAmount}
-						/>
-						<Button
-							onClick={createDeposit}
-							disabled={busy || !depositInvestor || !depositAmount}
-						>
-							Record deposit
-						</Button>
-					</div>
-				</SectionCard>
-
 				<SectionCard
 					title="Payouts"
 					description="Mark a payout paid after the in-game transfer."
@@ -1024,14 +877,26 @@ function DeskBook({ book }: { book: Book }) {
 										variant="outline"
 										disabled={busy}
 										onClick={() =>
-											void runAction(() =>
-												apiFetch(`/v2/capital/admin/${book}/payouts/pay`, {
-													method: "POST",
-													body: JSON.stringify({
-														obligationId: payout.id,
-													}),
-												}),
-											)
+											setConfirmDialog({
+												title: "Mark payout paid?",
+												description: `${payout.investorName}'s ${compactMoney(payout.netAmount)} net payout. Only do this after the in-game transfer; it cannot be undone.`,
+												confirmLabel: "Mark paid",
+												onConfirm: () => {
+													void runAction(
+														() =>
+															apiFetch(
+																`/v2/capital/admin/${book}/payouts/pay`,
+																{
+																	method: "POST",
+																	body: JSON.stringify({
+																		obligationId: payout.id,
+																	}),
+																},
+															),
+														"Payout marked paid.",
+													);
+												},
+											})
 										}
 									>
 										Mark paid
@@ -1047,60 +912,17 @@ function DeskBook({ book }: { book: Book }) {
 				<SectionCard
 					title="Withdrawals"
 					description="Request, approve and settle an investor exit. Operator withdrawals skip performance and exit fees."
+					actions={
+						<Button size="sm" onClick={() => setWithdrawDialogOpen(true)}>
+							<Plus className="size-4" />{" "}
+							{withdrawQuote && !withdrawQuoteExpired
+								? "Review quote"
+								: "Request withdrawal"}
+						</Button>
+					}
 				>
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-						<Select
-							value={withdrawInvestor || undefined}
-							onValueChange={(value) => {
-								setWithdrawInvestor(value);
-								setWithdrawQuote(null);
-							}}
-						>
-							<SelectTrigger className="w-full">
-								<SelectValue placeholder="Select investor…" />
-							</SelectTrigger>
-							<SelectContent>
-								{investors.map((row) => (
-									<SelectItem key={row.investor.id} value={row.investor.id}>
-										{row.investor.displayName} ·{" "}
-										{compactMoney(row.currentValue)}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-						<NumberInput
-							placeholder="Amount"
-							value={withdrawAmount}
-							onValueChange={(value) => {
-								setWithdrawAmount(value);
-								setWithdrawQuote(null);
-							}}
-						/>
-						<Button
-							variant="secondary"
-							onClick={requestWithdrawalQuote}
-							disabled={busy || !withdrawInvestor || !withdrawAmount}
-						>
-							Get quote
-						</Button>
-						<Button
-							variant="outline"
-							onClick={requestWithdrawal}
-							disabled={busy || !withdrawQuote || withdrawQuoteExpired}
-						>
-							Request withdrawal
-						</Button>
-					</div>
-					{withdrawQuote ? (
-						<div className="mt-3 max-w-md">
-							<WithdrawalQuoteDetails
-								quote={withdrawQuote}
-								remainingSeconds={withdrawQuoteRemaining}
-							/>
-						</div>
-					) : null}
 					{data?.withdrawalsPending.length ? (
-						<div className="mt-3 space-y-2">
+						<div className="space-y-2">
 							{data.withdrawalsPending.map((request) => (
 								<div
 									key={request.id}
@@ -1131,7 +953,15 @@ function DeskBook({ book }: { book: Book }) {
 										) : (
 											<Button
 												disabled={busy}
-												onClick={() => void changeWithdrawal(request, "pay")}
+												onClick={() =>
+													setConfirmDialog({
+														title: "Mark withdrawal paid?",
+														description: `${request.investorName}'s ${compactMoney(request.netAmount)} net withdrawal. Only do this after the in-game transfer; it cannot be undone.`,
+														confirmLabel: "Mark paid",
+														onConfirm: () =>
+															void changeWithdrawal(request, "pay"),
+													})
+												}
 											>
 												Mark paid
 											</Button>
@@ -1139,7 +969,16 @@ function DeskBook({ book }: { book: Book }) {
 										<Button
 											variant="ghost"
 											disabled={busy}
-											onClick={() => void changeWithdrawal(request, "reject")}
+											onClick={() =>
+												setConfirmDialog({
+													title: "Reject withdrawal?",
+													description: `${request.investorName}'s ${compactMoney(request.netAmount)} net withdrawal request will be closed.`,
+													confirmLabel: "Reject",
+													destructive: true,
+													onConfirm: () =>
+														void changeWithdrawal(request, "reject"),
+												})
+											}
 										>
 											Reject
 										</Button>
@@ -1148,56 +987,26 @@ function DeskBook({ book }: { book: Book }) {
 							))}
 						</div>
 					) : (
-						<div className="mt-3">
-							<EmptyState title="No withdrawals pending" />
-						</div>
+						<EmptyState title="No withdrawals pending" />
 					)}
 				</SectionCard>
+			</div>
+
+			<div className="mt-4">
 				<SectionCard
 					title="Investor contacts"
 					description="Anyone added to an investor can manage it and request everything. They can turn their own daily digest off in Portfolio."
+					actions={
+						<Button
+							size="sm"
+							variant="outline"
+							onClick={() => setContactDialogOpen(true)}
+						>
+							<Plus className="size-4" /> Add contact
+						</Button>
+					}
 				>
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">Investor</Label>
-							<Select
-								value={contactInvestor || undefined}
-								onValueChange={setContactInvestor}
-							>
-								<SelectTrigger className="w-full">
-									<SelectValue placeholder="Select investor…" />
-								</SelectTrigger>
-								<SelectContent>
-									{investors.map((row) => (
-										<SelectItem key={row.investor.id} value={row.investor.id}>
-											{row.investor.displayName}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-						</div>
-						<div className="space-y-1">
-							<Label className="text-xs text-muted-foreground">Torn ID</Label>
-							<NumberInput
-								group={false}
-								placeholder="Torn ID"
-								value={contactTornId}
-								onValueChange={setContactTornId}
-							/>
-						</div>
-						<div className="flex items-end">
-							<Button
-								className="w-full"
-								onClick={() => void addContactToInvestor()}
-								disabled={
-									busy || !contactInvestor || Number(contactTornId) <= 0
-								}
-							>
-								<Plus className="size-4" /> Add
-							</Button>
-						</div>
-					</div>
-					<div className="mt-3 space-y-3">
+					<div className="space-y-3">
 						{investors.filter((row) => row.investor.contacts.length > 0)
 							.length === 0 ? (
 							<EmptyState title="No contacts yet" />
@@ -1226,7 +1035,7 @@ function DeskBook({ book }: { book: Book }) {
 														size="icon"
 														className="size-6"
 														aria-label="Remove contact"
-														onClick={() => void removeContact(contact.id)}
+														onClick={() => removeContact(contact.id)}
 													>
 														<Trash2 className="size-3" />
 													</Button>
@@ -1241,7 +1050,25 @@ function DeskBook({ book }: { book: Book }) {
 			</div>
 
 			<div className="mt-4">
-				<SectionCard title="Investors">
+				<SectionCard
+					title="Investors"
+					description="Cadence is one setting per investor. New lots follow it immediately; existing lots finish their current payout period at their recorded cadence, then switch."
+					actions={
+						<div className="flex flex-wrap items-center gap-2">
+							<Button size="sm" onClick={() => setInvestorDialogOpen(true)}>
+								<Plus className="size-4" /> Add investor
+							</Button>
+							<Button
+								size="sm"
+								variant="outline"
+								onClick={() => setDepositDialogOpen(true)}
+								disabled={!investors.length}
+							>
+								<Plus className="size-4" /> Record deposit
+							</Button>
+						</div>
+					}
+				>
 					{investors.length ? (
 						<>
 							<ul className="divide-y divide-border/30 sm:hidden">
@@ -1798,6 +1625,417 @@ function DeskBook({ book }: { book: Book }) {
 					</SectionCard>
 				</div>
 			) : null}
+			<Dialog open={investorDialogOpen} onOpenChange={setInvestorDialogOpen}>
+				<DialogContent className="sm:max-w-xl">
+					<DialogHeader>
+						<DialogTitle>Create investor</DialogTitle>
+						<DialogDescription>
+							Live users need a Torn ID; factions need a faction ID. Cadence and
+							profit handling are investor settings; every later deposit
+							inherits them.
+						</DialogDescription>
+					</DialogHeader>
+					<div className="space-y-3">
+						<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+							<div className="space-y-1">
+								<Label className="text-xs text-muted-foreground">Kind</Label>
+								<Select
+									value={investorKind}
+									onValueChange={(value) => {
+										setInvestorKind(value);
+										if (value === "faction") {
+											setInvestorContacts((current) =>
+												current.length > 0 ? current : [emptyContactDraft()],
+											);
+										}
+									}}
+								>
+									<SelectTrigger className="w-full">
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectItem value="user">User</SelectItem>
+										<SelectItem value="faction">Faction</SelectItem>
+									</SelectContent>
+								</Select>
+							</div>
+							{investorKind === "faction" ? (
+								<div className="space-y-1">
+									<Label className="text-xs text-muted-foreground">
+										Faction ID (required)
+									</Label>
+									<NumberInput
+										group={false}
+										placeholder="e.g. 12345"
+										value={investorFactionId}
+										onValueChange={setInvestorFactionId}
+									/>
+								</div>
+							) : (
+								<div className="space-y-1">
+									<Label className="text-xs text-muted-foreground">
+										Torn ID (required)
+									</Label>
+									<NumberInput
+										group={false}
+										placeholder="e.g. 1934909"
+										value={investorTornId}
+										onValueChange={setInvestorTornId}
+									/>
+								</div>
+							)}
+							<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+								<div className="space-y-1">
+									<Label className="text-xs text-muted-foreground">
+										Cadence
+									</Label>
+									<Select
+										value={investorFrequency}
+										onValueChange={(value) =>
+											setInvestorFrequency(value as CapitalPayoutFrequency)
+										}
+									>
+										<SelectTrigger className="w-full">
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											{FREQUENCIES.map((frequency) => (
+												<SelectItem
+													key={frequency.value}
+													value={frequency.value}
+												>
+													{frequency.label}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+								</div>
+								<div className="space-y-1">
+									<Label className="text-xs text-muted-foreground">
+										Profit
+									</Label>
+									<Select
+										value={investorPayoutMode}
+										onValueChange={(value) =>
+											setInvestorPayoutMode(value as PayoutMode)
+										}
+									>
+										<SelectTrigger className="w-full">
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											{PAYOUT_MODES.map((mode) => (
+												<SelectItem key={mode.value} value={mode.value}>
+													{mode.label}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+								</div>
+							</div>
+						</div>
+
+						{investorKind === "faction" ? (
+							<div className="rounded-lg border border-border/60 p-3">
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<div>
+										<p className="text-xs font-medium">Admins with access</p>
+										<p className="text-xs text-muted-foreground">
+											Each user sees this faction portfolio. Admins can invest
+											and withdraw; viewers can only read.
+										</p>
+									</div>
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() =>
+											setInvestorContacts((current) => [
+												...current,
+												emptyContactDraft(),
+											])
+										}
+									>
+										<Plus className="size-4" /> Add user
+									</Button>
+								</div>
+								{investorContacts.length === 0 ? (
+									<p className="mt-2 text-xs text-muted-foreground">
+										No extra users. The faction investor itself still owns the
+										lots.
+									</p>
+								) : (
+									<div className="mt-2 space-y-2">
+										{investorContacts.map((contact, index) => (
+											<div
+												// Draft rows have no stable id; the index is the identity.
+												key={`contact-${index}`}
+												className="flex items-center gap-2 rounded-md border border-border/40 p-2"
+											>
+												<NumberInput
+													group={false}
+													placeholder="Torn ID"
+													value={contact.tornId}
+													onValueChange={(value) =>
+														setInvestorContacts((current) =>
+															current.map((row, rowIndex) =>
+																rowIndex === index
+																	? { ...row, tornId: value }
+																	: row,
+															),
+														)
+													}
+												/>
+												<Button
+													variant="ghost"
+													size="icon"
+													aria-label="Remove user"
+													onClick={() =>
+														setInvestorContacts((current) =>
+															current.filter(
+																(_, rowIndex) => rowIndex !== index,
+															),
+														)
+													}
+												>
+													<Trash2 className="size-4" />
+												</Button>
+											</div>
+										))}
+									</div>
+								)}
+							</div>
+						) : null}
+					</div>
+					<DialogFooter>
+						<DialogClose asChild>
+							<Button variant="outline">Cancel</Button>
+						</DialogClose>
+						<Button
+							onClick={() => void createInvestor()}
+							disabled={
+								busy ||
+								(investorKind === "faction"
+									? Number(investorFactionId) <= 0
+									: Number(investorTornId) <= 0)
+							}
+						>
+							<Save className="size-4" /> Create
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<Dialog open={depositDialogOpen} onOpenChange={setDepositDialogOpen}>
+				<DialogContent className="sm:max-w-lg">
+					<DialogHeader>
+						<DialogTitle>Record a deposit</DialogTitle>
+						<DialogDescription>
+							Only the amount is entered here. Cadence and profit handling come
+							from the investor's settings. A new investor's first deposit must
+							be at least 1,000,000,000; later deposits can be any positive
+							amount.
+						</DialogDescription>
+					</DialogHeader>
+					<div className="space-y-3">
+						<div className="space-y-1">
+							<Label className="text-xs text-muted-foreground">Investor</Label>
+							<Select
+								value={depositInvestor || undefined}
+								onValueChange={setDepositInvestor}
+							>
+								<SelectTrigger className="w-full">
+									<SelectValue placeholder="Select investor…" />
+								</SelectTrigger>
+								<SelectContent>
+									{investors.map((row) => (
+										<SelectItem key={row.investor.id} value={row.investor.id}>
+											{row.investor.displayName} · {compactMoney(row.principal)}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
+						<div className="space-y-1">
+							<Label className="text-xs text-muted-foreground">Amount</Label>
+							<NumberInput
+								placeholder="Amount"
+								value={depositAmount}
+								onValueChange={setDepositAmount}
+							/>
+						</div>
+					</div>
+					<DialogFooter>
+						<DialogClose asChild>
+							<Button variant="outline">Cancel</Button>
+						</DialogClose>
+						<Button
+							onClick={() => void createDeposit()}
+							disabled={busy || !depositInvestor || !depositAmount}
+						>
+							Record deposit
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<Dialog open={contactDialogOpen} onOpenChange={setContactDialogOpen}>
+				<DialogContent className="sm:max-w-lg">
+					<DialogHeader>
+						<DialogTitle>Add investor contact</DialogTitle>
+						<DialogDescription>
+							Anyone added to an investor can manage it and request everything.
+							They can turn their own daily digest off in Portfolio.
+						</DialogDescription>
+					</DialogHeader>
+					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+						<div className="space-y-1">
+							<Label className="text-xs text-muted-foreground">Investor</Label>
+							<Select
+								value={contactInvestor || undefined}
+								onValueChange={setContactInvestor}
+							>
+								<SelectTrigger className="w-full">
+									<SelectValue placeholder="Select investor…" />
+								</SelectTrigger>
+								<SelectContent>
+									{investors.map((row) => (
+										<SelectItem key={row.investor.id} value={row.investor.id}>
+											{row.investor.displayName}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
+						<div className="space-y-1">
+							<Label className="text-xs text-muted-foreground">Torn ID</Label>
+							<NumberInput
+								group={false}
+								placeholder="Torn ID"
+								value={contactTornId}
+								onValueChange={setContactTornId}
+							/>
+						</div>
+					</div>
+					<DialogFooter>
+						<DialogClose asChild>
+							<Button variant="outline">Cancel</Button>
+						</DialogClose>
+						<Button
+							onClick={() => void addContactToInvestor()}
+							disabled={busy || !contactInvestor || Number(contactTornId) <= 0}
+						>
+							<Plus className="size-4" /> Add contact
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<Dialog open={withdrawDialogOpen} onOpenChange={setWithdrawDialogOpen}>
+				<DialogContent className="sm:max-w-lg">
+					<DialogHeader>
+						<DialogTitle>Request withdrawal</DialogTitle>
+						<DialogDescription>
+							A quote locks the fees and net amount for 15 minutes. Nothing is
+							submitted until you request the withdrawal.
+						</DialogDescription>
+					</DialogHeader>
+					<div className="space-y-3">
+						<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+							<div className="space-y-1">
+								<Label className="text-xs text-muted-foreground">
+									Investor
+								</Label>
+								<Select
+									value={withdrawInvestor || undefined}
+									onValueChange={(value) => {
+										setWithdrawInvestor(value);
+										setWithdrawQuote(null);
+										saveWithdrawalDraft(withdrawDraftStorageKey, {
+											investorId: value,
+											amount: withdrawAmount,
+											quote: null,
+										});
+									}}
+								>
+									<SelectTrigger className="w-full">
+										<SelectValue placeholder="Select investor…" />
+									</SelectTrigger>
+									<SelectContent>
+										{investors.map((row) => (
+											<SelectItem key={row.investor.id} value={row.investor.id}>
+												{row.investor.displayName} ·{" "}
+												{compactMoney(row.currentValue)}
+											</SelectItem>
+										))}
+									</SelectContent>
+								</Select>
+							</div>
+							<div className="space-y-1">
+								<Label className="text-xs text-muted-foreground">Amount</Label>
+								<NumberInput
+									placeholder="Amount"
+									value={withdrawAmount}
+									onValueChange={(value) => {
+										setWithdrawAmount(value);
+										setWithdrawQuote(null);
+										saveWithdrawalDraft(withdrawDraftStorageKey, {
+											investorId: withdrawInvestor,
+											amount: value,
+											quote: null,
+										});
+									}}
+								/>
+							</div>
+						</div>
+						{withdrawQuote ? (
+							<div className="space-y-2">
+								<WithdrawalQuoteDetails
+									quote={withdrawQuote}
+									remainingSeconds={withdrawQuoteRemaining}
+								/>
+								<Button
+									className="w-full"
+									onClick={() => void requestWithdrawal()}
+									disabled={busy || withdrawQuoteExpired}
+								>
+									Request withdrawal
+								</Button>
+							</div>
+						) : null}
+					</div>
+					<DialogFooter>
+						<DialogClose asChild>
+							<Button variant="outline">Close</Button>
+						</DialogClose>
+						{withdrawQuote && !withdrawQuoteExpired ? null : (
+							<Button
+								variant="secondary"
+								onClick={() => void requestWithdrawalQuote()}
+								disabled={busy || !withdrawInvestor || !withdrawAmount}
+							>
+								{withdrawQuote ? "Get new quote" : "Get quote"}
+							</Button>
+						)}
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<ConfirmDialog
+				open={confirmDialog !== null}
+				onOpenChange={(open) => {
+					if (!open) setConfirmDialog(null);
+				}}
+				title={confirmDialog?.title ?? ""}
+				description={confirmDialog?.description ?? ""}
+				confirmLabel={confirmDialog?.confirmLabel}
+				destructive={confirmDialog?.destructive}
+				busy={busy}
+				onConfirm={() => {
+					const action = confirmDialog?.onConfirm;
+					setConfirmDialog(null);
+					action?.();
+				}}
+			/>
 		</>
 	);
 }

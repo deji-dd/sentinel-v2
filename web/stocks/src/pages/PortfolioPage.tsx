@@ -4,6 +4,7 @@ import type {
 	CapitalInvestorPortfolio,
 	CapitalInvestorTotals,
 	CapitalLotView,
+	CapitalPayoutFrequency,
 	CapitalPerformancePoint,
 	CapitalWithdrawalQuote,
 } from "@sentinel/schemas";
@@ -11,7 +12,9 @@ import { Loader2, Wallet } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { PersonalValueChart } from "../components/PersonalValueChart";
+import { useToast } from "../components/Toaster";
 import {
+	formatCountdown,
 	useQuoteCountdown,
 	WithdrawalQuoteDetails,
 	withdrawalStatusLabel,
@@ -30,6 +33,13 @@ function capitalize(value: string): string {
 import {
 	Button,
 	CheckboxField,
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
 	EmptyState,
 	ErrorBanner,
 	Label,
@@ -55,15 +65,22 @@ import { useAuth } from "../contexts/AuthContext";
 import { apiFetch, compactMoney, isoDate, money, pct } from "../lib/api";
 import { useCapitalLive } from "../lib/live";
 import { cn } from "../lib/utils";
+import {
+	loadWithdrawalDraft,
+	saveWithdrawalDraft,
+	withdrawalDraftKey,
+} from "../lib/withdrawal-draft";
 
 function PortfolioHero({
 	totals,
 	lots,
 	performance,
+	cadence,
 }: {
 	totals: CapitalInvestorTotals;
 	lots: CapitalLotView[];
 	performance: CapitalPerformancePoint[];
+	cadence: CapitalPayoutFrequency | null;
 }) {
 	const activeLots = lots.filter((lot) => lot.status === "active");
 	const joinedAt = activeLots
@@ -172,6 +189,12 @@ function PortfolioHero({
 								{money(totals.cumulativePayouts)}
 							</dd>
 						</div>
+						<div className="flex items-baseline justify-between gap-4 border-b border-border/60 py-2.5 text-[13px]">
+							<dt className="text-muted-foreground">Payout cadence</dt>
+							<dd title="New lots use this immediately. Existing lots adopt it after their current payout period settles.">
+								{cadence ? capitalize(cadence) : "—"}
+							</dd>
+						</div>
 						<div className="flex items-baseline justify-between gap-4 py-2.5 text-[13px]">
 							<dt className="text-muted-foreground">Next payout</dt>
 							<dd>{nextPayout ? isoDate(nextPayout) : "—"}</dd>
@@ -206,6 +229,7 @@ export function PortfolioPage() {
 	const [lotId, setLotId] = useState("");
 	const [amount, setAmount] = useState("");
 	const [quote, setQuote] = useState<CapitalWithdrawalQuote | null>(null);
+	const [withdrawDialogOpen, setWithdrawDialogOpen] = useState(false);
 	const [preferences, setPreferences] =
 		useState<CapitalAlertPreferences | null>(null);
 	const [delivery, setDelivery] = useState<CapitalAlertDeliveryStatus | null>(
@@ -213,6 +237,7 @@ export function PortfolioPage() {
 	);
 	const [botUserId, setBotUserId] = useState("");
 	const [busy, setBusy] = useState(false);
+	const { toast } = useToast();
 	const [testAlertSent, setTestAlertSent] = useState(false);
 	const [selectedInvestorId, setSelectedInvestorId] = useState(() => {
 		if (typeof window === "undefined") return "";
@@ -225,9 +250,15 @@ export function PortfolioPage() {
 		null;
 	const totals = selected?.totals ?? portfolio?.totals;
 	const lots = selected?.lots ?? portfolio?.lots ?? [];
+	const investorCadence =
+		selected?.investor.frequency ?? portfolio?.investor?.frequency ?? null;
 	const payouts = selected?.payouts ?? portfolio?.payouts ?? [];
 	const withdrawals = selected?.withdrawals ?? portfolio?.withdrawals ?? [];
 	const selectedInvestorKey = selected?.investor.id ?? "";
+	const withdrawDraftStorageKey = withdrawalDraftKey(
+		"portfolio",
+		selectedInvestorKey,
+	);
 	// A viewer has read-only access to that portfolio: no withdrawals or
 	// alert-preference changes.
 	const canManage = !selected || selected.role !== "viewer";
@@ -244,7 +275,6 @@ export function PortfolioPage() {
 	});
 
 	const load = useCallback(async () => {
-		setLoading(true);
 		setError(null);
 		try {
 			const data = await apiFetch<CapitalInvestorPortfolio>("/v2/capital/me");
@@ -296,19 +326,25 @@ export function PortfolioPage() {
 	}, [authLoading, authenticated, selectedInvestorKey]);
 
 	// Switching portfolio must not leave a lot (or quote) from the previous one
-	// selected in the withdrawal form.
+	// selected in the withdrawal form. Restore that portfolio's saved draft,
+	// including an unexpired quote, so a reload does not throw the 15-minute
+	// lock away and start a new one.
 	useEffect(() => {
+		if (!selectedInvestorKey) return;
 		const active = lots.filter((lot) => lot.status === "active");
-		setLotId((current) =>
-			active.some((lot) => lot.id === current)
-				? current
+		const draft = loadWithdrawalDraft(withdrawDraftStorageKey);
+		const draftLot = draft?.investmentId;
+		setLotId(
+			draftLot && active.some((lot) => lot.id === draftLot)
+				? draftLot
 				: (active[0]?.id ?? ""),
 		);
-		setQuote(null);
-		setAmount("");
+		setAmount(draft?.amount ?? "");
+		setQuote(draft?.quote ?? null);
+		if (draft?.quote) toast("Withdrawal quote restored.", "info");
 		// Only the selected portfolio drives the reset; `lots` is derived from it.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [selectedInvestorKey]);
+	}, [selectedInvestorKey, withdrawDraftStorageKey]);
 
 	const toggleAlertPreference = async (
 		key: "payoutsEnabled" | "returnEnabled" | "digestEnabled",
@@ -328,8 +364,12 @@ export function PortfolioPage() {
 				}),
 			});
 			setPreferences(data.preferences);
+			toast("Alert preferences saved.", "success");
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Could not save alerts.");
+			toast(
+				err instanceof Error ? err.message : "Could not save alerts.",
+				"error",
+			);
 		} finally {
 			setBusy(false);
 		}
@@ -345,9 +385,11 @@ export function PortfolioPage() {
 				body: "{}",
 			});
 			setTestAlertSent(true);
+			toast("Test alert queued.", "success");
 		} catch (err) {
-			setError(
+			toast(
 				err instanceof Error ? err.message : "Could not send the alert.",
+				"error",
 			);
 		} finally {
 			setBusy(false);
@@ -383,7 +425,11 @@ export function PortfolioPage() {
 	const requestQuote = async () => {
 		if (!lotId || !amount) return;
 		setBusy(true);
-		setError(null);
+		const draftBase = { investmentId: lotId, amount };
+		saveWithdrawalDraft(withdrawDraftStorageKey, {
+			...draftBase,
+			quote: null,
+		});
 		setQuote(null);
 		try {
 			const data = await apiFetch<CapitalWithdrawalQuote>(
@@ -394,8 +440,12 @@ export function PortfolioPage() {
 				},
 			);
 			setQuote(data);
+			saveWithdrawalDraft(withdrawDraftStorageKey, {
+				...draftBase,
+				quote: data,
+			});
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Quote failed.");
+			toast(err instanceof Error ? err.message : "Quote failed.", "error");
 		} finally {
 			setBusy(false);
 		}
@@ -404,7 +454,6 @@ export function PortfolioPage() {
 	const submitWithdrawal = async () => {
 		if (!lotId || !quote || quoteExpired) return;
 		setBusy(true);
-		setError(null);
 		try {
 			await apiFetch("/v2/capital/me/withdrawals", {
 				method: "POST",
@@ -415,9 +464,16 @@ export function PortfolioPage() {
 			});
 			setQuote(null);
 			setAmount("");
+			setWithdrawDialogOpen(false);
+			saveWithdrawalDraft(withdrawDraftStorageKey, {
+				investmentId: lotId,
+				amount: "",
+				quote: null,
+			});
+			toast("Withdrawal requested.", "success");
 			await load();
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Request failed.");
+			toast(err instanceof Error ? err.message : "Request failed.", "error");
 		} finally {
 			setBusy(false);
 		}
@@ -473,6 +529,7 @@ export function PortfolioPage() {
 					totals={totals}
 					lots={lots}
 					performance={portfolio?.performance ?? []}
+					cadence={investorCadence}
 				/>
 			) : null}
 
@@ -588,10 +645,7 @@ export function PortfolioPage() {
 
 			<div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
 				<div className="space-y-4 lg:col-span-2">
-					<SectionCard
-						title="Lots"
-						description="One lot per deposit. Payouts follow each lot's own cadence."
-					>
+					<SectionCard title="Lots" description="One lot per deposit.">
 						{activeLots.length === 0 ? (
 							<EmptyState
 								title="No active investment"
@@ -617,14 +671,9 @@ export function PortfolioPage() {
 										className="rounded-lg border border-border/60 p-3"
 									>
 										<div className="flex flex-wrap items-center justify-between gap-2">
-											<div className="flex items-center gap-2">
-												<StatusBadge tone="primary">
-													{capitalize(lot.frequency)}
-												</StatusBadge>
-												<span className="tabular text-[11px] text-muted-foreground">
-													{lot.id.slice(0, 8)}
-												</span>
-											</div>
+											<span className="tabular text-[11px] text-muted-foreground">
+												{lot.id.slice(0, 8)}
+											</span>
 											<span className="text-xs text-muted-foreground">
 												Next: {isoDate(lot.nextPayoutAtIso)}
 											</span>
@@ -747,71 +796,121 @@ export function PortfolioPage() {
 
 				<div className="space-y-4">
 					{canManage ? (
-						<SectionCard
-							title="Request a withdrawal"
-							description="A quote shows the performance fee and any loss before anything is paid."
-						>
-							<div className="space-y-3">
-								<div className="space-y-1">
-									<Label className="text-xs text-muted-foreground">Lot</Label>
-									<Select
-										value={lotId}
-										onValueChange={(value) => {
-											setLotId(value);
-											setQuote(null);
-										}}
-									>
-										<SelectTrigger className="w-full">
-											<SelectValue placeholder="Select a lot" />
-										</SelectTrigger>
-										<SelectContent>
-											{activeLots.map((lot) => (
-												<SelectItem key={lot.id} value={lot.id}>
-													{capitalize(lot.frequency)} ·{" "}
-													{compactMoney(lot.principal)} principal
-												</SelectItem>
-											))}
-										</SelectContent>
-									</Select>
-								</div>
-								<div className="space-y-1">
-									<Label className="text-xs text-muted-foreground">
-										Amount
-									</Label>
-									<NumberInput
-										placeholder="1,000,000"
-										value={amount}
-										onValueChange={(value) => {
-											setAmount(value);
-											setQuote(null);
-										}}
-									/>
-								</div>
-								<div className="flex flex-col gap-2 sm:flex-row">
-									<Button
-										variant="secondary"
-										onClick={requestQuote}
-										disabled={busy || !lotId || !amount}
-									>
-										{busy ? <Loader2 className="size-4 animate-spin" /> : null}
-										Get quote
+						<>
+							<SectionCard
+								title="Request a withdrawal"
+								description="A quote shows the performance fee and any loss before anything is paid."
+								actions={
+									<Button size="sm" onClick={() => setWithdrawDialogOpen(true)}>
+										<Wallet className="size-4" />{" "}
+										{quote && !quoteExpired
+											? "Review quote"
+											: "Request withdrawal"}
 									</Button>
-									<Button
-										onClick={submitWithdrawal}
-										disabled={busy || !quote || quoteExpired}
-									>
-										<Wallet className="size-4" /> Request
-									</Button>
-								</div>
+								}
+							>
+								<p className="text-xs text-muted-foreground">
+									{quote && !quoteExpired
+										? `Quote expires in ${formatCountdown(quoteRemaining)}.`
+										: "Quotes are locked for 15 minutes."}
+								</p>
+							</SectionCard>
 
-								{quote ? (
-									<WithdrawalQuoteDetails
-										quote={quote}
-										remainingSeconds={quoteRemaining}
-									/>
-								) : null}
-							</div>
-						</SectionCard>
+							<Dialog
+								open={withdrawDialogOpen}
+								onOpenChange={setWithdrawDialogOpen}
+							>
+								<DialogContent className="sm:max-w-lg">
+									<DialogHeader>
+										<DialogTitle>Request withdrawal</DialogTitle>
+										<DialogDescription>
+											A quote locks the fees and net amount for 15 minutes.
+											Nothing is submitted until you request the withdrawal.
+										</DialogDescription>
+									</DialogHeader>
+									<div className="space-y-3">
+										<div className="space-y-1">
+											<Label className="text-xs text-muted-foreground">
+												Lot
+											</Label>
+											<Select
+												value={lotId}
+												onValueChange={(value) => {
+													setLotId(value);
+													setQuote(null);
+													saveWithdrawalDraft(withdrawDraftStorageKey, {
+														investmentId: value,
+														amount,
+														quote: null,
+													});
+												}}
+											>
+												<SelectTrigger className="w-full">
+													<SelectValue placeholder="Select a lot" />
+												</SelectTrigger>
+												<SelectContent>
+													{activeLots.map((lot) => (
+														<SelectItem key={lot.id} value={lot.id}>
+															{compactMoney(lot.principal)} principal
+														</SelectItem>
+													))}
+												</SelectContent>
+											</Select>
+										</div>
+										<div className="space-y-1">
+											<Label className="text-xs text-muted-foreground">
+												Amount
+											</Label>
+											<NumberInput
+												placeholder="1,000,000"
+												value={amount}
+												onValueChange={(value) => {
+													setAmount(value);
+													setQuote(null);
+													saveWithdrawalDraft(withdrawDraftStorageKey, {
+														investmentId: lotId,
+														amount: value,
+														quote: null,
+													});
+												}}
+											/>
+										</div>
+										{quote ? (
+											<div className="space-y-2">
+												<WithdrawalQuoteDetails
+													quote={quote}
+													remainingSeconds={quoteRemaining}
+												/>
+												<Button
+													className="w-full"
+													onClick={() => void submitWithdrawal()}
+													disabled={busy || quoteExpired}
+												>
+													<Wallet className="size-4" /> Request withdrawal
+												</Button>
+											</div>
+										) : null}
+									</div>
+									<DialogFooter>
+										<DialogClose asChild>
+											<Button variant="outline">Close</Button>
+										</DialogClose>
+										{quote && !quoteExpired ? null : (
+											<Button
+												variant="secondary"
+												onClick={() => void requestQuote()}
+												disabled={busy || !lotId || !amount}
+											>
+												{busy ? (
+													<Loader2 className="size-4 animate-spin" />
+												) : null}
+												{quote ? "Get new quote" : "Get quote"}
+											</Button>
+										)}
+									</DialogFooter>
+								</DialogContent>
+							</Dialog>
+						</>
 					) : (
 						<SectionCard title="Request a withdrawal">
 							<p className="text-sm text-muted-foreground">

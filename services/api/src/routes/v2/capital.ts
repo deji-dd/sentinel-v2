@@ -1336,36 +1336,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					: body.kind === "withdrawal"
 						? "WDR"
 						: "DEP";
-			let frequency = isCapitalPayoutFrequency(body.frequency)
-				? body.frequency
-				: null;
-			let payoutMode =
-				body.payoutMode === "cash" || body.payoutMode === "reinvest"
-					? body.payoutMode
-					: null;
-			if (body.investorId && (frequency === null || payoutMode === null)) {
-				const [investor] = await db
-					.select()
-					.from(capitalInvestors)
-					.where(
-						and(
-							eq(capitalInvestors.book, book),
-							eq(capitalInvestors.id, body.investorId),
-						),
-					)
-					.limit(1);
-				if (investor) {
-					if (frequency === null) {
-						frequency = isCapitalPayoutFrequency(investor.frequency)
-							? investor.frequency
-							: "weekly";
-					}
-					if (payoutMode === null) {
-						payoutMode =
-							investor.payoutMode === "reinvest" ? "reinvest" : "cash";
-					}
-				}
-			}
 			const [intent] = await db
 				.insert(capitalPaymentIntents)
 				.values({
@@ -1373,8 +1343,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					kind: body.kind,
 					investorId: body.investorId ?? null,
 					investmentId: body.investmentId ?? null,
-					frequency,
-					payoutMode: payoutMode ?? "cash",
 					payoutIds: body.payoutIds ?? [],
 					counterpartyTornId: body.counterpartyTornId ?? null,
 					expectedAmount: formatMoney(parseMoney(body.expectedAmount)),
@@ -1392,8 +1360,6 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				kind: t.String(),
 				investorId: t.Optional(t.String()),
 				investmentId: t.Optional(t.String()),
-				frequency: t.Optional(t.String()),
-				payoutMode: t.Optional(t.String()),
 				payoutIds: t.Optional(t.Array(t.String())),
 				counterpartyTornId: t.Optional(t.Number()),
 				expectedAmount: t.String(),

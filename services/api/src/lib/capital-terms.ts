@@ -229,7 +229,7 @@ export function renderCapitalTermsSvg(input: CapitalTermsInput): string {
 		`Scheduled payout fee: ${cadenceFees} of profit, depending on your chosen cadence. Withdrawal fee: ${withdrawalFee}. Exit fee: ${exitFee}.`,
 	);
 	bullet(
-		"Fees apply only to a positive profit portion and are waived on a loss. Scheduled payouts use your lot's cadence rate; withdrawals use the flat rate above.",
+		"Fees apply only to a positive profit portion and are waived on a loss. Scheduled payouts use your cadence rate; withdrawals use the flat rate above.",
 	);
 	bullet(
 		"Deposits and withdrawals issue or redeem units at the current unit price (NAV per unit), so flows do not change the unit price.",

@@ -667,9 +667,6 @@ export interface CapitalPaymentIntentView {
 	investorId: string | null;
 	investorName: string | null;
 	investmentId: string | null;
-	/** Cadence to use if a matched deposit creates a lot. */
-	frequency: CapitalPayoutFrequency | null;
-	payoutMode: "cash" | "reinvest";
 	payoutIds: string[];
 	counterpartyTornId: number | null;
 	expectedAmount: CapitalDecimal;
