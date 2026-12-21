@@ -8,7 +8,7 @@ import type {
 	CapitalPerformancePoint,
 	CapitalWithdrawalQuote,
 } from "@sentinel/schemas";
-import { Loader2, Wallet } from "lucide-react";
+import { Wallet } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { PersonalValueChart } from "../components/PersonalValueChart";
@@ -634,6 +634,7 @@ export function PortfolioPage() {
 						<Button
 							variant="outline"
 							size="sm"
+							loading={busy}
 							disabled={busy}
 							onClick={() => void sendTestAlert()}
 						>
@@ -884,6 +885,7 @@ export function PortfolioPage() {
 												<Button
 													className="w-full"
 													onClick={() => void submitWithdrawal()}
+													loading={busy}
 													disabled={busy || quoteExpired}
 												>
 													<Wallet className="size-4" /> Request withdrawal
@@ -899,11 +901,9 @@ export function PortfolioPage() {
 											<Button
 												variant="secondary"
 												onClick={() => void requestQuote()}
+												loading={busy}
 												disabled={busy || !lotId || !amount}
 											>
-												{busy ? (
-													<Loader2 className="size-4 animate-spin" />
-												) : null}
 												{quote ? "Get new quote" : "Get quote"}
 											</Button>
 										)}

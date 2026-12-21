@@ -62,6 +62,11 @@ import {
 	renderPublicCardSvgCached,
 } from "../../lib/capital-card";
 import {
+	notifyDepositCredited,
+	notifyInvestorAdded,
+	notifyWithdrawalUpdated,
+} from "../../lib/capital-investor-notifications";
+import {
 	addInvestorContact,
 	CapitalServiceError,
 	createAdminWithdrawalQuote,
@@ -508,6 +513,11 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					quoteId: body.quoteId,
 					actor: user.discordId ?? user.username,
 				});
+				await notifyWithdrawalUpdated({
+					book: "live",
+					requestId: request.id,
+					stage: "requested",
+				});
 				return {
 					success: true,
 					request: { ...request, liquidityWarning: null },
@@ -770,6 +780,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				entityId: investor.id,
 				after: investor as unknown as Record<string, unknown>,
 			});
+			await notifyInvestorAdded({ book, investorId: investor.id });
 			return { success: true, investor };
 		},
 		{
@@ -881,6 +892,11 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					body.name?.trim() ||
 					(body.tornId ? await lookupTornUserName(body.tornId) : null),
 			});
+			await notifyInvestorAdded({
+				book,
+				investorId: params.id,
+				contactId: contact.id,
+			});
 			return { success: true, contact };
 		},
 		{
@@ -960,6 +976,13 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					entityType: "capital_investment",
 					entityId: result.investmentId,
 					after: result as unknown as Record<string, unknown>,
+				});
+				await notifyDepositCredited({
+					book,
+					investorId: params.id,
+					investmentId: result.investmentId,
+					amount: body.amount,
+					navPerUnit: result.navPerUnit,
 				});
 				return { success: true, ...result };
 			} catch (error) {
@@ -1092,6 +1115,11 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					entityId: request.id,
 					after: request as unknown as Record<string, unknown>,
 				});
+				await notifyWithdrawalUpdated({
+					book,
+					requestId: request.id,
+					stage: "requested",
+				});
 				return { success: true, request };
 			} catch (error) {
 				set.status = error instanceof CapitalServiceError ? error.status : 400;
@@ -1170,6 +1198,11 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				entityType: "capital_withdrawal_request",
 				entityId: params.id,
 			});
+			await notifyWithdrawalUpdated({
+				book,
+				requestId: params.id,
+				stage: "approved",
+			});
 			return { success: true };
 		},
 	)
@@ -1195,6 +1228,11 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 						eq(capitalWithdrawalRequests.book, book),
 					),
 				);
+			await notifyWithdrawalUpdated({
+				book,
+				requestId: params.id,
+				stage: "rejected",
+			});
 			return { success: true };
 		},
 	)
@@ -1217,6 +1255,11 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			entityType: "capital_withdrawal_request",
 			entityId: request.id,
 			after: request as unknown as Record<string, unknown>,
+		});
+		await notifyWithdrawalUpdated({
+			book,
+			requestId: request.id,
+			stage: "paid",
 		});
 		return { success: true, withdrawal: request };
 	})

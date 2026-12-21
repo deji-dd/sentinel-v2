@@ -242,6 +242,8 @@ export function isCapitalAlertReplacePayload(
 export const capitalPersonalAlertPayloadSchema = v.object({
 	recipientDiscordId: nonEmptyStringSchema,
 	investorId: v.optional(nonEmptyStringSchema),
+	investorName: v.optional(v.string()),
+	recipientName: v.optional(v.string()),
 	book: v.picklist(CAPITAL_BOOKS),
 	kind: v.picklist(CAPITAL_PERSONAL_ALERT_KINDS),
 	title: v.string(),

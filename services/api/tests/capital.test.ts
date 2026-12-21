@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 
 import {
 	and,
@@ -26,6 +26,7 @@ import {
 	userSessions,
 	workerState,
 } from "@sentinel/database";
+import * as queueModule from "@sentinel/queue";
 
 import { app } from "../src/app";
 
@@ -35,8 +36,13 @@ function cookieFor(sessionId: string): Record<string, string> {
 
 let userId: number | null = null;
 let sessionId: string | null = null;
+let enqueueBotEventSpy: ReturnType<typeof spyOn>;
 
 beforeAll(async () => {
+	// Desk notifications enqueue bot events; keep the suite off Redis.
+	enqueueBotEventSpy = spyOn(queueModule, "enqueueBotEvent").mockResolvedValue(
+		undefined as never,
+	);
 	await resetCapitalPaperBook("150000000000", null);
 	const suffix = crypto.randomUUID().slice(0, 8);
 	const [user] = await db
@@ -61,6 +67,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	enqueueBotEventSpy?.mockRestore();
 	if (userId !== null) {
 		await db.delete(users).where(eq(users.id, userId));
 	}
@@ -850,6 +857,94 @@ describe("capital API", () => {
 				.from(capitalInvestorContacts)
 				.where(eq(capitalInvestorContacts.investorId, body.investor.id));
 			expect(contacts).toHaveLength(2);
+		} finally {
+			if (investorId) {
+				await db
+					.delete(capitalAccess)
+					.where(eq(capitalAccess.investorId, investorId));
+				await db
+					.delete(capitalInvestors)
+					.where(eq(capitalInvestors.id, investorId));
+			}
+		}
+	});
+
+	test("creating an investor DMs every contact and adding a contact DMs only them", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const suffix = crypto.randomUUID().slice(0, 8);
+		const factionId = 500_000 + Math.floor(Math.random() * 400_000);
+		let investorId: string | null = null;
+		try {
+			enqueueBotEventSpy.mockClear();
+			const response = await app.handle(
+				new Request("http://localhost/v2/capital/admin/live/investors", {
+					method: "POST",
+					headers: {
+						...cookieFor(sessionId),
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({
+						kind: "faction",
+						displayName: `Notify faction ${suffix}`,
+						factionId,
+						contacts: [
+							{ discordId: `notify-a-${suffix}`, name: "First Contact" },
+							{ discordId: `notify-b-${suffix}`, name: "Second Contact" },
+						],
+					}),
+				}),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as { investor: { id: string } };
+			investorId = body.investor.id;
+
+			const created = (
+				enqueueBotEventSpy.mock.calls as Array<
+					[string, { recipientDiscordId: string; kind: string; title: string }]
+				>
+			)
+				.filter((call) => call[0] === "capital_personal_alert")
+				.map((call) => call[1]);
+			expect(created).toHaveLength(2);
+			expect(created.map((row) => row.recipientDiscordId).sort()).toEqual([
+				`notify-a-${suffix}`,
+				`notify-b-${suffix}`,
+			]);
+			expect(created.every((row) => row.kind === "investor_added")).toBe(true);
+			expect(
+				created.every((row) => row.title.includes("added as an investor")),
+			).toBe(true);
+
+			enqueueBotEventSpy.mockClear();
+			const added = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/admin/live/investors/${investorId}/contacts`,
+					{
+						method: "POST",
+						headers: {
+							...cookieFor(sessionId),
+							"content-type": "application/json",
+						},
+						body: JSON.stringify({
+							discordId: `notify-c-${suffix}`,
+							name: "Third Contact",
+						}),
+					},
+				),
+			);
+			expect(added.status).toBe(200);
+			const addedAlerts = (
+				enqueueBotEventSpy.mock.calls as Array<
+					[string, { recipientDiscordId: string; kind: string }]
+				>
+			)
+				.filter((call) => call[0] === "capital_personal_alert")
+				.map((call) => call[1]);
+			expect(addedAlerts).toHaveLength(1);
+			expect(addedAlerts[0]).toMatchObject({
+				recipientDiscordId: `notify-c-${suffix}`,
+				kind: "investor_added",
+			});
 		} finally {
 			if (investorId) {
 				await db

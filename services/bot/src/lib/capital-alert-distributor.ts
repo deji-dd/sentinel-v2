@@ -44,7 +44,11 @@ const DESK_URL = "https://stocks.blasted-labs.tech/desk";
 
 function alertColor(payload: CapitalAlertPayload): number {
 	if (payload.book === "paper") return CAPITAL_EMBED_COLORS.warning;
-	if (payload.kind === "risk" || payload.kind === "key_failure") {
+	if (
+		payload.kind === "risk" ||
+		payload.kind === "key_failure" ||
+		payload.kind === "dm_failure"
+	) {
 		return CAPITAL_EMBED_COLORS.danger;
 	}
 	if (payload.kind === "payout_due" || payload.kind === "payment") {

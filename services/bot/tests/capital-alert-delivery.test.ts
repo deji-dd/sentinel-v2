@@ -123,6 +123,51 @@ describe("capital personal alert delivery", () => {
 		expect(delivery?.lastSuccessAtIso).not.toBeNull();
 	});
 
+	test("reports a failed investor DM to the owner", async () => {
+		const previous = process.env.DISCORD_USER_ID;
+		process.env.DISCORD_USER_ID = OWNER;
+		try {
+			const closed = new Error("Cannot send messages to this user");
+			(closed as { code?: number }).code = 50007;
+			const sent: Array<{ id: string; message: unknown }> = [];
+			const client = {
+				users: {
+					fetch: async (id: string) => ({
+						send: async (message: unknown) => {
+							sent.push({ id, message });
+							if (id === RECIPIENT) throw closed;
+							return { id: "owner-message" };
+						},
+					}),
+				},
+			} as never;
+			await handleCapitalPersonalAlert(client, {
+				...payload(),
+				recipientName: "Mysteria",
+				investorName: "Mysteria",
+			});
+
+			expect(sent.map((row) => row.id)).toEqual([RECIPIENT, OWNER]);
+			const embed = (
+				sent[1]?.message as {
+					embeds?: Array<{ toJSON?: () => Record<string, unknown> }>;
+				}
+			).embeds?.[0]?.toJSON?.() as {
+				title?: string;
+				description?: string;
+				fields?: Array<{ name: string; value: string }>;
+			};
+			expect(embed.title).toBe("Could not DM Mysteria");
+			expect(embed.description).toContain(RECIPIENT);
+			expect(
+				embed.fields?.find((field) => field.name === "Reason")?.value,
+			).toBe("Direct messages closed");
+		} finally {
+			if (previous === undefined) delete process.env.DISCORD_USER_ID;
+			else process.env.DISCORD_USER_ID = previous;
+		}
+	});
+
 	test("records the owner desk test-alert DM", async () => {
 		const previous = process.env.DISCORD_USER_ID;
 		process.env.DISCORD_USER_ID = OWNER;

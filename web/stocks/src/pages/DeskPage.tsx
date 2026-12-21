@@ -190,7 +190,8 @@ function DeskBook({ book }: { book: Book }) {
 	const [data, setData] = useState<CapitalAdminOverview | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
-	const [busy, setBusy] = useState(false);
+	const [pendingAction, setPendingAction] = useState<string | null>(null);
+	const busy = pendingAction !== null;
 	const { toast } = useToast();
 	const [investorDialogOpen, setInvestorDialogOpen] = useState(false);
 	const [depositDialogOpen, setDepositDialogOpen] = useState(false);
@@ -390,8 +391,9 @@ function DeskBook({ book }: { book: Book }) {
 	const runAction = async (
 		fn: () => Promise<unknown>,
 		successMessage?: string,
+		actionKey = "action",
 	) => {
-		setBusy(true);
+		setPendingAction(actionKey);
 		setError(null);
 		try {
 			await fn();
@@ -402,7 +404,7 @@ function DeskBook({ book }: { book: Book }) {
 			toast(err instanceof Error ? err.message : "Action failed.", "error");
 			return false;
 		} finally {
-			setBusy(false);
+			setPendingAction(null);
 		}
 	};
 
@@ -459,6 +461,7 @@ function DeskBook({ book }: { book: Book }) {
 					}),
 				}),
 			"Investor created.",
+			"create-investor",
 		);
 		if (!ok) return;
 		setInvestorTornId("");
@@ -484,6 +487,7 @@ function DeskBook({ book }: { book: Book }) {
 					},
 				),
 			"Contact added.",
+			"add-contact",
 		);
 		if (!ok) return;
 		setContactTornId("");
@@ -504,6 +508,7 @@ function DeskBook({ book }: { book: Book }) {
 							method: "DELETE",
 						}),
 					"Contact removed.",
+					`remove-contact-${contactId}`,
 				);
 			},
 		});
@@ -523,6 +528,7 @@ function DeskBook({ book }: { book: Book }) {
 					body: JSON.stringify(patch),
 				}),
 			"Investor settings saved.",
+			`update-investor-${investorId}`,
 		);
 	};
 
@@ -538,6 +544,7 @@ function DeskBook({ book }: { book: Book }) {
 					},
 				),
 			"Deposit recorded.",
+			"create-deposit",
 		);
 		if (!ok) return;
 		setDepositAmount("");
@@ -546,7 +553,7 @@ function DeskBook({ book }: { book: Book }) {
 
 	const requestWithdrawalQuote = async () => {
 		if (!withdrawInvestor || !withdrawAmount) return;
-		setBusy(true);
+		setPendingAction("withdraw-quote");
 		setWithdrawQuote(null);
 		try {
 			const quote = await apiFetch<CapitalWithdrawalQuote>(
@@ -568,7 +575,7 @@ function DeskBook({ book }: { book: Book }) {
 		} catch (err) {
 			toast(err instanceof Error ? err.message : "Quote failed.", "error");
 		} finally {
-			setBusy(false);
+			setPendingAction(null);
 		}
 	};
 
@@ -581,6 +588,7 @@ function DeskBook({ book }: { book: Book }) {
 					body: JSON.stringify({ quoteId: withdrawQuote.quoteId }),
 				}),
 			"Withdrawal requested.",
+			"request-withdrawal",
 		);
 		if (ok) {
 			setWithdrawAmount("");
@@ -611,6 +619,7 @@ function DeskBook({ book }: { book: Book }) {
 					{ method: "POST", body: "{}" },
 				),
 			message,
+			`withdrawal-${action}-${request.id}`,
 		);
 	};
 
@@ -876,6 +885,7 @@ function DeskBook({ book }: { book: Book }) {
 									<Button
 										variant="outline"
 										disabled={busy}
+										loading={pendingAction === `pay-payout-${payout.id}`}
 										onClick={() =>
 											setConfirmDialog({
 												title: "Mark payout paid?",
@@ -894,6 +904,7 @@ function DeskBook({ book }: { book: Book }) {
 																},
 															),
 														"Payout marked paid.",
+														`pay-payout-${payout.id}`,
 													);
 												},
 											})
@@ -944,6 +955,9 @@ function DeskBook({ book }: { book: Book }) {
 											<Button
 												variant="outline"
 												disabled={busy}
+												loading={
+													pendingAction === `withdrawal-approve-${request.id}`
+												}
 												onClick={() =>
 													void changeWithdrawal(request, "approve")
 												}
@@ -953,6 +967,9 @@ function DeskBook({ book }: { book: Book }) {
 										) : (
 											<Button
 												disabled={busy}
+												loading={
+													pendingAction === `withdrawal-pay-${request.id}`
+												}
 												onClick={() =>
 													setConfirmDialog({
 														title: "Mark withdrawal paid?",
@@ -969,6 +986,9 @@ function DeskBook({ book }: { book: Book }) {
 										<Button
 											variant="ghost"
 											disabled={busy}
+											loading={
+												pendingAction === `withdrawal-reject-${request.id}`
+											}
 											onClick={() =>
 												setConfirmDialog({
 													title: "Reject withdrawal?",
@@ -1812,6 +1832,7 @@ function DeskBook({ book }: { book: Book }) {
 						</DialogClose>
 						<Button
 							onClick={() => void createInvestor()}
+							loading={pendingAction === "create-investor"}
 							disabled={
 								busy ||
 								(investorKind === "faction"
@@ -1870,6 +1891,7 @@ function DeskBook({ book }: { book: Book }) {
 						</DialogClose>
 						<Button
 							onClick={() => void createDeposit()}
+							loading={pendingAction === "create-deposit"}
 							disabled={busy || !depositInvestor || !depositAmount}
 						>
 							Record deposit
@@ -1922,6 +1944,7 @@ function DeskBook({ book }: { book: Book }) {
 						</DialogClose>
 						<Button
 							onClick={() => void addContactToInvestor()}
+							loading={pendingAction === "add-contact"}
 							disabled={busy || !contactInvestor || Number(contactTornId) <= 0}
 						>
 							<Plus className="size-4" /> Add contact
@@ -1996,6 +2019,7 @@ function DeskBook({ book }: { book: Book }) {
 								<Button
 									className="w-full"
 									onClick={() => void requestWithdrawal()}
+									loading={pendingAction === "request-withdrawal"}
 									disabled={busy || withdrawQuoteExpired}
 								>
 									Request withdrawal
@@ -2011,6 +2035,7 @@ function DeskBook({ book }: { book: Book }) {
 							<Button
 								variant="secondary"
 								onClick={() => void requestWithdrawalQuote()}
+								loading={pendingAction === "withdraw-quote"}
 								disabled={busy || !withdrawInvestor || !withdrawAmount}
 							>
 								{withdrawQuote ? "Get new quote" : "Get quote"}

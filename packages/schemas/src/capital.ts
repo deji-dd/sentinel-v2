@@ -863,6 +863,8 @@ export const CAPITAL_ALERT_KINDS = [
 	"key_failure",
 	/** NAV milestones, trends, drawdowns, exposure and the daily digest. */
 	"insight",
+	/** A personal investor DM could not be delivered; sent to the owner. */
+	"dm_failure",
 	/** Manual desk test: always delivered, even when a book's alerts are muted. */
 	"test",
 ] as const;
@@ -984,6 +986,13 @@ export const CAPITAL_PERSONAL_ALERT_KINDS = [
 	"payout_paid",
 	"return",
 	"digest",
+	/** Transactional notices: the investor was added, credited, or withdrew. */
+	"investor_added",
+	"deposit",
+	"withdrawal_requested",
+	"withdrawal_approved",
+	"withdrawal_paid",
+	"withdrawal_rejected",
 	"test",
 ] as const;
 
@@ -995,6 +1004,9 @@ export interface CapitalPersonalAlertPayload {
 	recipientDiscordId: string;
 	/** The investor the alert is about; absent on the generic test alert. */
 	investorId?: string;
+	/** Human-readable names used when reporting a failed DM to the owner. */
+	investorName?: string;
+	recipientName?: string;
 	book: CapitalBook;
 	kind: CapitalPersonalAlertKind;
 	title: string;
