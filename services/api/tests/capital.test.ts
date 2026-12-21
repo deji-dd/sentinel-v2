@@ -1,10 +1,19 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import {
+	afterAll,
+	beforeAll,
+	describe,
+	expect,
+	setSystemTime,
+	spyOn,
+	test,
+} from "bun:test";
 
 import {
 	and,
 	capitalAccess,
 	capitalAlertDelivery,
 	capitalAlertPreferences,
+	capitalAuditLog,
 	capitalDepositStateId,
 	capitalFills,
 	capitalInvestments,
@@ -13,6 +22,7 @@ import {
 	capitalMarketCandles,
 	capitalNavSnapshots,
 	capitalOrders,
+	capitalPaymentIntents,
 	capitalPayoutObligations,
 	capitalPositions,
 	capitalTransactions,
@@ -1096,6 +1106,117 @@ describe("capital API", () => {
 			),
 		);
 		expect(response.status).toBe(422); // Elysia's schema-validation client error.
+	});
+
+	test("the operator can deposit for a new investor before the public entry date", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const suffix = crypto.randomUUID().slice(0, 8);
+		const [investor] = await db
+			.insert(capitalInvestors)
+			.values({
+				book: "live",
+				kind: "user",
+				displayName: `early-entry-${suffix}`,
+				tornId: 8_000_000 + Math.floor(Math.random() * 900_000),
+				frequency: "weekly",
+				payoutMode: "cash",
+			})
+			.returning();
+		if (!investor) throw new Error("Failed to create early-entry fixture.");
+		const markerId = capitalDepositStateId("live");
+		const [priorMarker] = await db
+			.select()
+			.from(workerState)
+			.where(eq(workerState.workerId, markerId))
+			.limit(1);
+
+		let investmentId: string | null = null;
+		let intentId: string | null = null;
+		try {
+			// Just before the public entry date: the banner is for outsiders, so
+			// the desk must still record deposits for a brand-new investor.
+			setSystemTime(new Date("2026-12-21T12:00:00.000Z"));
+
+			const intent = await app.handle(
+				new Request("http://localhost/v2/capital/admin/live/payment-intents", {
+					method: "POST",
+					headers: {
+						...cookieFor(sessionId),
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({
+						kind: "deposit",
+						investorId: investor.id,
+						expectedAmount: "1000000000",
+					}),
+				}),
+			);
+			expect(intent.status).toBe(200);
+			const intentBody = (await intent.json()) as {
+				success: boolean;
+				intent: { id: string };
+			};
+			expect(intentBody.success).toBe(true);
+			intentId = intentBody.intent.id;
+
+			const deposit = await app.handle(
+				new Request(
+					`http://localhost/v2/capital/admin/live/investors/${investor.id}/deposits`,
+					{
+						method: "POST",
+						headers: {
+							...cookieFor(sessionId),
+							"content-type": "application/json",
+						},
+						body: JSON.stringify({ amount: "1000000000" }),
+					},
+				),
+			);
+			expect(deposit.status).toBe(200);
+			const depositBody = (await deposit.json()) as {
+				success: boolean;
+				investmentId: string;
+			};
+			expect(depositBody.success).toBe(true);
+			investmentId = depositBody.investmentId;
+
+			const [lot] = await db
+				.select()
+				.from(capitalInvestments)
+				.where(eq(capitalInvestments.id, investmentId))
+				.limit(1);
+			expect(lot?.investorId).toBe(investor.id);
+			expect(Number(lot?.principal ?? 0)).toBe(1_000_000_000);
+		} finally {
+			setSystemTime();
+			if (investmentId) {
+				await db
+					.delete(capitalTransactions)
+					.where(eq(capitalTransactions.investmentId, investmentId));
+				await db
+					.delete(capitalAuditLog)
+					.where(eq(capitalAuditLog.entityId, investmentId));
+				await db
+					.delete(capitalInvestments)
+					.where(eq(capitalInvestments.id, investmentId));
+			}
+			if (intentId) {
+				await db
+					.delete(capitalPaymentIntents)
+					.where(eq(capitalPaymentIntents.id, intentId));
+			}
+			if (priorMarker) {
+				await db
+					.update(workerState)
+					.set({ details: priorMarker.details })
+					.where(eq(workerState.workerId, markerId));
+			} else {
+				await db.delete(workerState).where(eq(workerState.workerId, markerId));
+			}
+			await db
+				.delete(capitalInvestors)
+				.where(eq(capitalInvestors.id, investor.id));
+		}
 	});
 
 	test("a deposit creates a lot and appears in the desk", async () => {

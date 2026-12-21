@@ -38,7 +38,6 @@ import {
 	isCapitalPayoutFrequency,
 } from "@sentinel/schemas";
 import {
-	capitalEntryGateError,
 	depositMinimumError,
 	formatMoney,
 	makeReferenceCode,
@@ -1354,15 +1353,8 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					)
 					.limit(1);
 				const isOperator = investor?.kind === "operator";
-				const entryError = capitalEntryGateError({
-					now: new Date(),
-					hasPriorLot: Boolean(priorLot),
-					isOperator,
-				});
-				if (entryError) {
-					set.status = 400;
-					return { success: false, error: entryError };
-				}
+				// The 1 January entry date is public-facing only: the operator can
+				// create a deposit intent for any investor at any time.
 				const minimumError = depositMinimumError({
 					amount: parseMoney(body.expectedAmount),
 					hasPriorLot: Boolean(priorLot),

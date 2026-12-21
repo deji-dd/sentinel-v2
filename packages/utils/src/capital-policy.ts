@@ -77,20 +77,6 @@ export function isCapitalEntryOpen(now: Date): boolean {
 	return now.getTime() >= ENTRY_OPENS_DATE.getTime();
 }
 
-/**
- * Entry gate for new investors. Existing investors (any prior lot) and the
- * operator can deposit before the public entry date.
- */
-export function capitalEntryGateError(input: {
-	now: Date;
-	hasPriorLot: boolean;
-	isOperator: boolean;
-}): string | null {
-	if (input.isOperator || input.hasPriorLot) return null;
-	if (isCapitalEntryOpen(input.now)) return null;
-	return `New investor entry opens ${CAPITAL_ENTRY_OPENS_AT_LABEL}.`;
-}
-
 /** Public error for a deposit that breaks the first-deposit minimum, if any. */
 export function depositMinimumError(input: {
 	amount: bigint;

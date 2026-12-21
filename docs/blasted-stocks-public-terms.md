@@ -86,8 +86,10 @@ with any performance figure.
 - Live fee configuration at the time of writing: performance fee enabled;
   scheduled-payout fees daily 25%, weekly 15%, monthly 5%; flat withdrawal fee
   10% (`withdrawalPerformanceFeeBps = 1000`); exit fee 0 bps.
-- Entry date: new-investor deposits are rejected before 1 January 2027 at
-  00:00 UTC (`CAPITAL_ENTRY_OPENS_AT_ISO`); existing investors may still deposit.
+- Entry date: the 1 January 2027 at 00:00 UTC date (`CAPITAL_ENTRY_OPENS_AT_ISO`)
+  is a public-facing announcement (public page banner and terms image) only. It
+  is not enforced on operator-recorded deposits: the desk may record a deposit
+  for any investor at any time, including a new investor's first.
 - The first-deposit minimum is enforced by the live deposit path (new
   non-operator investor, no prior lot) and applies to live-book deposits only;
   the paper book stays a test fixture. The operator account is exempt.

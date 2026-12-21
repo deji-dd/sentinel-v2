@@ -79,7 +79,6 @@ import {
 	CAPITAL_ENTRY_OPENS_AT_ISO,
 	CAPITAL_SIZING,
 	capitalDaysBetween,
-	capitalEntryGateError,
 	computeDeposit,
 	computeFeatures,
 	computeInvestorMetrics,
@@ -2019,12 +2018,8 @@ export async function createDepositLot(input: {
 				)
 				.limit(1);
 			const isOperator = investor.kind === "operator";
-			const entryError = capitalEntryGateError({
-				now: new Date(),
-				hasPriorLot: Boolean(priorLot),
-				isOperator,
-			});
-			if (entryError) throw new CapitalServiceError(entryError, 400);
+			// The 1 January entry date is public-facing only: the operator records
+			// deposits from the desk at any time, including a new investor's first.
 			const minimumError = depositMinimumError({
 				amount,
 				hasPriorLot: Boolean(priorLot),

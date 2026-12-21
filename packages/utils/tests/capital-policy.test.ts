@@ -9,7 +9,6 @@ import {
 	CAPITAL_ENTRY_OPENS_AT_LABEL,
 	CAPITAL_MIN_INITIAL_DEPOSIT,
 	CAPITAL_SIZING,
-	capitalEntryGateError,
 	capitalExitReasonLabel,
 	capitalOrderReminderMinutes,
 	confidenceMultiplier,
@@ -79,28 +78,8 @@ describe("capital policy", () => {
 			false,
 		);
 		expect(isCapitalEntryOpen(new Date("2027-01-01T00:00:00.000Z"))).toBe(true);
-		expect(
-			capitalEntryGateError({
-				now: new Date("2026-12-21T12:00:00.000Z"),
-				hasPriorLot: false,
-				isOperator: false,
-			}),
-		).toBe("New investor entry opens 1 January 2027 at 00:00 UTC.");
-		// Existing investors and the operator are not held behind the entry date.
-		expect(
-			capitalEntryGateError({
-				now: new Date("2026-12-21T12:00:00.000Z"),
-				hasPriorLot: true,
-				isOperator: false,
-			}),
-		).toBeNull();
-		expect(
-			capitalEntryGateError({
-				now: new Date("2026-12-21T12:00:00.000Z"),
-				hasPriorLot: false,
-				isOperator: true,
-			}),
-		).toBeNull();
+		// The entry date is a public-facing banner only, not an operator gate:
+		// the desk records deposits for any investor at any time.
 	});
 
 	test("confidence multiplier is bounded to 0.5–1.5", () => {
