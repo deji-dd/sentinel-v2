@@ -68,7 +68,7 @@ function Button({
 			{...props}
 		>
 			{loading ? <Spinner /> : null}
-			{children}
+			{asChild ? <Slot.Slottable>{children}</Slot.Slottable> : children}
 		</Comp>
 	);
 }
