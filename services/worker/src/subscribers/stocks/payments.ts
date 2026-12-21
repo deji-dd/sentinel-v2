@@ -14,6 +14,7 @@ import {
 	personalLogs,
 	recordCapitalDeposit,
 	sql,
+	tornUsers,
 	upsertWorkerState,
 	withCapitalTransaction,
 	WORKER_STATE_IDS,
@@ -31,6 +32,7 @@ import {
 	computeNav,
 	formatMoney,
 	formatUnits,
+	formatUsdWithCommas,
 	Logger,
 	matchPaymentIntent,
 	nextEligiblePayoutAt,
@@ -134,6 +136,46 @@ async function depositFromIntent(input: {
 	});
 }
 
+/**
+ * Best-effort human label for a Torn id, preferring the name the desk already
+ * knows for an investor or one of their contacts before the Torn cache.
+ */
+async function resolveCounterpartyName(
+	tornId: number | null,
+): Promise<string | null> {
+	if (tornId === null) return null;
+	const [investor] = await db
+		.select({ name: capitalInvestors.displayName })
+		.from(capitalInvestors)
+		.where(
+			and(
+				eq(capitalInvestors.book, "live"),
+				eq(capitalInvestors.tornId, tornId),
+			),
+		)
+		.limit(1);
+	const investorName = investor?.name?.trim();
+	if (investorName) return investorName;
+	const [contact] = await db
+		.select({ name: capitalInvestorContacts.name })
+		.from(capitalInvestorContacts)
+		.where(
+			and(
+				eq(capitalInvestorContacts.book, "live"),
+				eq(capitalInvestorContacts.tornId, tornId),
+			),
+		)
+		.limit(1);
+	const contactName = contact?.name?.trim();
+	if (contactName) return contactName;
+	const [cached] = await db
+		.select({ name: tornUsers.name })
+		.from(tornUsers)
+		.where(eq(tornUsers.tornId, tornId))
+		.limit(1);
+	return cached?.name?.trim() || null;
+}
+
 async function createUnmatchedPaymentIssue(input: {
 	kind: "unmatched_deposit" | "unmatched_payout";
 	logId: string;
@@ -154,6 +196,17 @@ async function createUnmatchedPaymentIssue(input: {
 		.limit(1);
 	if (existing.length > 0) return;
 
+	const amount = formatUsdWithCommas(parseMoney(input.amount));
+	const counterpartyName = await resolveCounterpartyName(
+		input.counterpartyTornId,
+	);
+	const counterpartyLabel = input.counterpartyTornId
+		? (counterpartyName ?? `Torn #${input.counterpartyTornId}`)
+		: "an unknown counterparty";
+	const detail =
+		`${input.direction === "receive" ? "Received" : "Sent"} ${amount} ${
+			input.direction === "receive" ? "from" : "to"
+		} ${counterpartyLabel}. ${input.message ?? ""}`.trim();
 	const issue = await createCapitalIssue({
 		book: "live",
 		kind: input.kind,
@@ -161,12 +214,7 @@ async function createUnmatchedPaymentIssue(input: {
 			input.kind === "unmatched_deposit"
 				? "Unmatched incoming payment"
 				: "Unmatched outgoing payment",
-		detail:
-			`${input.direction === "receive" ? "Received" : "Sent"} ${input.amount} ${
-				input.counterpartyTornId
-					? `with Torn #${input.counterpartyTornId}`
-					: "with an unknown counterparty"
-			}. ${input.message ?? ""}`.trim(),
+		detail,
 		amount: input.amount,
 		details: {
 			logId: input.logId,
@@ -180,12 +228,10 @@ async function createUnmatchedPaymentIssue(input: {
 		title: issue.title,
 		body: issue.detail,
 		fields: [
-			{ name: "Amount", value: input.amount, inline: true },
+			{ name: "Amount", value: amount, inline: true },
 			{
 				name: "Counterparty",
-				value: input.counterpartyTornId
-					? `#${input.counterpartyTornId}`
-					: "Unknown",
+				value: counterpartyName ?? "Unknown",
 				inline: true,
 			},
 		],
