@@ -151,6 +151,10 @@ export const capitalBookConfigs = pgTable("capital_book_configs", {
 	withdrawalPerformanceFeeEnabled: boolean("withdrawal_performance_fee_enabled")
 		.default(true)
 		.notNull(),
+	/** Flat performance fee bps on the profit portion of any withdrawal. */
+	withdrawalPerformanceFeeBps: integer("withdrawal_performance_fee_bps")
+		.default(1000)
+		.notNull(),
 	withdrawalExitFeeBps: integer("withdrawal_exit_fee_bps").default(0).notNull(),
 	withdrawalMinAmount: money("withdrawal_min_amount")
 		.default("1000000")
@@ -327,6 +331,8 @@ export const capitalInvestments = pgTable(
 		highWaterNav: money("high_water_nav").notNull(),
 		cumulativePayouts: money("cumulative_payouts").default("0").notNull(),
 		cumulativeFees: money("cumulative_fees").default("0").notNull(),
+		/** Sub-dollar payout remainder carried into the lot's next payout. */
+		roundingCarry: money("rounding_carry").default("0").notNull(),
 		openedAt: timestamp("opened_at", { withTimezone: true, mode: "date" })
 			.defaultNow()
 			.notNull(),
@@ -678,7 +684,7 @@ export const capitalPayoutObligations = pgTable(
 		dueAt: timestamp("due_at", { withTimezone: true, mode: "date" }).notNull(),
 		grossAmount: money("gross_amount").notNull(),
 		feeAmount: money("fee_amount").default("0").notNull(),
-		/** Sub-dollar cash-payout remainder retained for the operator. */
+		/** Sub-dollar cash-payout remainder carried in the investor lot. */
 		roundingAmount: money("rounding_amount").default("0").notNull(),
 		netAmount: money("net_amount").notNull(),
 		paidAmount: money("paid_amount").default("0").notNull(),
@@ -738,6 +744,8 @@ export const capitalWithdrawalRequests = pgTable(
 		lossAmount: money("loss_amount").default("0").notNull(),
 		performanceFee: money("performance_fee").default("0").notNull(),
 		exitFee: money("exit_fee").default("0").notNull(),
+		/** Sub-dollar remainder kept in the investor lot as extra units. */
+		roundingAmount: money("rounding_amount").default("0").notNull(),
 		netAmount: money("net_amount").notNull(),
 		liquidityWarning: text("liquidity_warning"),
 		status: text("status").default("requested").notNull(),
@@ -784,6 +792,53 @@ export type CapitalWithdrawalRequestRow =
 	typeof capitalWithdrawalRequests.$inferSelect;
 export type NewCapitalWithdrawalRequestRow =
 	typeof capitalWithdrawalRequests.$inferInsert;
+
+/**
+ * A priced withdrawal, locked for a short window. The request endpoint copies
+ * these exact amounts (and consumes the row) instead of re-quoting against a
+ * moving NAV. Expired or consumed rows are never executable.
+ */
+export const capitalWithdrawalQuotes = pgTable(
+	"capital_withdrawal_quotes",
+	{
+		id: text("id")
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		book: text("book").notNull(),
+		investmentId: text("investment_id")
+			.references(() => capitalInvestments.id, { onDelete: "cascade" })
+			.notNull(),
+		investorId: text("investor_id")
+			.references(() => capitalInvestors.id, { onDelete: "cascade" })
+			.notNull(),
+		requestedAmount: money("requested_amount").notNull(),
+		unitsToRedeem: unit("units_to_redeem").notNull(),
+		grossValue: money("gross_value").notNull(),
+		principalBasis: money("principal_basis").notNull(),
+		profitAmount: money("profit_amount").default("0").notNull(),
+		lossAmount: money("loss_amount").default("0").notNull(),
+		performanceFee: money("performance_fee").default("0").notNull(),
+		exitFee: money("exit_fee").default("0").notNull(),
+		roundingAmount: money("rounding_amount").default("0").notNull(),
+		netAmount: money("net_amount").notNull(),
+		liquidityWarning: text("liquidity_warning"),
+		validUntil: timestamp("valid_until", {
+			withTimezone: true,
+			mode: "date",
+		}).notNull(),
+		consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
+		createdAt,
+	},
+	(table) => [
+		index("capital_withdrawal_quotes_investment_idx").on(table.investmentId),
+		index("capital_withdrawal_quotes_book_idx").on(table.book),
+	],
+);
+
+export type CapitalWithdrawalQuoteRow =
+	typeof capitalWithdrawalQuotes.$inferSelect;
+export type NewCapitalWithdrawalQuoteRow =
+	typeof capitalWithdrawalQuotes.$inferInsert;
 
 export const capitalPaymentIntents = pgTable(
 	"capital_payment_intents",

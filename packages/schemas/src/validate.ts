@@ -186,6 +186,7 @@ const capitalAlertChartContextSchema = v.object({
 	reference: v.optional(
 		v.nullable(v.object({ value: finiteNumberSchema, label: v.string() })),
 	),
+	referenceAtIso: optionalNullableStringSchema,
 });
 
 export const capitalAlertPayloadSchema = v.object({

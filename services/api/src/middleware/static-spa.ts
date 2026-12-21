@@ -135,14 +135,22 @@ export const staticSpaPlugin = new Elysia({ name: "middleware.staticSpa" }).get(
 			const file = Bun.file(targetFile);
 			const ext = extname(targetFile).toLowerCase();
 			const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+			// Only Vite's content-hashed assets are safe to cache forever. Root
+			// files like favicon.ico and apple-touch-icon.png keep stable names
+			// across releases; immutable caching (and Cloudflare's edge cache)
+			// made the old Sentinel icon stick for a year after the rebrand.
+			const hashedAsset = relativePath.startsWith("assets/");
+			const cacheControl =
+				ext === ".html"
+					? "no-cache"
+					: hashedAsset
+						? "public, max-age=31536000, immutable"
+						: "public, max-age=0, must-revalidate";
 
 			return new Response(file, {
 				headers: {
 					"Content-Type": contentType,
-					"Cache-Control":
-						ext === ".html"
-							? "no-cache"
-							: "public, max-age=31536000, immutable",
+					"Cache-Control": cacheControl,
 				},
 			});
 		}

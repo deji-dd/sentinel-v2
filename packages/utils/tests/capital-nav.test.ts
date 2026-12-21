@@ -79,6 +79,26 @@ describe("capital NAV", () => {
 		expect(formatMoney(quote.net)).toBe("1144000");
 	});
 
+	test("rounds the cash net down to whole dollars and keeps the remainder", () => {
+		const quote = computeWithdrawal({
+			navPerUnit: parseMoney("1.1"),
+			units: 1_000_000_000_000n,
+			principal: parseMoney("1000000"),
+			requestedAmount: "500000",
+			performanceFeeEnabled: true,
+			feeBps: 500,
+			exitFeeBps: 100,
+		});
+		expect(formatMoney(quote.grossValue)).toBe("500000");
+		expect(formatMoney(quote.performanceFee)).toBe("2272.72727275");
+		expect(formatMoney(quote.exitFee)).toBe("5000");
+		expect(formatMoney(quote.rounding)).toBe("0.27272725");
+		expect(formatMoney(quote.net)).toBe("492727");
+		expect(
+			quote.net + quote.performanceFee + quote.exitFee + quote.rounding,
+		).toBe(quote.grossValue);
+	});
+
 	test("waives the performance fee on a loss", () => {
 		const quote = computeWithdrawal({
 			navPerUnit: parseMoney("0.9"),

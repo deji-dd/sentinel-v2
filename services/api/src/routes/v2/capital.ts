@@ -38,6 +38,8 @@ import {
 	isCapitalPayoutFrequency,
 } from "@sentinel/schemas";
 import {
+	capitalEntryGateError,
+	depositMinimumError,
 	formatMoney,
 	makeReferenceCode,
 	parseMoney,
@@ -62,6 +64,7 @@ import {
 import {
 	addInvestorContact,
 	CapitalServiceError,
+	createAdminWithdrawalQuote,
 	createAdminWithdrawalRequest,
 	createDepositLot,
 	createInvestor,
@@ -82,6 +85,12 @@ import {
 	toCapitalSettings,
 	updateInvestor,
 } from "../../lib/capital-service";
+import {
+	CAPITAL_TERMS_CACHE_CONTROL,
+	capitalTermsEtag,
+	rasterizeTermsPng,
+	renderPublicTermsSvgCached,
+} from "../../lib/capital-terms";
 import {
 	notifySchedulerForceRun,
 	sendCapitalTestAlert,
@@ -267,6 +276,35 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		},
 		{ query: cardQuery },
 	)
+	.get("/public/terms.svg", async ({ request, set }) => {
+		const svg = await renderPublicTermsSvgCached();
+		const etag = capitalTermsEtag(svg);
+		set.headers["cache-control"] = CAPITAL_TERMS_CACHE_CONTROL;
+		set.headers["etag"] = etag;
+		if (request.headers.get("if-none-match") === etag) {
+			set.status = 304;
+			return "";
+		}
+		set.headers["content-type"] = "image/svg+xml; charset=utf-8";
+		return svg;
+	})
+	.get("/public/terms.png", async ({ request }) => {
+		const svg = await renderPublicTermsSvgCached();
+		const etag = capitalTermsEtag(svg);
+		const headers = {
+			"cache-control": CAPITAL_TERMS_CACHE_CONTROL,
+			etag,
+		};
+		if (request.headers.get("if-none-match") === etag) {
+			return new Response(null, { status: 304, headers });
+		}
+		return new Response(rasterizeTermsPng(svg), {
+			headers: {
+				...headers,
+				"content-type": "image/png",
+			},
+		});
+	})
 	.get(
 		"/public/positions/:stockId/pnl-history",
 		async ({ params, query }) =>
@@ -411,13 +449,29 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				set.status = 403;
 				return { success: false, error: "That lot does not belong to you." };
 			}
-			const { createWithdrawalQuote } =
-				await import("../../lib/capital-service");
-			return createWithdrawalQuote({
-				book: "live",
-				investmentId,
-				requestedAmount: body.amount ?? null,
-			});
+			try {
+				const quote = await createWithdrawalQuote({
+					book: "live",
+					investmentId,
+					requestedAmount: body.amount ?? null,
+				});
+				// The liquidity mechanics are internal; the investor only needs
+				// the locked amounts and expiry.
+				return { ...quote, liquidityWarning: null };
+			} catch (error) {
+				if (error instanceof CapitalServiceError) {
+					set.status = error.status;
+					return { success: false, error: error.message };
+				}
+				set.status = 400;
+				return {
+					success: false,
+					error:
+						error instanceof Error
+							? error.message
+							: "Could not quote withdrawal.",
+				};
+			}
 		},
 		{
 			body: t.Object({
@@ -447,20 +501,36 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 				set.status = 403;
 				return { success: false, error: "That lot does not belong to you." };
 			}
-			const request = await createWithdrawalRequest({
-				book: "live",
-				investmentId: body.investmentId,
-				investorId,
-				requestedAmount: body.amount,
-				actor: user.discordId ?? user.username,
-			});
-			return { success: true, request };
+			try {
+				const request = await createWithdrawalRequest({
+					book: "live",
+					investmentId: body.investmentId,
+					quoteId: body.quoteId,
+					actor: user.discordId ?? user.username,
+				});
+				return {
+					success: true,
+					request: { ...request, liquidityWarning: null },
+				};
+			} catch (error) {
+				if (error instanceof CapitalServiceError) {
+					set.status = error.status;
+					return { success: false, error: error.message };
+				}
+				set.status = 400;
+				return {
+					success: false,
+					error:
+						error instanceof Error
+							? error.message
+							: "Withdrawal request failed.",
+				};
+			}
 		},
 		{
 			body: t.Object({
 				investmentId: t.String(),
-				amount: t.String({ pattern: CAPITAL_DECIMAL_PATTERN }),
-				note: t.Optional(t.String()),
+				quoteId: t.String(),
 			}),
 		},
 	)
@@ -874,23 +944,31 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			}
 			const book = parseBook(params.book, set);
 			if (!book) return { success: false, error: "Invalid book." };
-			const result = await createDepositLot({
-				book,
-				investorId: params.id,
-				amount: body.amount,
-				occurredAt: asDate(body.occurredAt),
-				actor: user?.discordId ?? null,
-				note: body.note ?? null,
-			});
-			await recordCapitalAudit({
-				book,
-				actorDiscordId: user?.discordId ?? null,
-				action: "deposit.create",
-				entityType: "capital_investment",
-				entityId: result.investmentId,
-				after: result as unknown as Record<string, unknown>,
-			});
-			return { success: true, ...result };
+			try {
+				const result = await createDepositLot({
+					book,
+					investorId: params.id,
+					amount: body.amount,
+					occurredAt: asDate(body.occurredAt),
+					actor: user?.discordId ?? null,
+					note: body.note ?? null,
+				});
+				await recordCapitalAudit({
+					book,
+					actorDiscordId: user?.discordId ?? null,
+					action: "deposit.create",
+					entityType: "capital_investment",
+					entityId: result.investmentId,
+					after: result as unknown as Record<string, unknown>,
+				});
+				return { success: true, ...result };
+			} catch (error) {
+				set.status = error instanceof CapitalServiceError ? error.status : 400;
+				return {
+					success: false,
+					error: error instanceof Error ? error.message : "Deposit failed.",
+				};
+			}
 		},
 		{
 			body: t.Object({
@@ -957,6 +1035,41 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		return { success: true, withdrawals: rows };
 	})
 	.post(
+		"/admin/:book/withdrawals/quote",
+		async ({ params, body, user, set }) => {
+			if (!isOwner(user)) {
+				set.status = 403;
+				return { success: false, error: "Admin access required." };
+			}
+			const book = parseBook(params.book, set);
+			if (!book) return { success: false, error: "Invalid book." };
+			try {
+				return await createAdminWithdrawalQuote({
+					book,
+					investorId: body.investorId,
+					investmentId: body.investmentId ?? null,
+					requestedAmount: body.amount,
+				});
+			} catch (error) {
+				set.status = error instanceof CapitalServiceError ? error.status : 400;
+				return {
+					success: false,
+					error:
+						error instanceof Error
+							? error.message
+							: "Could not quote withdrawal.",
+				};
+			}
+		},
+		{
+			body: t.Object({
+				investorId: t.String(),
+				investmentId: t.Optional(t.String()),
+				amount: t.String({ pattern: CAPITAL_DECIMAL_PATTERN }),
+			}),
+		},
+	)
+	.post(
 		"/admin/:book/withdrawals",
 		async ({ params, body, user, set }) => {
 			if (!isOwner(user)) {
@@ -968,9 +1081,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			try {
 				const request = await createAdminWithdrawalRequest({
 					book,
-					investorId: body.investorId,
-					investmentId: body.investmentId ?? null,
-					requestedAmount: body.amount,
+					quoteId: body.quoteId,
 					actor: user?.discordId ?? null,
 				});
 				await recordCapitalAudit({
@@ -992,9 +1103,7 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 		},
 		{
 			body: t.Object({
-				investorId: t.String(),
-				investmentId: t.Optional(t.String()),
-				amount: t.String({ pattern: CAPITAL_DECIMAL_PATTERN }),
+				quoteId: t.String(),
 			}),
 		},
 	)
@@ -1180,6 +1289,47 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			}
 			const book = parseBook(params.book, set);
 			if (!book) return { success: false, error: "Invalid book." };
+			if (book === "live" && body.kind === "deposit" && body.investorId) {
+				const [investor] = await db
+					.select({ kind: capitalInvestors.kind })
+					.from(capitalInvestors)
+					.where(
+						and(
+							eq(capitalInvestors.book, book),
+							eq(capitalInvestors.id, body.investorId),
+						),
+					)
+					.limit(1);
+				const [priorLot] = await db
+					.select({ id: capitalInvestments.id })
+					.from(capitalInvestments)
+					.where(
+						and(
+							eq(capitalInvestments.book, book),
+							eq(capitalInvestments.investorId, body.investorId),
+						),
+					)
+					.limit(1);
+				const isOperator = investor?.kind === "operator";
+				const entryError = capitalEntryGateError({
+					now: new Date(),
+					hasPriorLot: Boolean(priorLot),
+					isOperator,
+				});
+				if (entryError) {
+					set.status = 400;
+					return { success: false, error: entryError };
+				}
+				const minimumError = depositMinimumError({
+					amount: parseMoney(body.expectedAmount),
+					hasPriorLot: Boolean(priorLot),
+					isOperator,
+				});
+				if (minimumError) {
+					set.status = 400;
+					return { success: false, error: minimumError };
+				}
+			}
 			const prefix =
 				body.kind === "payout"
 					? "PAY"

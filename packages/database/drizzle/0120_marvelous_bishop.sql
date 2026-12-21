@@ -1,0 +1,1 @@
+ALTER TABLE "capital_investments" ADD COLUMN "rounding_carry" numeric(38, 12) DEFAULT '0' NOT NULL;

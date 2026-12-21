@@ -37,6 +37,71 @@
  * - Confidence sizing uses a base of cap/1.5 and a 0.5–1.5× multiplier, so the
  *   strongest signal reaches the cap without ever breaching it.
  */
+/**
+ * Torn money: a new investor's first deposit must be at least 1B.
+ * The threshold only gates entry — once an investor has any lot (active or
+ * closed), later deposits can be any positive amount. The operator is exempt.
+ */
+export const CAPITAL_MIN_INITIAL_DEPOSIT = 1_000_000_000n;
+
+/** New-investor entry opens at midnight UTC on 1 January 2027. */
+export const CAPITAL_ENTRY_OPENS_AT_ISO = "2027-01-01T00:00:00.000Z";
+
+const ENTRY_OPENS_DATE = new Date(CAPITAL_ENTRY_OPENS_AT_ISO);
+const ENTRY_MONTHS = [
+	"January",
+	"February",
+	"March",
+	"April",
+	"May",
+	"June",
+	"July",
+	"August",
+	"September",
+	"October",
+	"November",
+	"December",
+];
+
+/** Human label for the entry date, e.g. "1 January 2027 at 00:00 UTC". */
+export const CAPITAL_ENTRY_OPENS_AT_LABEL = `${ENTRY_OPENS_DATE.getUTCDate()} ${
+	ENTRY_MONTHS[ENTRY_OPENS_DATE.getUTCMonth()]
+} ${ENTRY_OPENS_DATE.getUTCFullYear()} at ${String(
+	ENTRY_OPENS_DATE.getUTCHours(),
+).padStart(
+	2,
+	"0",
+)}:${String(ENTRY_OPENS_DATE.getUTCMinutes()).padStart(2, "0")} UTC`;
+
+export function isCapitalEntryOpen(now: Date): boolean {
+	return now.getTime() >= ENTRY_OPENS_DATE.getTime();
+}
+
+/**
+ * Entry gate for new investors. Existing investors (any prior lot) and the
+ * operator can deposit before the public entry date.
+ */
+export function capitalEntryGateError(input: {
+	now: Date;
+	hasPriorLot: boolean;
+	isOperator: boolean;
+}): string | null {
+	if (input.isOperator || input.hasPriorLot) return null;
+	if (isCapitalEntryOpen(input.now)) return null;
+	return `New investor entry opens ${CAPITAL_ENTRY_OPENS_AT_LABEL}.`;
+}
+
+/** Public error for a deposit that breaks the first-deposit minimum, if any. */
+export function depositMinimumError(input: {
+	amount: bigint;
+	hasPriorLot: boolean;
+	isOperator: boolean;
+}): string | null {
+	if (input.isOperator || input.hasPriorLot) return null;
+	if (input.amount >= CAPITAL_MIN_INITIAL_DEPOSIT) return null;
+	return "The first deposit for a new investor must be at least $1,000,000,000. Later deposits can be any positive amount.";
+}
+
 export const CAPITAL_SIZING = {
 	/** Total share of NAV that may be invested at once. */
 	maxEquityPct: 100,

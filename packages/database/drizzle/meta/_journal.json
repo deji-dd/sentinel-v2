@@ -827,6 +827,27 @@
 			"when": 1797804345766,
 			"tag": "0117_blue_charles_xavier",
 			"breakpoints": true
+		},
+		{
+			"idx": 118,
+			"version": "7",
+			"when": 1797848171476,
+			"tag": "0118_silly_lightspeed",
+			"breakpoints": true
+		},
+		{
+			"idx": 119,
+			"version": "7",
+			"when": 1797850391308,
+			"tag": "0119_cynical_marvel_boy",
+			"breakpoints": true
+		},
+		{
+			"idx": 120,
+			"version": "7",
+			"when": 1797851798580,
+			"tag": "0120_marvelous_bishop",
+			"breakpoints": true
 		}
 	]
 }

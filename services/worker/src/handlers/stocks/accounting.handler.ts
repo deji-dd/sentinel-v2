@@ -140,7 +140,7 @@ async function payPaperObligation(
 		const rounding = parseMoney(obligation.roundingAmount);
 		const net = parseMoney(obligation.netAmount);
 		const nav = await loadNav("paper");
-		const unitsRedeemed = unitsForRedemption(gross, nav.navPerUnit);
+		const unitsRedeemed = unitsForRedemption(gross - rounding, nav.navPerUnit);
 		const units = parseUnits(investment.units);
 		const redeemed = unitsRedeemed > units ? units : unitsRedeemed;
 		const now = new Date();
@@ -149,6 +149,7 @@ async function payPaperObligation(
 			.update(capitalInvestments)
 			.set({
 				units: formatUnits(units - redeemed),
+				roundingCarry: formatMoney(rounding),
 				cumulativePayouts: formatMoney(
 					parseMoney(investment.cumulativePayouts) + net,
 				),
@@ -192,20 +193,6 @@ async function payPaperObligation(
 				recordedBy: actor,
 			});
 		}
-		if (rounding > 0n) {
-			transactions.push({
-				book: "paper",
-				type: "adjustment",
-				investorId: obligation.investorId,
-				investmentId: obligation.investmentId,
-				payoutId: obligation.id,
-				amount: formatMoney(-rounding),
-				source: "paper",
-				occurredAt: now,
-				recordedBy: actor,
-				note: "Sub-dollar payout rounding retained for the operator.",
-			});
-		}
 		await tx.insert(capitalTransactions).values(transactions);
 		if (fee > 0n) {
 			const feeDeposit = computeDeposit(fee, nav.navPerUnit);
@@ -218,24 +205,6 @@ async function payPaperObligation(
 				source: "paper",
 				recordedBy: actor,
 				metadata: { payoutId: obligation.id, kind: "performance_fee" },
-			});
-		}
-		if (rounding > 0n) {
-			const roundingDeposit = computeDeposit(rounding, nav.navPerUnit);
-			await creditCapitalFeeToOperator(tx, {
-				book: "paper",
-				amount: formatMoney(rounding),
-				units: formatUnits(roundingDeposit.unitsIssued),
-				navPerUnit: formatMoney(roundingDeposit.navPerUnit),
-				occurredAt: now,
-				source: "paper",
-				recordedBy: actor,
-				note: "Sub-dollar payout rounding reinvested into the operator's fee lot.",
-				metadata: {
-					payoutId: obligation.id,
-					kind: "payout_rounding",
-					feeReinvestment: false,
-				},
 			});
 		}
 
@@ -532,11 +501,15 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 		}
 
 		// Cash payouts leave the fund in whole dollars because Torn transfers
-		// cannot carry cents. The sub-dollar remainder stays in the fund as
-		// operator capital, exactly like a retained fee.
-		const netWhole = floorMoney(payout.net);
-		const rounding = payout.net - netWhole;
-		const status = cash >= payout.available ? "due" : "unfunded";
+		// cannot carry cents. The sub-dollar remainder stays in the investor's
+		// lot as a carry and is added to the next payout, so it accumulates
+		// until it can round up to a whole dollar.
+		const carryIn = parseMoney(lot.roundingCarry);
+		const netWithCarry = payout.net + carryIn;
+		const netWhole = floorMoney(netWithCarry);
+		const rounding = netWithCarry - netWhole;
+		const grossWithCarry = payout.available + carryIn;
+		const status = cash >= grossWithCarry ? "due" : "unfunded";
 		const [obligation] = await db
 			.insert(capitalPayoutObligations)
 			.values({
@@ -547,12 +520,12 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 				periodStart: lot.lastPayoutAt ?? lot.openedAt,
 				periodEnd: now,
 				dueAt: now,
-				grossAmount: formatMoney(payout.available),
+				grossAmount: formatMoney(grossWithCarry),
 				feeAmount: formatMoney(payout.fee),
 				roundingAmount: formatMoney(rounding),
 				netAmount: formatMoney(netWhole),
 				paidAmount: "0",
-				remainingAmount: formatMoney(payout.available),
+				remainingAmount: formatMoney(grossWithCarry),
 				status,
 				highWaterNav: lot.highWaterNav,
 				navAtCreation: formatMoney(nav.navPerUnit),
@@ -598,7 +571,7 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 				kind: "payout_due",
 				book,
 				title: `Payout ${status === "unfunded" ? "unfunded" : "due"}: ${investor[0]?.displayName ?? "Investor"}`,
-				body: `Gross ${formatMoney(payout.available)} · fee ${formatMoney(payout.fee)} · rounding ${formatMoney(rounding)} to operator · net ${formatMoney(netWhole)}.`,
+				body: `Gross ${formatMoney(grossWithCarry)} · fee ${formatMoney(payout.fee)} · rounding carried ${formatMoney(rounding)} · net ${formatMoney(netWhole)}.`,
 				fields: [
 					{ name: "Cadence", value: lot.frequency, inline: true },
 					{ name: "Due", value: now.toISOString(), inline: true },

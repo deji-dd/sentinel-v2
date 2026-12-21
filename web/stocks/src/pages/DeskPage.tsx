@@ -6,6 +6,7 @@ import {
 	type CapitalPayoutFrequency,
 	type CapitalPerformanceGranularity,
 	type CapitalPerformancePoint,
+	type CapitalWithdrawalQuote,
 	type CapitalWithdrawalView,
 } from "@sentinel/schemas";
 import {
@@ -56,6 +57,11 @@ import {
 	TabsList,
 	TabsTrigger,
 } from "../components/ui";
+import {
+	useQuoteCountdown,
+	WithdrawalQuoteDetails,
+	withdrawalStatusLabel,
+} from "../components/WithdrawalQuote";
 import { useAuth } from "../contexts/AuthContext";
 import {
 	apiBaseUrl,
@@ -242,6 +248,13 @@ function DeskBook({ book }: { book: Book }) {
 	const [depositAmount, setDepositAmount] = useState("");
 	const [withdrawInvestor, setWithdrawInvestor] = useState("");
 	const [withdrawAmount, setWithdrawAmount] = useState("");
+	const [withdrawQuote, setWithdrawQuote] =
+		useState<CapitalWithdrawalQuote | null>(null);
+	const withdrawQuoteRemaining = useQuoteCountdown(
+		withdrawQuote?.validUntilIso,
+	);
+	const withdrawQuoteExpired =
+		withdrawQuote !== null && withdrawQuoteRemaining <= 0;
 
 	const { markUpdated } = useCapitalLive<CapitalAdminOverview>({
 		view: "admin",
@@ -284,6 +297,7 @@ function DeskBook({ book }: { book: Book }) {
 		setTradesPage(1);
 		setPagedFills(null);
 		setExpandedStockId(null);
+		setWithdrawQuote(null);
 	}, [book]);
 
 	useEffect(() => {
@@ -482,18 +496,42 @@ function DeskBook({ book }: { book: Book }) {
 		setDepositAmount("");
 	};
 
-	const requestWithdrawal = async () => {
+	const requestWithdrawalQuote = async () => {
 		if (!withdrawInvestor || !withdrawAmount) return;
+		setBusy(true);
+		setError(null);
+		setWithdrawQuote(null);
+		try {
+			const quote = await apiFetch<CapitalWithdrawalQuote>(
+				`/v2/capital/admin/${book}/withdrawals/quote`,
+				{
+					method: "POST",
+					body: JSON.stringify({
+						investorId: withdrawInvestor,
+						amount: withdrawAmount,
+					}),
+				},
+			);
+			setWithdrawQuote(quote);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Quote failed.");
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const requestWithdrawal = async () => {
+		if (!withdrawQuote || withdrawQuoteExpired) return;
 		const ok = await runAction(() =>
 			apiFetch(`/v2/capital/admin/${book}/withdrawals`, {
 				method: "POST",
-				body: JSON.stringify({
-					investorId: withdrawInvestor,
-					amount: withdrawAmount,
-				}),
+				body: JSON.stringify({ quoteId: withdrawQuote.quoteId }),
 			}),
 		);
-		if (ok) setWithdrawAmount("");
+		if (ok) {
+			setWithdrawAmount("");
+			setWithdrawQuote(null);
+		}
 	};
 
 	const changeWithdrawal = async (
@@ -930,7 +968,7 @@ function DeskBook({ book }: { book: Book }) {
 			<div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
 				<SectionCard
 					title="Record a deposit"
-					description="Only the amount is entered here. Cadence and profit handling come from the investor's settings below."
+					description="Only the amount is entered here. Cadence and profit handling come from the investor's settings below. A new investor's first deposit must be at least 1,000,000,000; later deposits can be any positive amount."
 				>
 					<div className="space-y-2">
 						<Select
@@ -1010,10 +1048,13 @@ function DeskBook({ book }: { book: Book }) {
 					title="Withdrawals"
 					description="Request, approve and settle an investor exit. Operator withdrawals skip performance and exit fees."
 				>
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+					<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
 						<Select
 							value={withdrawInvestor || undefined}
-							onValueChange={setWithdrawInvestor}
+							onValueChange={(value) => {
+								setWithdrawInvestor(value);
+								setWithdrawQuote(null);
+							}}
 						>
 							<SelectTrigger className="w-full">
 								<SelectValue placeholder="Select investor…" />
@@ -1030,16 +1071,34 @@ function DeskBook({ book }: { book: Book }) {
 						<NumberInput
 							placeholder="Amount"
 							value={withdrawAmount}
-							onValueChange={setWithdrawAmount}
+							onValueChange={(value) => {
+								setWithdrawAmount(value);
+								setWithdrawQuote(null);
+							}}
 						/>
+						<Button
+							variant="secondary"
+							onClick={requestWithdrawalQuote}
+							disabled={busy || !withdrawInvestor || !withdrawAmount}
+						>
+							Get quote
+						</Button>
 						<Button
 							variant="outline"
 							onClick={requestWithdrawal}
-							disabled={busy || !withdrawInvestor || !withdrawAmount}
+							disabled={busy || !withdrawQuote || withdrawQuoteExpired}
 						>
 							Request withdrawal
 						</Button>
 					</div>
+					{withdrawQuote ? (
+						<div className="mt-3 max-w-md">
+							<WithdrawalQuoteDetails
+								quote={withdrawQuote}
+								remainingSeconds={withdrawQuoteRemaining}
+							/>
+						</div>
+					) : null}
 					{data?.withdrawalsPending.length ? (
 						<div className="mt-3 space-y-2">
 							{data.withdrawalsPending.map((request) => (
@@ -1054,7 +1113,7 @@ function DeskBook({ book }: { book: Book }) {
 										<p className="text-xs text-muted-foreground">
 											{compactMoney(request.netAmount)} net ·{" "}
 											{compactMoney(request.grossValue)} gross ·{" "}
-											{request.status}
+											{withdrawalStatusLabel(request.status)}
 										</p>
 									</div>
 									<div className="flex flex-wrap gap-2">

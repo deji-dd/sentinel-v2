@@ -70,3 +70,18 @@ export function classifyShareCheck(input: {
 	}
 	return { action: "raise" };
 }
+
+export type CashOverdraftCheck = "none" | "raise" | "resolve";
+
+/**
+ * Cash-overdraft issue lifecycle. A negative ledger opens one issue; once the
+ * recorded cash is non-negative again the stale issue auto-resolves, so the
+ * public open-issue count doesn't stay stuck on an overdraft that was fixed.
+ */
+export function classifyCashOverdraft(input: {
+	cash: bigint;
+	hasOpenIssue: boolean;
+}): CashOverdraftCheck {
+	if (input.cash < 0n) return input.hasOpenIssue ? "none" : "raise";
+	return input.hasOpenIssue ? "resolve" : "none";
+}

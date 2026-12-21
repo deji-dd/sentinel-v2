@@ -23,6 +23,7 @@ import {
 	allocateValue,
 	clampMoney,
 	divideRound,
+	floorMoney,
 	formatMoney,
 	formatUnits,
 	maxMoney,
@@ -185,6 +186,8 @@ export interface WithdrawalComputation {
 	loss: Money;
 	performanceFee: Money;
 	exitFee: Money;
+	/** Sub-dollar `net` remainder kept in the investor lot. */
+	rounding: Money;
 	net: Money;
 }
 
@@ -211,6 +214,7 @@ export function computeWithdrawal(
 			loss: ZERO_MONEY,
 			performanceFee: ZERO_MONEY,
 			exitFee: ZERO_MONEY,
+			rounding: ZERO_MONEY,
 			net: ZERO_MONEY,
 		};
 	}
@@ -234,10 +238,12 @@ export function computeWithdrawal(
 			? mulBps(profit, input.feeBps)
 			: ZERO_MONEY;
 	const exitFee = mulBps(grossValue, input.exitFeeBps);
-	const net = maxMoney(
+	const rawNet = maxMoney(
 		(grossValue - performanceFee - exitFee) as Money,
 		ZERO_MONEY,
 	);
+	const net = floorMoney(rawNet);
+	const rounding = rawNet - net;
 
 	return {
 		unitsToRedeem,
@@ -247,6 +253,7 @@ export function computeWithdrawal(
 		loss,
 		performanceFee,
 		exitFee,
+		rounding,
 		net,
 	};
 }

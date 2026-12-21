@@ -19,7 +19,10 @@ import type { CapitalAlertPayload } from "@sentinel/schemas";
 import { formatMoney, Logger, parseMoney } from "@sentinel/utils";
 
 import { syncUserStocks } from "../../subscribers/personal/stocks";
-import { classifyShareCheck } from "./reconcile-decision";
+import {
+	classifyCashOverdraft,
+	classifyShareCheck,
+} from "./reconcile-decision";
 import { stockDisplayLabel } from "./stock-display";
 
 const logger = new Logger("Worker", "StockReconcile");
@@ -90,24 +93,19 @@ function broadcastAlert(payload: CapitalAlertPayload): void {
 	);
 }
 
-async function hasOpenIssue(
-	kind: string,
-	stockId: number | null,
-): Promise<boolean> {
-	const filters = [
-		eq(capitalReconciliationIssues.book, "live"),
-		eq(capitalReconciliationIssues.status, "open"),
-		eq(capitalReconciliationIssues.kind, kind),
-	];
-	if (stockId !== null) {
-		filters.push(eq(capitalReconciliationIssues.stockId, stockId));
-	}
-	const [existing] = await db
+/** All open cash-overdraft issues for the live book (normally at most one). */
+async function openOverdraftIssueIds(): Promise<string[]> {
+	const rows = await db
 		.select({ id: capitalReconciliationIssues.id })
 		.from(capitalReconciliationIssues)
-		.where(and(...filters))
-		.limit(1);
-	return Boolean(existing);
+		.where(
+			and(
+				eq(capitalReconciliationIssues.book, "live"),
+				eq(capitalReconciliationIssues.status, "open"),
+				eq(capitalReconciliationIssues.kind, "cash_overdraft"),
+			),
+		);
+	return rows.map((row) => row.id);
 }
 
 async function createIssue(input: {
@@ -229,13 +227,28 @@ export async function runStockReconcileCycle(): Promise<void> {
 			.from(capitalTransactions)
 			.where(eq(capitalTransactions.book, "live"));
 		const cash = parseMoney(String(cashRow?.cash ?? "0"));
-		if (cash < 0n && !(await hasOpenIssue("cash_overdraft", null))) {
+		const overdraftIssueIds = await openOverdraftIssueIds();
+		const overdraftAction = classifyCashOverdraft({
+			cash,
+			hasOpenIssue: overdraftIssueIds.length > 0,
+		});
+		if (overdraftAction === "raise") {
 			await createIssue({
 				kind: "cash_overdraft",
 				title: "The live book is overdrawn",
 				detail: `Recorded cash is ${formatMoney(cash)}. A deposit or correction is required before new buys.`,
 				amount: formatMoney(cash),
 			});
+		}
+		if (overdraftAction === "resolve") {
+			for (const issueId of overdraftIssueIds) {
+				await resolveCapitalIssue(
+					issueId,
+					"resolved",
+					"reconcile-worker",
+					`Recorded cash is non-negative again (${formatMoney(cash)}); overdraft cleared.`,
+				);
+			}
 		}
 
 		await upsertWorkerState({

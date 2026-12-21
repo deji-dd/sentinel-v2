@@ -31,8 +31,8 @@ import {
 	computeInvestorMetrics,
 	computeNav,
 	computeXirr,
-	formatMoney,
 	formatNavPerUnit,
+	formatUsdWithCommas,
 	Logger,
 	parseMoney,
 	parseUnits,
@@ -329,26 +329,28 @@ async function runPayoutAlerts(book: CapitalBook, now: Date): Promise<void> {
 					},
 					{
 						name: "Gross",
-						value: `$${formatMoney(parseMoney(obligation.grossAmount))}`,
+						value: formatUsdWithCommas(parseMoney(obligation.grossAmount)),
 						inline: true,
 					},
 					{
 						name: "Fee",
-						value: `$${formatMoney(parseMoney(obligation.feeAmount))}`,
+						value: formatUsdWithCommas(parseMoney(obligation.feeAmount)),
 						inline: true,
 					},
 					...(parseMoney(obligation.roundingAmount) > 0n
 						? [
 								{
-									name: "Rounding to operator",
-									value: `$${formatMoney(parseMoney(obligation.roundingAmount))}`,
+									name: "Rounding carried",
+									value: formatUsdWithCommas(
+										parseMoney(obligation.roundingAmount),
+									),
 									inline: true,
 								},
 							]
 						: []),
 					{
 						name: "Net",
-						value: `$${formatMoney(parseMoney(obligation.netAmount))}`,
+						value: formatUsdWithCommas(parseMoney(obligation.netAmount)),
 						inline: true,
 					},
 				],
@@ -646,12 +648,12 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 				},
 				{
 					name: "Your value",
-					value: `$${formatMoney(metrics.currentValue)}`,
+					value: formatUsdWithCommas(metrics.currentValue),
 					inline: true,
 				},
 				{
 					name: "Principal",
-					value: `$${formatMoney(principal)}`,
+					value: formatUsdWithCommas(principal),
 					inline: true,
 				},
 				{
@@ -673,7 +675,7 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 						]),
 				{
 					name: "Payouts received",
-					value: `$${formatMoney(payouts)}`,
+					value: formatUsdWithCommas(payouts),
 					inline: true,
 				},
 				{

@@ -1,0 +1,1 @@
+ALTER TABLE "capital_book_configs" ADD COLUMN "withdrawal_performance_fee_bps" integer DEFAULT 1000 NOT NULL;

@@ -32,6 +32,7 @@ import {
 	formatMoney,
 	formatNavPerUnit,
 	formatUnits,
+	formatUsdWithCommas,
 	Logger,
 	moneyFromPriceShares,
 	moneyToNumber,
@@ -306,13 +307,17 @@ async function loadHistory(
 }
 
 /** Last row at or before `target`, assuming ascending order. */
-function navAt(rows: HistoryRow[], target: Date): string | null {
-	let found: string | null = null;
+function navSampleAt(rows: HistoryRow[], target: Date): HistoryRow | null {
+	let found: HistoryRow | null = null;
 	for (const row of rows) {
 		if (row.capturedAt > target) break;
-		found = row.navPerUnit;
+		found = row;
 	}
 	return found;
+}
+
+function navAt(rows: HistoryRow[], target: Date): string | null {
+	return navSampleAt(rows, target)?.navPerUnit ?? null;
 }
 
 /**
@@ -330,6 +335,8 @@ async function buildChart(
 		title: string;
 		subtitle?: string;
 		reference?: { value: bigint; label: string } | null;
+		/** Timestamp of a historical reference sample, for a marker dot. */
+		referenceAtIso?: string | null;
 	},
 ): Promise<CapitalAlertChartContext> {
 	let rows: HistoryRow[] = [];
@@ -367,6 +374,7 @@ async function buildChart(
 					label: options.reference.label,
 				}
 			: null,
+		referenceAtIso: options.referenceAtIso ?? null,
 	};
 }
 
@@ -381,13 +389,6 @@ function pctChange(current: bigint, previous: bigint): number | null {
 
 function signedPct(value: number): string {
 	return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
-}
-
-function usdWithCommas(amount: bigint): string {
-	return `$${moneyToNumber(amount).toLocaleString("en-US", {
-		minimumFractionDigits: 2,
-		maximumFractionDigits: 2,
-	})}`;
 }
 
 type CapitalNavResult = {
@@ -545,7 +546,6 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 				days: 7,
 				title: `${book === "paper" ? "TEST — " : ""}Unit price — new high`,
 				subtitle: `New all-time high $${label}`,
-				reference: { value: high!, label: "Previous high" },
 			}),
 		);
 	}
@@ -580,23 +580,27 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 	const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60_000);
 	const moves: Array<{
 		window: string;
-		nav: string | null;
+		sample: HistoryRow | null;
 		threshold: number;
 	}> = [
 		{
 			window: "1h",
-			nav: navAt(minutes, oneHourAgo) ?? navAt(hourlies, oneHourAgo),
+			sample:
+				navSampleAt(minutes, oneHourAgo) ?? navSampleAt(hourlies, oneHourAgo),
 			threshold: THRESHOLDS.navMove1hPct,
 		},
 		{
 			window: "1d",
-			nav: navAt(hourlies, oneDayAgo),
+			sample: navSampleAt(hourlies, oneDayAgo),
 			threshold: THRESHOLDS.navMove1dPct,
 		},
 	];
 	for (const move of moves) {
-		if (!move.nav) continue;
-		const change = pctChange(nav.navPerUnit, parseMoney(move.nav));
+		if (!move.sample) continue;
+		const change = pctChange(
+			nav.navPerUnit,
+			parseMoney(move.sample.navPerUnit),
+		);
 		if (change === null) continue;
 		const resetLevel = move.threshold * THRESHOLDS.edgeResetFraction;
 		for (const direction of ["up", "down"] as const) {
@@ -623,7 +627,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 					{ name: "Now", value: `$${label}`, inline: true },
 					{
 						name: `${move.window} ago`,
-						value: `$${formatNavPerUnit(parseMoney(move.nav))}`,
+						value: `$${formatNavPerUnit(parseMoney(move.sample.navPerUnit))}`,
 						inline: true,
 					},
 					{ name: "Change", value: signedPct(change), inline: true },
@@ -634,9 +638,10 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 					title: `${book === "paper" ? "TEST — " : ""}Unit price — ${move.window} ${direction}`,
 					subtitle: `${signedPct(change)} over ${move.window}`,
 					reference: {
-						value: parseMoney(move.nav),
+						value: parseMoney(move.sample.navPerUnit),
 						label: `${move.window} ago`,
 					},
+					referenceAtIso: move.sample.capturedAt.toISOString(),
 				}),
 			);
 		}
@@ -762,7 +767,7 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
 						value: `${deployedPct.toFixed(1)}%`,
 						inline: true,
 					},
-					{ name: "Cash", value: usdWithCommas(nav.cash), inline: true },
+					{ name: "Cash", value: formatUsdWithCommas(nav.cash), inline: true },
 				],
 			);
 		}

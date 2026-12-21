@@ -8,6 +8,7 @@ import {
 	formatNavPerUnit,
 	formatScaledDecimal,
 	formatUnits,
+	formatUsdWithCommas,
 	maxDrawdownPct,
 	moneyFromPriceShares,
 	mulBps,
@@ -45,6 +46,14 @@ describe("capital money", () => {
 	test("formats the unit price at the six-decimal display standard", () => {
 		expect(formatNavPerUnit(parseMoney("1.00561422874"))).toBe("1.005614");
 		expect(formatNavPerUnit(parseMoney("1"))).toBe("1.000000");
+	});
+
+	test("formats alert dollars with commas and two decimals", () => {
+		expect(formatUsdWithCommas(parseMoney("1234567.891"))).toBe(
+			"$1,234,567.89",
+		);
+		expect(formatUsdWithCommas(parseMoney("1000000"))).toBe("$1,000,000.00");
+		expect(formatUsdWithCommas(parseMoney("-1234.5"))).toBe("-$1,234.50");
 	});
 
 	test("supports fund-scale values", () => {

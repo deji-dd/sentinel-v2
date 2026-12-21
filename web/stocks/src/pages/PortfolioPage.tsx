@@ -11,6 +11,11 @@ import { Loader2, Wallet } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { PersonalValueChart } from "../components/PersonalValueChart";
+import {
+	useQuoteCountdown,
+	WithdrawalQuoteDetails,
+	withdrawalStatusLabel,
+} from "../components/WithdrawalQuote";
 function payoutBadgeTone(status: string): "success" | "danger" | "warning" {
 	return status === "paid"
 		? "success"
@@ -226,6 +231,8 @@ export function PortfolioPage() {
 	// A viewer has read-only access to that portfolio: no withdrawals or
 	// alert-preference changes.
 	const canManage = !selected || selected.role !== "viewer";
+	const quoteRemaining = useQuoteCountdown(quote?.validUntilIso);
+	const quoteExpired = quote !== null && quoteRemaining <= 0;
 
 	const { markUpdated } = useCapitalLive<CapitalInvestorPortfolio>({
 		view: "portfolio",
@@ -377,6 +384,7 @@ export function PortfolioPage() {
 		if (!lotId || !amount) return;
 		setBusy(true);
 		setError(null);
+		setQuote(null);
 		try {
 			const data = await apiFetch<CapitalWithdrawalQuote>(
 				"/v2/capital/me/withdrawals/quote",
@@ -394,13 +402,16 @@ export function PortfolioPage() {
 	};
 
 	const submitWithdrawal = async () => {
-		if (!lotId || !amount) return;
+		if (!lotId || !quote || quoteExpired) return;
 		setBusy(true);
 		setError(null);
 		try {
 			await apiFetch("/v2/capital/me/withdrawals", {
 				method: "POST",
-				body: JSON.stringify({ investmentId: lotId, amount }),
+				body: JSON.stringify({
+					investmentId: lotId,
+					quoteId: quote.quoteId,
+				}),
 			});
 			setQuote(null);
 			setAmount("");
@@ -785,47 +796,19 @@ export function PortfolioPage() {
 										{busy ? <Loader2 className="size-4 animate-spin" /> : null}
 										Get quote
 									</Button>
-									<Button onClick={submitWithdrawal} disabled={busy || !quote}>
+									<Button
+										onClick={submitWithdrawal}
+										disabled={busy || !quote || quoteExpired}
+									>
 										<Wallet className="size-4" /> Request
 									</Button>
 								</div>
 
 								{quote ? (
-									<div className="space-y-1 rounded-lg border border-border/60 p-3 text-sm">
-										<div className="flex justify-between gap-2">
-											<span className="text-muted-foreground">Gross</span>
-											<span className="tabular">{money(quote.grossValue)}</span>
-										</div>
-										<div className="flex justify-between gap-2">
-											<span className="text-muted-foreground">
-												Performance fee
-											</span>
-											<span className="tabular">
-												{money(quote.performanceFee)}
-											</span>
-										</div>
-										<div className="flex justify-between gap-2">
-											<span className="text-muted-foreground">Exit fee</span>
-											<span className="tabular">{money(quote.exitFee)}</span>
-										</div>
-										{Number(quote.lossAmount) > 0 ? (
-											<div className="flex justify-between gap-2 text-warning">
-												<span>Realised loss</span>
-												<span className="tabular">
-													{money(quote.lossAmount)}
-												</span>
-											</div>
-										) : null}
-										<div className="flex justify-between gap-2 border-t border-border/60 pt-1 font-semibold">
-											<span>Net to you</span>
-											<span className="tabular">{money(quote.netAmount)}</span>
-										</div>
-										{quote.liquidityWarning ? (
-											<p className="text-xs text-warning">
-												{quote.liquidityWarning}
-											</p>
-										) : null}
-									</div>
+									<WithdrawalQuoteDetails
+										quote={quote}
+										remainingSeconds={quoteRemaining}
+									/>
 								) : null}
 							</div>
 						</SectionCard>
@@ -859,7 +842,7 @@ export function PortfolioPage() {
 														: "warning"
 											}
 										>
-											{request.status}
+											{withdrawalStatusLabel(request.status)}
 										</StatusBadge>
 									</li>
 								))}

@@ -207,8 +207,15 @@ describe("ledger computation invariants", () => {
 						quote.grossValue <= fullValue &&
 						quote.performanceFee >= 0n &&
 						quote.exitFee >= 0n &&
+						quote.rounding >= 0n &&
 						quote.net >= 0n &&
 						quote.net <= quote.grossValue &&
+						quote.net +
+							quote.performanceFee +
+							quote.exitFee +
+							quote.rounding ===
+							quote.grossValue &&
+						quote.net % 1_000_000_000_000n === 0n &&
 						(performanceFeeEnabled || quote.performanceFee === 0n)
 					);
 				},

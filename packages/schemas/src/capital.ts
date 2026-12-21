@@ -335,6 +335,10 @@ export interface CapitalPublicOverview {
 		label: string;
 		feeBps: number;
 	}>;
+	/** Flat performance fee bps on the profit portion of a withdrawal. */
+	withdrawalPerformanceFeeBps: number;
+	/** New-investor entry opens at this instant (existing investors may top up). */
+	entryOpensAtIso: string;
 	warnings: string[];
 }
 
@@ -462,6 +466,8 @@ export interface CapitalWithdrawalView {
 	lossAmount: CapitalDecimal;
 	performanceFee: CapitalDecimal;
 	exitFee: CapitalDecimal;
+	/** Sub-dollar net remainder retained for the operator. */
+	roundingAmount: CapitalDecimal;
 	netAmount: CapitalDecimal;
 	liquidityWarning: string | null;
 	status: CapitalWithdrawalStatus;
@@ -521,6 +527,8 @@ export interface CapitalInvestorPortfolio {
 
 export interface CapitalWithdrawalQuote {
 	success: boolean;
+	/** Stored quote; the request endpoint consumes this exact snapshot. */
+	quoteId: string;
 	investmentId: string;
 	requestedAmount: CapitalDecimal;
 	unitsToRedeem: CapitalDecimal;
@@ -530,6 +538,8 @@ export interface CapitalWithdrawalQuote {
 	lossAmount: CapitalDecimal;
 	performanceFee: CapitalDecimal;
 	exitFee: CapitalDecimal;
+	/** Sub-dollar net remainder retained for the operator. */
+	roundingAmount: CapitalDecimal;
 	netAmount: CapitalDecimal;
 	liquidityWarning: string | null;
 	validUntilIso: string;
@@ -746,6 +756,8 @@ export interface CapitalSettings {
 	staleDataSeconds: number;
 	saleFeeBps: number;
 	withdrawalPerformanceFeeEnabled: boolean;
+	/** Flat performance fee bps on a withdrawal's profit portion. */
+	withdrawalPerformanceFeeBps: number;
 	withdrawalExitFeeBps: number;
 	withdrawalMinAmount: CapitalDecimal;
 	withdrawalNoticeDays: number;
@@ -920,6 +932,11 @@ export interface CapitalAlertChartContext {
 	eventAtIso?: string | null;
 	/** Optional horizontal reference, e.g. par ($1.00) or the previous extreme. */
 	reference?: { value: number; label: string } | null;
+	/**
+	 * When the reference is a historical sample (e.g. "1h ago"), its timestamp
+	 * so the chart can put a dot on the series at that point as well.
+	 */
+	referenceAtIso?: string | null;
 }
 
 export interface CapitalAlertPayload {

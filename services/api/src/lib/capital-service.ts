@@ -16,6 +16,7 @@ import {
 	capitalPositions,
 	capitalReconciliationIssues,
 	capitalTransactions,
+	capitalWithdrawalQuotes,
 	capitalWithdrawalRequests,
 	clearCapitalPaperBook,
 	creditCapitalFeeToOperator,
@@ -27,6 +28,7 @@ import {
 	getCapitalState,
 	gte,
 	inArray,
+	isNull,
 	lte,
 	recordCapitalDeposit,
 	sql,
@@ -75,8 +77,10 @@ import {
 	allocateValue,
 	cadenceChangeNextPayoutAt,
 	cagrFromParPct,
+	CAPITAL_ENTRY_OPENS_AT_ISO,
 	CAPITAL_SIZING,
 	capitalDaysBetween,
+	capitalEntryGateError,
 	computeDeposit,
 	computeFeatures,
 	computeInvestorMetrics,
@@ -84,6 +88,7 @@ import {
 	computeWithdrawal,
 	computeXirr,
 	daysBetween,
+	depositMinimumError,
 	divideRound,
 	floorToUtcBucket,
 	formatMoney,
@@ -101,6 +106,7 @@ import {
 	parseUnits,
 	sharpeFromValues,
 	unitsForRedemption,
+	valueOfUnits,
 	xirrCashFlows,
 } from "@sentinel/utils";
 
@@ -1491,6 +1497,8 @@ export async function getCapitalPublicOverview(
 				feeBps: config.feeRateMonthlyBps,
 			},
 		],
+		withdrawalPerformanceFeeBps: config.withdrawalPerformanceFeeBps,
+		entryOpensAtIso: CAPITAL_ENTRY_OPENS_AT_ISO,
 		warnings:
 			book === "paper"
 				? ["Simulated paper results — no real funds are managed in this book."]
@@ -1736,8 +1744,10 @@ export async function getInvestorPortfolio(
 			lossAmount: request.lossAmount,
 			performanceFee: request.performanceFee,
 			exitFee: request.exitFee,
+			roundingAmount: request.roundingAmount,
 			netAmount: request.netAmount,
-			liquidityWarning: request.liquidityWarning,
+			// Investor-facing: the liquidity queue is an internal operator detail.
+			liquidityWarning: null,
 			status:
 				request.status === "requested" ||
 				request.status === "quoted" ||
@@ -2031,6 +2041,31 @@ export async function createDepositLot(input: {
 			)
 			.limit(1);
 		if (!investor) throw new Error("Investor not found.");
+		if (input.book === "live") {
+			const [priorLot] = await tx
+				.select({ id: capitalInvestments.id })
+				.from(capitalInvestments)
+				.where(
+					and(
+						eq(capitalInvestments.book, input.book),
+						eq(capitalInvestments.investorId, input.investorId),
+					),
+				)
+				.limit(1);
+			const isOperator = investor.kind === "operator";
+			const entryError = capitalEntryGateError({
+				now: new Date(),
+				hasPriorLot: Boolean(priorLot),
+				isOperator,
+			});
+			if (entryError) throw new CapitalServiceError(entryError, 400);
+			const minimumError = depositMinimumError({
+				amount,
+				hasPriorLot: Boolean(priorLot),
+				isOperator,
+			});
+			if (minimumError) throw new CapitalServiceError(minimumError, 400);
+		}
 		const frequency =
 			input.frequency ??
 			(investor.frequency === "daily" ||
@@ -2168,7 +2203,12 @@ export async function payPayout(input: {
 				price: position.price,
 			})),
 		});
-		const unitsRedeemed = unitsForRedemption(payGross, nav.navPerUnit);
+		// Leave the sub-dollar remainder invested in this lot: redeem units for
+		// the cash+fee actually leaving and carry the rest to the next payout.
+		const unitsRedeemed = unitsForRedemption(
+			payGross - roundingPaid,
+			nav.navPerUnit,
+		);
 		const units = parseUnits(investment.units);
 		const redeemed = unitsRedeemed > units ? units : unitsRedeemed;
 		const newUnits = units - redeemed;
@@ -2179,6 +2219,9 @@ export async function payPayout(input: {
 			.update(capitalInvestments)
 			.set({
 				units: formatUnits(newUnits),
+				roundingCarry: fullyPaid
+					? formatMoney(rounding)
+					: investment.roundingCarry,
 				cumulativePayouts: formatMoney(
 					parseMoney(investment.cumulativePayouts) + netPaid,
 				),
@@ -2226,20 +2269,6 @@ export async function payPayout(input: {
 				note: "Performance fee.",
 			});
 		}
-		if (roundingPaid > 0n) {
-			await tx.insert(capitalTransactions).values({
-				book: input.book,
-				type: "adjustment",
-				investorId: obligation.investorId,
-				investmentId: investment.id,
-				payoutId: obligation.id,
-				amount: formatMoney(-roundingPaid),
-				source: "manual",
-				occurredAt: now,
-				recordedBy: input.actor,
-				note: "Sub-dollar payout rounding retained for the operator.",
-			});
-		}
 		if (feePaid > 0n) {
 			const feeDeposit = computeDeposit(feePaid, nav.navPerUnit);
 			await creditCapitalFeeToOperator(tx, {
@@ -2251,24 +2280,6 @@ export async function payPayout(input: {
 				source: "manual",
 				recordedBy: input.actor,
 				metadata: { payoutId: obligation.id, kind: "performance_fee" },
-			});
-		}
-		if (roundingPaid > 0n) {
-			const roundingDeposit = computeDeposit(roundingPaid, nav.navPerUnit);
-			await creditCapitalFeeToOperator(tx, {
-				book: input.book,
-				amount: formatMoney(roundingPaid),
-				units: formatUnits(roundingDeposit.unitsIssued),
-				navPerUnit: formatMoney(roundingDeposit.navPerUnit),
-				occurredAt: now,
-				source: "manual",
-				recordedBy: input.actor,
-				note: "Sub-dollar payout rounding reinvested into the operator's fee lot.",
-				metadata: {
-					payoutId: obligation.id,
-					kind: "payout_rounding",
-					feeReinvestment: false,
-				},
 			});
 		}
 
@@ -2331,6 +2342,10 @@ export async function payPayout(input: {
 	};
 }
 
+/** A withdrawal quote is locked for this long; the request consumes it. */
+export const CAPITAL_WITHDRAWAL_QUOTE_TTL_MINUTES = 15;
+const WITHDRAWAL_QUOTE_TTL_MS = CAPITAL_WITHDRAWAL_QUOTE_TTL_MINUTES * 60_000;
+
 export async function createWithdrawalQuote(input: {
 	book: CapitalBook;
 	investmentId: string;
@@ -2348,8 +2363,12 @@ export async function createWithdrawalQuote(input: {
 			),
 		)
 		.limit(1);
-	if (!investment) throw new Error("Investment lot not found.");
-	if (investment.status !== "active") throw new Error("Lot is not active.");
+	if (!investment) {
+		throw new CapitalServiceError("Investment lot not found.", 404);
+	}
+	if (investment.status !== "active") {
+		throw new CapitalServiceError("Lot is not active.", 400);
+	}
 
 	const [investor] = await db
 		.select({ kind: capitalInvestors.kind })
@@ -2361,6 +2380,26 @@ export async function createWithdrawalQuote(input: {
 	const config = await getCapitalConfig(input.book);
 	const { nav } = await loadNav(input.book);
 	const units = parseUnits(investment.units);
+	const fullValue = valueOfUnits(nav.navPerUnit, units);
+	if (input.requestedAmount !== null && input.requestedAmount !== undefined) {
+		const requested = parseMoney(input.requestedAmount);
+		if (requested <= 0n) {
+			throw new CapitalServiceError(
+				"Withdrawal amount must be greater than zero.",
+			);
+		}
+		if (requested > fullValue) {
+			throw new CapitalServiceError(
+				`Withdrawal amount exceeds this lot's available value of $${moneyToNumber(
+					fullValue,
+				).toLocaleString("en-US", {
+					minimumFractionDigits: 2,
+					maximumFractionDigits: 2,
+				})}.`,
+			);
+		}
+	}
+
 	const quote = computeWithdrawal({
 		navPerUnit: nav.navPerUnit,
 		units,
@@ -2370,12 +2409,9 @@ export async function createWithdrawalQuote(input: {
 		// performance or exit fee.
 		performanceFeeEnabled:
 			!isOperator && config.withdrawalPerformanceFeeEnabled,
-		feeBps:
-			investment.frequency === "daily"
-				? config.feeRateDailyBps
-				: investment.frequency === "weekly"
-					? config.feeRateWeeklyBps
-					: config.feeRateMonthlyBps,
+		// Withdrawals use one flat performance fee on the profit portion,
+		// independent of the lot's scheduled-payout cadence.
+		feeBps: config.withdrawalPerformanceFeeBps,
 		exitFeeBps: isOperator ? 0 : config.withdrawalExitFeeBps,
 	});
 
@@ -2383,9 +2419,37 @@ export async function createWithdrawalQuote(input: {
 		quote.grossValue > parseMoney((await getCapitalState(input.book)).cash)
 			? "Cash is currently short of this withdrawal; the capital engine will queue the least-painful position sales to fund it."
 			: null;
+	const validUntil = new Date(now.getTime() + WITHDRAWAL_QUOTE_TTL_MS);
+	const [stored] = await db
+		.insert(capitalWithdrawalQuotes)
+		.values({
+			book: input.book,
+			investmentId: investment.id,
+			investorId: investment.investorId,
+			requestedAmount: formatMoney(
+				input.requestedAmount
+					? parseMoney(input.requestedAmount)
+					: quote.grossValue,
+			),
+			unitsToRedeem: formatUnits(quote.unitsToRedeem),
+			grossValue: formatMoney(quote.grossValue),
+			principalBasis: formatMoney(quote.principalBasis),
+			profitAmount: formatMoney(quote.profit),
+			lossAmount: formatMoney(quote.loss),
+			performanceFee: formatMoney(quote.performanceFee),
+			exitFee: formatMoney(quote.exitFee),
+			roundingAmount: formatMoney(quote.rounding),
+			netAmount: formatMoney(quote.net),
+			liquidityWarning,
+			validUntil,
+			createdAt: now,
+		})
+		.returning();
+	if (!stored) throw new Error("Failed to store withdrawal quote.");
 
 	return {
 		success: true,
+		quoteId: stored.id,
 		investmentId: investment.id,
 		requestedAmount: formatMoney(
 			input.requestedAmount
@@ -2399,47 +2463,120 @@ export async function createWithdrawalQuote(input: {
 		lossAmount: formatMoney(quote.loss),
 		performanceFee: formatMoney(quote.performanceFee),
 		exitFee: formatMoney(quote.exitFee),
+		roundingAmount: formatMoney(quote.rounding),
 		netAmount: formatMoney(quote.net),
 		liquidityWarning,
-		validUntilIso: new Date(now.getTime() + 15 * 60_000).toISOString(),
+		validUntilIso: stored.validUntil.toISOString(),
 	};
 }
 
 export async function createWithdrawalRequest(input: {
 	book: CapitalBook;
-	investmentId: string;
-	investorId: string;
-	requestedAmount: string;
+	quoteId: string;
+	investmentId?: string | null;
 	actor: string | null;
+	now?: Date;
 }): Promise<CapitalWithdrawalView> {
-	const quote = await createWithdrawalQuote({
-		book: input.book,
-		investmentId: input.investmentId,
-		requestedAmount: input.requestedAmount,
-	});
-	const [request] = await db
-		.insert(capitalWithdrawalRequests)
-		.values({
-			book: input.book,
-			investmentId: input.investmentId,
-			investorId: input.investorId,
-			requestedAmount: quote.requestedAmount,
-			unitsToRedeem: quote.unitsToRedeem,
-			grossValue: quote.grossValue,
-			principalBasis: quote.principalBasis,
-			profitAmount: quote.profitAmount,
-			lossAmount: quote.lossAmount,
-			performanceFee: quote.performanceFee,
-			exitFee: quote.exitFee,
-			netAmount: quote.netAmount,
-			liquidityWarning: quote.liquidityWarning,
-			status: quote.liquidityWarning ? "queued_liquidity" : "quoted",
-			referenceCode: makeReferenceCode("WDR"),
-			requestedBy: input.actor,
-			quotedAt: new Date(),
+	const now = input.now ?? new Date();
+	const [quote] = await db
+		.select()
+		.from(capitalWithdrawalQuotes)
+		.where(
+			and(
+				eq(capitalWithdrawalQuotes.book, input.book),
+				eq(capitalWithdrawalQuotes.id, input.quoteId),
+			),
+		)
+		.limit(1);
+	if (!quote) {
+		throw new CapitalServiceError(
+			"Withdrawal quote not found. Get a fresh quote.",
+			404,
+		);
+	}
+	if (input.investmentId && input.investmentId !== quote.investmentId) {
+		throw new CapitalServiceError(
+			"That quote is for a different lot. Get a fresh quote.",
+			400,
+		);
+	}
+	if (quote.consumedAt) {
+		throw new CapitalServiceError(
+			"This withdrawal quote has already been used. Get a fresh quote.",
+			409,
+		);
+	}
+	if (quote.validUntil.getTime() <= now.getTime()) {
+		throw new CapitalServiceError(
+			"This withdrawal quote has expired. Get a fresh quote.",
+			409,
+		);
+	}
+
+	const [investment] = await db
+		.select({
+			status: capitalInvestments.status,
+			units: capitalInvestments.units,
 		})
-		.returning();
-	if (!request) throw new Error("Failed to create withdrawal request.");
+		.from(capitalInvestments)
+		.where(eq(capitalInvestments.id, quote.investmentId))
+		.limit(1);
+	if (!investment || investment.status !== "active") {
+		throw new CapitalServiceError(
+			"This lot changed since the quote was issued. Get a fresh quote.",
+			409,
+		);
+	}
+	if (parseUnits(investment.units) < parseUnits(quote.unitsToRedeem)) {
+		throw new CapitalServiceError(
+			"This lot changed since the quote was issued. Get a fresh quote.",
+			409,
+		);
+	}
+
+	const request = await db.transaction(async (tx) => {
+		const [claimed] = await tx
+			.update(capitalWithdrawalQuotes)
+			.set({ consumedAt: now })
+			.where(
+				and(
+					eq(capitalWithdrawalQuotes.id, quote.id),
+					isNull(capitalWithdrawalQuotes.consumedAt),
+				),
+			)
+			.returning({ id: capitalWithdrawalQuotes.id });
+		if (!claimed) {
+			throw new CapitalServiceError(
+				"This withdrawal quote has already been used. Get a fresh quote.",
+				409,
+			);
+		}
+		const [created] = await tx
+			.insert(capitalWithdrawalRequests)
+			.values({
+				book: input.book,
+				investmentId: quote.investmentId,
+				investorId: quote.investorId,
+				requestedAmount: quote.requestedAmount,
+				unitsToRedeem: quote.unitsToRedeem,
+				grossValue: quote.grossValue,
+				principalBasis: quote.principalBasis,
+				profitAmount: quote.profitAmount,
+				lossAmount: quote.lossAmount,
+				performanceFee: quote.performanceFee,
+				exitFee: quote.exitFee,
+				roundingAmount: quote.roundingAmount,
+				netAmount: quote.netAmount,
+				liquidityWarning: quote.liquidityWarning,
+				status: quote.liquidityWarning ? "queued_liquidity" : "quoted",
+				referenceCode: makeReferenceCode("WDR"),
+				requestedBy: input.actor,
+				quotedAt: quote.createdAt,
+			})
+			.returning();
+		if (!created) throw new Error("Failed to create withdrawal request.");
+		return created;
+	});
 	return {
 		id: request.id,
 		book: input.book,
@@ -2454,6 +2591,7 @@ export async function createWithdrawalRequest(input: {
 		lossAmount: request.lossAmount,
 		performanceFee: request.performanceFee,
 		exitFee: request.exitFee,
+		roundingAmount: request.roundingAmount,
 		netAmount: request.netAmount,
 		liquidityWarning: request.liquidityWarning,
 		status: request.status as CapitalWithdrawalView["status"],
@@ -2466,20 +2604,12 @@ export async function createWithdrawalRequest(input: {
 	};
 }
 
-/**
- * Desk-side withdrawal request.
- *
- * The investor-facing flow lives on `/portfolio`, but the owner also needs to
- * withdraw operator capital and exercise the simulation book. When no lot is
- * supplied, the investor's largest active lot is used.
- */
-export async function createAdminWithdrawalRequest(input: {
+/** Resolve the lot an admin quote/withdrawal targets. */
+async function resolveAdminWithdrawalLot(input: {
 	book: CapitalBook;
 	investorId: string;
 	investmentId?: string | null;
-	requestedAmount: string;
-	actor: string | null;
-}): Promise<CapitalWithdrawalView> {
+}): Promise<string> {
 	let investmentId = input.investmentId ?? null;
 	if (investmentId) {
 		const [lot] = await db
@@ -2499,31 +2629,62 @@ export async function createAdminWithdrawalRequest(input: {
 				403,
 			);
 		}
-	} else {
-		const [lot] = await db
-			.select({ id: capitalInvestments.id })
-			.from(capitalInvestments)
-			.where(
-				and(
-					eq(capitalInvestments.book, input.book),
-					eq(capitalInvestments.investorId, input.investorId),
-					eq(capitalInvestments.status, "active"),
-				),
-			)
-			.orderBy(desc(capitalInvestments.units))
-			.limit(1);
-		if (!lot) {
-			throw new CapitalServiceError("This investor has no active lot.");
-		}
-		investmentId = lot.id;
+		return lot.id;
 	}
+	const [lot] = await db
+		.select({ id: capitalInvestments.id })
+		.from(capitalInvestments)
+		.where(
+			and(
+				eq(capitalInvestments.book, input.book),
+				eq(capitalInvestments.investorId, input.investorId),
+				eq(capitalInvestments.status, "active"),
+			),
+		)
+		.orderBy(desc(capitalInvestments.units))
+		.limit(1);
+	if (!lot) {
+		throw new CapitalServiceError("This investor has no active lot.");
+	}
+	investmentId = lot.id;
+	return investmentId;
+}
 
-	return createWithdrawalRequest({
+/**
+ * Desk-side withdrawal quote. The owner can exercise the simulation book or
+ * quote a lot without the investor-facing portfolio selector.
+ */
+export async function createAdminWithdrawalQuote(input: {
+	book: CapitalBook;
+	investorId: string;
+	investmentId?: string | null;
+	requestedAmount: string;
+	now?: Date;
+}): Promise<CapitalWithdrawalQuote> {
+	const investmentId = await resolveAdminWithdrawalLot(input);
+	return createWithdrawalQuote({
 		book: input.book,
 		investmentId,
-		investorId: input.investorId,
 		requestedAmount: input.requestedAmount,
+		now: input.now,
+	});
+}
+
+/**
+ * Desk-side withdrawal request. It consumes a previously issued quote so the
+ * desk exercises the same locked snapshot as the investor-facing flow.
+ */
+export async function createAdminWithdrawalRequest(input: {
+	book: CapitalBook;
+	quoteId: string;
+	actor: string | null;
+	now?: Date;
+}): Promise<CapitalWithdrawalView> {
+	return createWithdrawalRequest({
+		book: input.book,
+		quoteId: input.quoteId,
 		actor: input.actor,
+		now: input.now,
 	});
 }
 
@@ -2560,17 +2721,37 @@ export async function payWithdrawal(input: {
 				.where(eq(capitalInvestments.id, row.investmentId))
 				.limit(1);
 			if (!investment) throw new Error("Investment lot not found.");
+			const nav = computeNav({
+				cash: state.cash,
+				units: state.units,
+				positions: state.positions.map((position) => ({
+					shares: position.shares,
+					price: position.price,
+				})),
+			});
 			const units = parseUnits(investment.units);
 			const redeemed = parseUnits(row.unitsToRedeem);
-			const newUnits = units > redeemed ? units - redeemed : 0n;
+			const rounding = parseMoney(row.roundingAmount);
+			// The sub-dollar remainder stays invested in this lot as extra
+			// units instead of being credited to the operator.
+			const retainedUnits =
+				rounding > 0n ? unitsForRedemption(rounding, nav.navPerUnit) : 0n;
+			const newUnits =
+				(units > redeemed ? units - redeemed : 0n) + retainedUnits;
 			const newPrincipal =
 				parseMoney(investment.principal) - parseMoney(row.principalBasis);
+			// Carry is embedded in the lot's units; a withdrawal that redeems
+			// units therefore consumes the same fraction of the carry.
+			const carry = parseMoney(investment.roundingCarry);
+			const remainingCarry =
+				redeemed >= units ? 0n : divideRound(carry * (units - redeemed), units);
 			const now = new Date();
 			await tx
 				.update(capitalInvestments)
 				.set({
 					units: formatUnits(newUnits > 0n ? newUnits : 0n),
 					principal: formatMoney(newPrincipal > 0n ? newPrincipal : 0n),
+					roundingCarry: formatMoney(remainingCarry),
 					status: newUnits > 0n ? "active" : "closed",
 					closedAt: newUnits > 0n ? null : now,
 					updatedAt: now,
@@ -2584,7 +2765,7 @@ export async function payWithdrawal(input: {
 				investmentId: row.investmentId,
 				withdrawalId: row.id,
 				amount: formatMoney(-parseMoney(row.netAmount)),
-				units: formatUnits(-redeemed),
+				units: formatUnits(-(redeemed - retainedUnits)),
 				source: "manual",
 				occurredAt: now,
 				recordedBy: input.actor,
@@ -2621,14 +2802,6 @@ export async function payWithdrawal(input: {
 			}
 			const totalFees = performanceFee + exitFee;
 			if (totalFees > 0n) {
-				const nav = computeNav({
-					cash: state.cash,
-					units: state.units,
-					positions: state.positions.map((position) => ({
-						shares: position.shares,
-						price: position.price,
-					})),
-				});
 				const feeDeposit = computeDeposit(totalFees, nav.navPerUnit);
 				await creditCapitalFeeToOperator(tx, {
 					book: input.book,
@@ -2678,6 +2851,7 @@ export async function payWithdrawal(input: {
 		lossAmount: request.lossAmount,
 		performanceFee: request.performanceFee,
 		exitFee: request.exitFee,
+		roundingAmount: request.roundingAmount,
 		netAmount: request.netAmount,
 		liquidityWarning: request.liquidityWarning,
 		status: "paid",
@@ -2740,6 +2914,7 @@ export function toCapitalSettings(
 		staleDataSeconds: config.staleDataSeconds,
 		saleFeeBps: config.saleFeeBps,
 		withdrawalPerformanceFeeEnabled: config.withdrawalPerformanceFeeEnabled,
+		withdrawalPerformanceFeeBps: config.withdrawalPerformanceFeeBps,
 		withdrawalExitFeeBps: config.withdrawalExitFeeBps,
 		withdrawalMinAmount: config.withdrawalMinAmount,
 		withdrawalNoticeDays: config.withdrawalNoticeDays,
@@ -2941,6 +3116,7 @@ export async function getCapitalAdminOverview(
 			lossAmount: request.lossAmount,
 			performanceFee: request.performanceFee,
 			exitFee: request.exitFee,
+			roundingAmount: request.roundingAmount,
 			netAmount: request.netAmount,
 			liquidityWarning: request.liquidityWarning,
 			status:

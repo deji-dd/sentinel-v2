@@ -100,7 +100,8 @@ describe("capital API", () => {
 		expect(svgResponse.headers.get("content-type")).toContain("image/svg+xml");
 		const svg = await svgResponse.text();
 		expect(svg).toContain("<svg");
-		expect(svg).toContain("GROWTH OF $1");
+		expect(svg).toContain("Fund pulse");
+		expect(svg).toContain("ILLUSTRATIVE PROJECTION");
 
 		const pngResponse = await app.handle(
 			new Request("http://localhost/v2/capital/public/card.png"),
@@ -111,6 +112,30 @@ describe("capital API", () => {
 		// PNG magic number: the render actually produced an image.
 		expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 	});
+
+	test("serves the generated risks and terms image on the short alias", async () => {
+		const svgResponse = await app.handle(
+			new Request("http://localhost/terms.svg"),
+		);
+		expect(svgResponse.status).toBe(200);
+		expect(svgResponse.headers.get("content-type")).toContain("image/svg+xml");
+		const svg = await svgResponse.text();
+		expect(svg).toContain("Risks &amp; Terms");
+		expect(svg).toContain("Withdrawal fee: 10% of profit");
+
+		const pngResponse = await app.handle(
+			new Request("http://localhost/terms.png"),
+		);
+		expect(pngResponse.status).toBe(200);
+		expect(pngResponse.headers.get("content-type")).toBe("image/png");
+		const png = new Uint8Array(await pngResponse.arrayBuffer());
+		expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+		const bare = await app.handle(new Request("http://localhost/terms"));
+		expect(bare.status).toBe(200);
+		expect(bare.headers.get("content-type")).toContain("image/svg+xml");
+		expect(await bare.text()).toContain("Risks &amp; Terms");
+	}, 30_000);
 
 	test("serves the stats card on the short root alias", async () => {
 		const response = await app.handle(new Request("http://localhost/card.png"));
@@ -1108,8 +1133,8 @@ describe("capital API", () => {
 		);
 		expect(deposit.status).toBe(200);
 
-		const request = await app.handle(
-			new Request("http://localhost/v2/capital/admin/paper/withdrawals", {
+		const quoted = await app.handle(
+			new Request("http://localhost/v2/capital/admin/paper/withdrawals/quote", {
 				method: "POST",
 				headers: {
 					...cookieFor(sessionId),
@@ -1119,6 +1144,18 @@ describe("capital API", () => {
 					investorId: operator.investor.id,
 					amount: "500000",
 				}),
+			}),
+		);
+		expect(quoted.status).toBe(200);
+		const quoteBody = (await quoted.json()) as { quoteId: string };
+		const request = await app.handle(
+			new Request("http://localhost/v2/capital/admin/paper/withdrawals", {
+				method: "POST",
+				headers: {
+					...cookieFor(sessionId),
+					"content-type": "application/json",
+				},
+				body: JSON.stringify({ quoteId: quoteBody.quoteId }),
 			}),
 		);
 		expect(request.status).toBe(200);

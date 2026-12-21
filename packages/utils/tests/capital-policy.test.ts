@@ -5,14 +5,20 @@ import {
 	advanceSellSoftInvalidation,
 	BUY_SOFT_INVALID_CHECKS,
 	CAPITAL_BASE_WEIGHT_PCT,
+	CAPITAL_ENTRY_OPENS_AT_ISO,
+	CAPITAL_ENTRY_OPENS_AT_LABEL,
+	CAPITAL_MIN_INITIAL_DEPOSIT,
 	CAPITAL_SIZING,
+	capitalEntryGateError,
 	capitalExitReasonLabel,
 	capitalOrderReminderMinutes,
 	confidenceMultiplier,
 	dailyReturnPct,
+	depositMinimumError,
 	drawdownPctFromPeak,
 	evaluateBuyOrderValidity,
 	evaluateSellOrderValidity,
+	isCapitalEntryOpen,
 	isPriceOutlier,
 	isStopCooldownActive,
 	SELL_SOFT_INVALID_CHECKS,
@@ -30,6 +36,71 @@ describe("capital policy", () => {
 			CAPITAL_SIZING.maxEquityPct / CAPITAL_SIZING.maxStockWeightPct,
 		).toBeCloseTo(100 / 26, 6);
 		expect(CAPITAL_BASE_WEIGHT_PCT).toBeCloseTo(26 / 1.5, 6);
+	});
+
+	test("a new investor's first live deposit must be at least 1B", () => {
+		expect(CAPITAL_MIN_INITIAL_DEPOSIT).toBe(1_000_000_000n);
+		expect(
+			depositMinimumError({
+				amount: 999_999_999n,
+				hasPriorLot: false,
+				isOperator: false,
+			}),
+		).toContain("at least $1,000,000,000");
+		expect(
+			depositMinimumError({
+				amount: 1_000_000_000n,
+				hasPriorLot: false,
+				isOperator: false,
+			}),
+		).toBeNull();
+		// Once an investor has a lot, later deposits can be any positive amount.
+		expect(
+			depositMinimumError({
+				amount: 1n,
+				hasPriorLot: true,
+				isOperator: false,
+			}),
+		).toBeNull();
+		// The operator is not gated by the investor entry minimum.
+		expect(
+			depositMinimumError({
+				amount: 1_000_000n,
+				hasPriorLot: false,
+				isOperator: true,
+			}),
+		).toBeNull();
+	});
+
+	test("new-investor entry opens 1 January 2027 at 00:00 UTC", () => {
+		expect(CAPITAL_ENTRY_OPENS_AT_ISO).toBe("2027-01-01T00:00:00.000Z");
+		expect(CAPITAL_ENTRY_OPENS_AT_LABEL).toBe("1 January 2027 at 00:00 UTC");
+		expect(isCapitalEntryOpen(new Date("2026-12-31T23:59:59.999Z"))).toBe(
+			false,
+		);
+		expect(isCapitalEntryOpen(new Date("2027-01-01T00:00:00.000Z"))).toBe(true);
+		expect(
+			capitalEntryGateError({
+				now: new Date("2026-12-21T12:00:00.000Z"),
+				hasPriorLot: false,
+				isOperator: false,
+			}),
+		).toBe("New investor entry opens 1 January 2027 at 00:00 UTC.");
+		// Existing investors and the operator are not held behind the entry date.
+		expect(
+			capitalEntryGateError({
+				now: new Date("2026-12-21T12:00:00.000Z"),
+				hasPriorLot: true,
+				isOperator: false,
+			}),
+		).toBeNull();
+		expect(
+			capitalEntryGateError({
+				now: new Date("2026-12-21T12:00:00.000Z"),
+				hasPriorLot: false,
+				isOperator: true,
+			}),
+		).toBeNull();
 	});
 
 	test("confidence multiplier is bounded to 0.5–1.5", () => {

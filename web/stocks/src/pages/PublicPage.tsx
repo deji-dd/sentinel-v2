@@ -94,7 +94,7 @@ export function PublicPage() {
 	return (
 		<PageShell>
 			<PageHeader
-				eyebrow="The live book"
+				eyebrow="Live book"
 				title="The fund"
 				description="A managed, transparent Torn City stock trading fund."
 				actions={
@@ -197,6 +197,15 @@ function BookOverview({ book }: { book: Book }) {
 			{data?.warnings.length ? (
 				<div className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
 					{data.warnings.join(" ")}
+				</div>
+			) : null}
+
+			{data &&
+			book === "live" &&
+			data.entryOpensAtIso &&
+			Date.now() < Date.parse(data.entryOpensAtIso) ? (
+				<div className="mb-4 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm text-primary">
+					New investor entry opens {tctDate(data.entryOpensAtIso)} at 00:00 UTC.
 				</div>
 			) : null}
 
@@ -365,6 +374,24 @@ function BookOverview({ book }: { book: Book }) {
 								<a
 									className="font-bold text-primary underline-offset-2 hover:underline"
 									href={`${cardOrigin}/card.svg`}
+									target="_blank"
+									rel="noreferrer"
+								>
+									SVG
+								</a>
+								. Risks &amp; terms:{" "}
+								<a
+									className="font-bold text-primary underline-offset-2 hover:underline"
+									href={`${cardOrigin}/terms.png`}
+									target="_blank"
+									rel="noreferrer"
+								>
+									PNG
+								</a>{" "}
+								or{" "}
+								<a
+									className="font-bold text-primary underline-offset-2 hover:underline"
+									href={`${cardOrigin}/terms.svg`}
 									target="_blank"
 									rel="noreferrer"
 								>
@@ -563,9 +590,9 @@ function BookOverview({ book }: { book: Book }) {
 					<div className="mt-4">
 						<SectionCard
 							title="How the fund works"
-							description="Only profit that is paid out attracts a fee."
+							description="Only profit that is paid out or withdrawn attracts a fee."
 						>
-							<div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+							<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
 								{data?.feeSchedule.map((fee) => (
 									<div
 										key={fee.frequency}
@@ -579,8 +606,19 @@ function BookOverview({ book }: { book: Book }) {
 										</p>
 									</div>
 								))}
+								{data ? (
+									<div className="rounded-lg border border-border/60 px-3 py-2">
+										<p className="text-xs text-muted-foreground">Withdrawal</p>
+										<p className="tabular text-sm font-semibold">
+											{(data.withdrawalPerformanceFeeBps / 100).toFixed(0)}% of
+											profit
+										</p>
+									</div>
+								) : null}
 							</div>
 							<p className="mt-3 text-xs text-muted-foreground">
+								A new investor&apos;s first deposit must be at least
+								1,000,000,000; later deposits can be any positive amount.
 								Principal stays invested and withdrawals are quoted before
 								approval. Torn City is a game; this page is informational, not
 								financial advice.

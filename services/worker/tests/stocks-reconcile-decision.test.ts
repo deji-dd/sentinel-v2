@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+	classifyCashOverdraft,
 	classifyShareCheck,
 	SHORTFALL_GRACE_MINUTES,
 } from "../src/handlers/stocks/reconcile-decision";
@@ -113,5 +114,34 @@ describe("classifyShareCheck", () => {
 				graceMinutes: 1,
 			}),
 		).toEqual({ action: "raise" });
+	});
+});
+
+describe("classifyCashOverdraft", () => {
+	test("a negative ledger with no issue opens one", () => {
+		expect(classifyCashOverdraft({ cash: -30_863n, hasOpenIssue: false })).toBe(
+			"raise",
+		);
+	});
+
+	test("an already-open issue is not duplicated", () => {
+		expect(classifyCashOverdraft({ cash: -1n, hasOpenIssue: true })).toBe(
+			"none",
+		);
+	});
+
+	test("cash returning to non-negative auto-resolves the stale issue", () => {
+		expect(classifyCashOverdraft({ cash: 23n, hasOpenIssue: true })).toBe(
+			"resolve",
+		);
+		expect(classifyCashOverdraft({ cash: 0n, hasOpenIssue: true })).toBe(
+			"resolve",
+		);
+	});
+
+	test("healthy cash with no issue needs no action", () => {
+		expect(classifyCashOverdraft({ cash: 23n, hasOpenIssue: false })).toBe(
+			"none",
+		);
 	});
 });

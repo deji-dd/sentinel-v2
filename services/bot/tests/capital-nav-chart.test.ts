@@ -48,6 +48,34 @@ describe("Capital unit-price chart", () => {
 		expect(config?.data.datasets[0]?.data.length).toBe(30);
 	});
 
+	it("puts a dot on a historical reference sample, like the now marker", () => {
+		const input = context();
+		input.reference = { value: 1.03, label: "1h ago" };
+		input.referenceAtIso = input.points[20]?.capturedAtIso ?? null;
+		const config = buildCapitalNavChartConfig(input);
+		const dataset = config?.data.datasets[0];
+		const radius = dataset?.pointRadius as unknown as (context: {
+			dataIndex: number;
+		}) => number;
+		const colors = dataset?.pointBackgroundColor as unknown as string[];
+		expect(radius({ dataIndex: 20 })).toBe(6);
+		expect(radius({ dataIndex: 19 })).toBe(0);
+		expect(radius({ dataIndex: 29 })).toBe(6);
+		expect(colors[20]).toBe("#b3884a");
+		expect(colors[29]).toBe("#08765d");
+		expect(annotationContent(config!, "reference")).toBe("1h ago");
+	});
+
+	it("does not add a reference dot without a reference timestamp", () => {
+		const input = context();
+		input.referenceAtIso = null;
+		const config = buildCapitalNavChartConfig(input);
+		const radius = config?.data.datasets[0]
+			?.pointRadius as unknown as (context: { dataIndex: number }) => number;
+		expect(radius({ dataIndex: 20 })).toBe(0);
+		expect(radius({ dataIndex: 29 })).toBe(6);
+	});
+
 	it("declines to chart without enough points", () => {
 		expect(buildCapitalNavChartConfig(context(2))).toBeNull();
 	});

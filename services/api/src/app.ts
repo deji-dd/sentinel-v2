@@ -13,6 +13,7 @@ import {
 	createQueueAdminRoutes,
 	isQueueAdminEnabled,
 } from "./routes/queue-admin";
+import { termsRoutes } from "./routes/terms";
 import { v1Routes } from "./routes/v1";
 import { v2Routes } from "./routes/v2";
 import { fetchElimsUsers } from "./routes/v2/elims";
@@ -83,6 +84,7 @@ if (isQueueAdminEnabled()) {
 // Registered before the static/SPA catch-all so /card.png on the stocks host
 // resolves to the live stats image instead of index.html.
 app.use(cardRoutes);
+app.use(termsRoutes);
 app.use(staticSpaPlugin).onError(({ code, error, set, request }) => {
 	// Ensure CORS headers are set on all error responses, but only for origins
 	// the CORS policy already trusts: reflecting an arbitrary Origin together

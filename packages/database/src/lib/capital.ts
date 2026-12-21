@@ -28,6 +28,7 @@ import {
 	capitalPositions,
 	capitalReconciliationIssues,
 	capitalTransactions,
+	capitalWithdrawalQuotes,
 	capitalWithdrawalRequests,
 	type NewCapitalBookConfigRow,
 	type NewCapitalTransactionRow,
@@ -1307,6 +1308,9 @@ async function wipePaperBook(
 	const now = new Date();
 	await tx.delete(capitalFills).where(eq(capitalFills.book, "paper"));
 	await tx.delete(capitalOrders).where(eq(capitalOrders.book, "paper"));
+	await tx
+		.delete(capitalWithdrawalQuotes)
+		.where(eq(capitalWithdrawalQuotes.book, "paper"));
 	await tx
 		.delete(capitalWithdrawalRequests)
 		.where(eq(capitalWithdrawalRequests.book, "paper"));

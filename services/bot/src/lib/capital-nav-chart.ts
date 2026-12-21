@@ -51,6 +51,29 @@ export function buildCapitalNavChartConfig(
 		}
 	}
 
+	// A historical sample ("1h ago") gets its own dot on the series, the same
+	// way the event itself does. The horizontal reference line alone reads as
+	// an arbitrary level; the dot ties it to the moment that produced it.
+	let referenceIndex = -1;
+	if (input.referenceAtIso) {
+		const referenceTime = Date.parse(input.referenceAtIso);
+		if (Number.isFinite(referenceTime)) {
+			let best = Number.POSITIVE_INFINITY;
+			for (let index = 0; index < points.length; index++) {
+				const distance = Math.abs(
+					Date.parse(points[index]?.capturedAtIso ?? "") - referenceTime,
+				);
+				if (distance < best) {
+					best = distance;
+					referenceIndex = index;
+				}
+			}
+		}
+	}
+	const isEventPoint = (index: number) => index === eventIndex;
+	const isReferencePoint = (index: number) =>
+		index === referenceIndex && index !== eventIndex;
+
 	const annotations: Record<string, AnnotationOptions> = {};
 	if (input.reference && Number.isFinite(input.reference.value)) {
 		annotations.reference = {
@@ -118,8 +141,14 @@ export function buildCapitalNavChartConfig(
 					borderWidth: 2.5,
 					fill: "origin",
 					tension: 0.18,
-					pointRadius: (context) => (context.dataIndex === eventIndex ? 6 : 0),
-					pointBackgroundColor: "#08765d",
+					pointRadius: (context) =>
+						isEventPoint(context.dataIndex) ||
+						isReferencePoint(context.dataIndex)
+							? 6
+							: 0,
+					pointBackgroundColor: values.map((_, index) =>
+						isReferencePoint(index) ? "#b3884a" : "#08765d",
+					),
 					pointBorderColor: "#fcfaf3",
 					pointBorderWidth: 2,
 				},

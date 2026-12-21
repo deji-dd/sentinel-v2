@@ -37,6 +37,8 @@ import {
 } from "@sentinel/database";
 import {
 	computeNav,
+	computePayout,
+	floorMoney,
 	formatMoney,
 	formatUnits,
 	moneyFromPriceShares,
@@ -47,7 +49,10 @@ import {
 
 import { runStockAccountingCycle } from "../../worker/src/handlers/stocks/accounting.handler";
 import { app } from "../src/app";
-import { createWithdrawalQuote } from "../src/lib/capital-service";
+import {
+	createWithdrawalQuote,
+	createWithdrawalRequest,
+} from "../src/lib/capital-service";
 
 const STOCK_ID = 9_200_001;
 const SECOND_STOCK_ID = 9_200_002;
@@ -235,6 +240,7 @@ beforeEach(async () => {
 		"paper",
 		{
 			withdrawalPerformanceFeeEnabled: true,
+			withdrawalPerformanceFeeBps: 1000,
 			withdrawalExitFeeBps: 100,
 			withdrawalNoticeDays: 0,
 		},
@@ -254,6 +260,7 @@ afterAll(async () => {
 		"paper",
 		{
 			withdrawalPerformanceFeeEnabled: false,
+			withdrawalPerformanceFeeBps: 1000,
 			withdrawalExitFeeBps: 0,
 			withdrawalNoticeDays: 0,
 		},
@@ -425,7 +432,7 @@ describe("forced payout paths", () => {
 		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(fee);
 	});
 
-	test("cash payouts round net down to whole dollars and reinvest the remainder for the operator", async () => {
+	test("cash payouts round net down and carry the remainder in the investor's lot", async () => {
 		const investorId = await createInvestor({
 			displayName: "Rounded Cash Payout",
 			frequency: "monthly",
@@ -458,8 +465,9 @@ describe("forced payout paths", () => {
 				),
 			);
 		expect(obligation?.status).toBe("paid");
+		if (!obligation) throw new Error("No payout obligation.");
 
-		const gross = parseMoney(obligation?.grossAmount ?? "0");
+		const gross = parseMoney(obligation.grossAmount ?? "0");
 		const fee = parseMoney(obligation?.feeAmount ?? "0");
 		const rounding = parseMoney(obligation?.roundingAmount ?? "0");
 		const net = parseMoney(obligation?.netAmount ?? "0");
@@ -473,9 +481,7 @@ describe("forced payout paths", () => {
 		expect(
 			parseMoney(rows.find((row) => row.type === "payout")?.amount ?? "0"),
 		).toBe(-net);
-		expect(
-			parseMoney(rows.find((row) => row.type === "adjustment")?.amount ?? "0"),
-		).toBe(-rounding);
+		expect(rows.find((row) => row.type === "adjustment")).toBeUndefined();
 
 		const [operatorFeeLot] = await db
 			.select()
@@ -486,16 +492,63 @@ describe("forced payout paths", () => {
 					eq(capitalInvestments.note, CAPITAL_OPERATOR_FEE_LOT_NOTE),
 				),
 			);
-		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(fee + rounding);
+		// Rounding no longer goes to the operator: only the fee does.
+		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(fee);
 
 		const [lot] = await db
 			.select()
 			.from(capitalInvestments)
 			.where(eq(capitalInvestments.id, investmentId));
 		expect(parseMoney(lot?.cumulativePayouts ?? "0")).toBe(net);
+		expect(parseMoney(lot?.roundingCarry ?? "0")).toBe(rounding);
+
+		// The carry rolls into the next payout, so sub-dollar remainders can
+		// accumulate and eventually round up to a whole dollar.
+		await setPrice(STOCK_ID, 12.000002);
+		await db
+			.update(capitalInvestments)
+			.set({ lastPayoutAt: daysAgo(60), nextPayoutAt: daysAgo(1) })
+			.where(eq(capitalInvestments.id, investmentId));
+		const [beforeSecond] = await db
+			.select()
+			.from(capitalInvestments)
+			.where(eq(capitalInvestments.id, investmentId));
+		const [config] = await db
+			.select()
+			.from(capitalBookConfigs)
+			.where(eq(capitalBookConfigs.book, "paper"))
+			.limit(1);
+		const navBeforeSecond = await readNav();
+		const expectedSecond = computePayout({
+			navPerUnit: navBeforeSecond.navPerUnit,
+			units: parseUnits(beforeSecond?.units ?? "0"),
+			highWaterNav: parseMoney(beforeSecond?.highWaterNav ?? "1"),
+			feeBps: config?.feeRateMonthlyBps ?? 0,
+		});
+		await runStockAccountingCycle();
+		const laterObligations = await db
+			.select()
+			.from(capitalPayoutObligations)
+			.where(
+				and(
+					eq(capitalPayoutObligations.book, "paper"),
+					eq(capitalPayoutObligations.investmentId, investmentId),
+				),
+			);
+		const second = laterObligations.find((row) => row.id !== obligation.id);
+		expect(second?.status).toBe("paid");
+		const expectedSecondNet = floorMoney(expectedSecond.net + rounding);
+		expect(parseMoney(second?.grossAmount ?? "0")).toBe(
+			expectedSecond.available + rounding,
+		);
+		expect(parseMoney(second?.feeAmount ?? "0")).toBe(expectedSecond.fee);
+		expect(parseMoney(second?.netAmount ?? "0")).toBe(expectedSecondNet);
+		expect(parseMoney(second?.roundingAmount ?? "0")).toBe(
+			expectedSecond.net + rounding - expectedSecondNet,
+		);
 	});
 
-	test("payPayout retains the stored rounding amount for the operator", async () => {
+	test("payPayout carries the stored rounding amount in the investor's lot", async () => {
 		const investorId = await createInvestor({
 			displayName: "Manual Rounding Payout",
 			frequency: "monthly",
@@ -550,22 +603,13 @@ describe("forced payout paths", () => {
 		expect(
 			parseMoney(rows.find((row) => row.type === "payout")?.amount ?? "0"),
 		).toBe(parseMoney("-100"));
-		expect(
-			parseMoney(rows.find((row) => row.type === "adjustment")?.amount ?? "0"),
-		).toBe(parseMoney("-0.75"));
+		expect(rows.find((row) => row.type === "adjustment")).toBeUndefined();
 
-		const [operatorFeeLot] = await db
+		const [after] = await db
 			.select()
 			.from(capitalInvestments)
-			.where(
-				and(
-					eq(capitalInvestments.book, "paper"),
-					eq(capitalInvestments.note, CAPITAL_OPERATOR_FEE_LOT_NOTE),
-				),
-			);
-		expect(parseMoney(operatorFeeLot?.principal ?? "0")).toBe(
-			parseMoney("0.75"),
-		);
+			.where(eq(capitalInvestments.id, investmentId));
+		expect(parseMoney(after?.roundingCarry ?? "0")).toBe(parseMoney("0.75"));
 	});
 });
 
@@ -595,25 +639,34 @@ describe("forced withdrawal paths", () => {
 			requestedAmount: "500000",
 		});
 		// NAV 1.10: 500,000 gross redeems 454,545.45 units and has a 45,454.55
-		// profit. Monthly performance fee is 500 bps of profit; exit fee is 100
-		// bps of gross.
+		// profit. Withdrawals use the flat 1000 bps fee even though this lot's
+		// monthly cadence is 500 bps; exit fee is 100 bps of gross.
 		expect(parseMoney(quote.grossValue)).toBe(parseMoney("500000"));
 		expect(
 			parseMoney(quote.profitAmount) + parseMoney(quote.principalBasis),
 		).toBe(parseMoney(quote.grossValue));
 		expect(parseMoney(quote.exitFee)).toBe(parseMoney("5000"));
-		expect(parseMoney(quote.netAmount)).toBe(
-			parseMoney(quote.grossValue) -
-				parseMoney(quote.performanceFee) -
-				parseMoney(quote.exitFee),
-		);
+		expect(parseMoney(quote.netAmount)).toBe(parseMoney("490454"));
+		expect(parseMoney(quote.roundingAmount)).toBe(parseMoney("0.5454545"));
+		expect(
+			parseMoney(quote.netAmount) +
+				parseMoney(quote.performanceFee) +
+				parseMoney(quote.exitFee) +
+				parseMoney(quote.roundingAmount),
+		).toBe(parseMoney(quote.grossValue));
+		expect(quote.netAmount).not.toContain(".");
 		expect(Number(quote.unitsToRedeem)).toBeCloseTo(454_545.4545, 2);
 		expect(Number(quote.principalBasis)).toBeCloseTo(454_545.4545, 2);
-		expect(Number(quote.performanceFee)).toBeCloseTo(2_272.7273, 2);
+		expect(Number(quote.performanceFee)).toBeCloseTo(4_545.4545, 2);
 
-		const created = await api("/v2/capital/admin/paper/withdrawals", {
+		const quoted = await api("/v2/capital/admin/paper/withdrawals/quote", {
 			method: "POST",
 			body: { investorId, amount: "500000" },
+		});
+		expect(quoted.status).toBe(200);
+		const created = await api("/v2/capital/admin/paper/withdrawals", {
+			method: "POST",
+			body: { quoteId: String(quoted.body.quoteId) },
 		});
 		expect(created.status).toBe(200);
 		const request = created.body.request as { id: string; status: string };
@@ -637,7 +690,8 @@ describe("forced withdrawal paths", () => {
 			.from(capitalInvestments)
 			.where(eq(capitalInvestments.id, investmentId));
 		expect(lot?.status).toBe("active");
-		expect(Number(lot?.units)).toBeCloseTo(545_454.5455, 2);
+		// Sub-dollar rounding stays invested, so the lot keeps those units.
+		expect(Number(lot?.units)).toBeCloseTo(545_455.0413, 2);
 		expect(Number(lot?.principal)).toBeCloseTo(545_454.5455, 2);
 
 		const rows = await transactionsFor(investmentId);
@@ -689,9 +743,14 @@ describe("forced withdrawal paths", () => {
 		await setPrice(STOCK_ID, 12);
 		await setPrice(SECOND_STOCK_ID, 11);
 
-		const created = await api("/v2/capital/admin/paper/withdrawals", {
+		const quoted = await api("/v2/capital/admin/paper/withdrawals/quote", {
 			method: "POST",
 			body: { investorId, amount: "600000" },
+		});
+		expect(quoted.status).toBe(200);
+		const created = await api("/v2/capital/admin/paper/withdrawals", {
+			method: "POST",
+			body: { quoteId: String(quoted.body.quoteId) },
 		});
 		expect(created.status).toBe(200);
 		const request = created.body.request as {
@@ -764,6 +823,77 @@ describe("forced withdrawal paths", () => {
 			.where(eq(capitalWithdrawalRequests.id, request.id));
 		expect(stored?.status).toBe("approved");
 		expect(stored?.paidAt).toBeNull();
+	});
+
+	test("rejects a quote above the lot's available value", async () => {
+		const investorId = await createInvestor({
+			displayName: "Oversize Quote Investor",
+			frequency: "monthly",
+			payoutMode: "cash",
+		});
+		await deposit(investorId, "1000000");
+
+		const oversize = await api("/v2/capital/admin/paper/withdrawals/quote", {
+			method: "POST",
+			body: { investorId, amount: "100000000000" },
+		});
+		expect(oversize.status).toBe(400);
+		expect(String(oversize.body.error)).toContain(
+			"exceeds this lot's available value",
+		);
+
+		const exact = await api("/v2/capital/admin/paper/withdrawals/quote", {
+			method: "POST",
+			body: { investorId, amount: "1000000" },
+		});
+		expect(exact.status).toBe(200);
+	});
+
+	test("a quote is consumed once and cannot outlive its expiry", async () => {
+		const investorId = await createInvestor({
+			displayName: "Locked Quote Investor",
+			frequency: "monthly",
+			payoutMode: "cash",
+		});
+		const investmentId = await deposit(investorId, "1000000");
+
+		const quote = await createWithdrawalQuote({
+			book: "paper",
+			investmentId,
+			requestedAmount: "100000",
+		});
+		const request = await createWithdrawalRequest({
+			book: "paper",
+			quoteId: quote.quoteId,
+			actor: "test",
+		});
+		expect(parseMoney(request.grossValue)).toBe(parseMoney(quote.grossValue));
+		expect(parseMoney(request.netAmount)).toBe(parseMoney(quote.netAmount));
+		expect(parseMoney(request.roundingAmount)).toBe(
+			parseMoney(quote.roundingAmount),
+		);
+
+		await expect(
+			createWithdrawalRequest({
+				book: "paper",
+				quoteId: quote.quoteId,
+				actor: "test",
+			}),
+		).rejects.toThrow(/already been used/);
+
+		const expired = await createWithdrawalQuote({
+			book: "paper",
+			investmentId,
+			requestedAmount: "100000",
+			now: new Date(Date.now() - 20 * 60_000),
+		});
+		await expect(
+			createWithdrawalRequest({
+				book: "paper",
+				quoteId: expired.quoteId,
+				actor: "test",
+			}),
+		).rejects.toThrow(/expired/);
 	});
 });
 

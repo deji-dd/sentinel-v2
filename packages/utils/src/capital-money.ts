@@ -119,6 +119,21 @@ export function formatMoney(value: Money): string {
 }
 
 /**
+ * Display-only USD for alert embeds: grouped thousands and two decimals
+ * (`$1,234,567.89`). Ledger arithmetic stays in `Money`; this is purely for
+ * human-facing strings.
+ */
+export function formatUsdWithCommas(value: Money): string {
+	const amount = moneyToNumber(value);
+	if (!Number.isFinite(amount)) return "—";
+	const absolute = Math.abs(amount).toLocaleString("en-US", {
+		minimumFractionDigits: 2,
+		maximumFractionDigits: 2,
+	});
+	return `${amount < 0 ? "-" : ""}$${absolute}`;
+}
+
+/**
  * Formats a unit price / NAV for human-facing strings at the fixed 6-decimal
  * display standard. Internal arithmetic and storage use the full 12 decimals;
  * every API, card, chart and alert should render through this or an equivalent
