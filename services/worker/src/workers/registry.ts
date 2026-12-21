@@ -261,7 +261,7 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 		// handler self-guards (seeds only missing history).
 		scheduleSource: "bullmq",
 		description:
-			"Hourly check that seeds missing stock history once on a fresh deploy (daily/hourly full, one week of minutes), then idles",
+			"Hourly check that seeds missing stock history once on a fresh deploy (daily/hourly full, one week of minutes), then repairs recent missed-tick gaps",
 		schedule: { type: "cron", pattern: "17 * * * *", timezone: "Etc/UTC" },
 		timeoutMs: 8 * 60_000 + 120_000,
 		minInitialDelayMs: 15_000,

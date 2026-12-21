@@ -48,6 +48,7 @@ import { removeSystemApiKey, seedSystemApiKey } from "./helpers/system-api-key";
 
 const STOCK_ID = 9_300_001;
 let marketPrice = 100;
+let detailHistory: Array<{ timestamp: number; price: number }> = [];
 let getSpy: ReturnType<typeof spyOn>;
 
 async function seedCandles(): Promise<void> {
@@ -177,7 +178,11 @@ beforeAll(async () => {
 				],
 			};
 		}
-		return { stocks: {} };
+		return {
+			stocks: {
+				chart: { history: detailHistory, performance: {} },
+			},
+		};
 	}) as never);
 });
 
@@ -259,6 +264,7 @@ beforeEach(async () => {
 		.where(eq(workerState.workerId, capitalDepositStateId("paper")));
 	await resetCapitalPaperBook("100000", null);
 	marketPrice = 100;
+	detailHistory = [];
 	await seedCandles();
 	clearSlowCandleCache();
 });
@@ -515,5 +521,44 @@ describe("top-up lifecycle", () => {
 				),
 			);
 		expect(sells.length).toBeGreaterThanOrEqual(1);
+	});
+
+	test("restores a missed minute candle from Torn detail history after a restart", async () => {
+		const minuteMs = 60_000;
+		const nowBucket = Math.floor(Date.now() / minuteMs) * minuteMs;
+		const missedAt = nowBucket - 10 * minuteMs;
+		const rows: Array<typeof capitalMarketCandles.$inferInsert> = [];
+		for (let at = nowBucket - 59 * minuteMs; at < nowBucket; at += minuteMs) {
+			if (at === missedAt) continue;
+			rows.push({
+				stockId: STOCK_ID,
+				intervalMinutes: 1,
+				bucketStart: new Date(at),
+				open: "100",
+				high: "100",
+				low: "100",
+				close: "100",
+				shares: 1_000,
+				samples: 1,
+				updatedAt: new Date(),
+			});
+		}
+		await db.insert(capitalMarketCandles).values(rows);
+		detailHistory = [{ timestamp: missedAt / 1000, price: 100 }];
+
+		await runCapitalEngineCycle({ books: ["paper"], trigger: "manual" });
+
+		const restored = await db
+			.select()
+			.from(capitalMarketCandles)
+			.where(
+				and(
+					eq(capitalMarketCandles.stockId, STOCK_ID),
+					eq(capitalMarketCandles.intervalMinutes, 1),
+					eq(capitalMarketCandles.bucketStart, new Date(missedAt)),
+				),
+			);
+		expect(restored).toHaveLength(1);
+		expect(Number(restored[0]?.close)).toBe(100);
 	});
 });

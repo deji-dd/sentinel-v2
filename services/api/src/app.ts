@@ -7,6 +7,7 @@ import { requestLoggerPlugin } from "./middleware/request-logger";
 import { staticSpaPlugin } from "./middleware/static-spa";
 import { swaggerDomainFilterPlugin } from "./middleware/swagger-domain-filter";
 import { cardRoutes } from "./routes/card";
+import { forumSigRoutes } from "./routes/forum-sig";
 import { healthRoutes } from "./routes/health";
 import { pondRoutes } from "./routes/pond";
 import {
@@ -85,6 +86,7 @@ if (isQueueAdminEnabled()) {
 // resolves to the live stats image instead of index.html.
 app.use(cardRoutes);
 app.use(termsRoutes);
+app.use(forumSigRoutes);
 app.use(staticSpaPlugin).onError(({ code, error, set, request }) => {
 	// Ensure CORS headers are set on all error responses, but only for origins
 	// the CORS policy already trusts: reflecting an arbitrary Origin together

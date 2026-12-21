@@ -16,7 +16,7 @@
 import { Logger } from "@sentinel/logger";
 import { withRetry } from "@sentinel/utils/retry";
 
-import { and, db, eq, sql } from "../../index";
+import { and, db, eq, gte, lt, sql } from "../../index";
 import { capitalMarketCandles } from "../schema";
 
 const TORNSY_BASE = "https://tornsy.com/api";
@@ -381,6 +381,286 @@ async function backfillInterval(
 	}
 
 	return stat;
+}
+
+/**
+ * How far back each interval is checked for holes after the initial seed.
+ * These windows cover a scheduler restart (including a multi-hour outage)
+ * without paging the whole series every hour.
+ */
+const RECENT_GAP_WINDOW_SECONDS: Record<BackfillInterval, number> = {
+	m1: 48 * 60 * 60,
+	h1: 30 * 24 * 60 * 60,
+	d1: 365 * 24 * 60 * 60,
+};
+
+export interface RecentGapRepairResult {
+	/** Stock/interval pairs whose recent window was incomplete. */
+	gaps: number;
+	/** Rows actually inserted (existing rows are left untouched). */
+	inserted: number;
+}
+
+/**
+ * Repairs holes in the recent candle windows.
+ *
+ * The scheduler writes its own tick every minute, so a healthy store needs no
+ * work here and this function makes no history requests. After a restart (or
+ * any missed tick) the clock may have advanced while the store did not, which
+ * is invisible to the span-based readiness check above. For each interval we
+ * compare the stored row count in a recent window against the number of
+ * buckets that should exist, then re-fetch just the affected stock from the
+ * mirror and insert the missing rows. `onConflictDoNothing` keeps local
+ * scheduler-written candles authoritative where they already exist.
+ */
+export async function repairRecentCandleGaps(options: {
+	tornApiKey: string;
+	deadlineMs?: number;
+	onProgress?: (message: string) => void;
+}): Promise<RecentGapRepairResult> {
+	const stocks = await fetchTornStocks(options.tornApiKey);
+	let gaps = 0;
+	let inserted = 0;
+
+	for (const interval of ["m1", "h1", "d1"] as const) {
+		if (pastDeadline(options.deadlineMs)) break;
+		const intervalMinutes = INTERVAL_MINUTES[interval];
+		const stepMs = intervalMinutes * 60_000;
+		const endMs = Math.floor(Date.now() / stepMs) * stepMs;
+		const startMs = endMs - RECENT_GAP_WINDOW_SECONDS[interval] * 1000;
+		if (startMs >= endMs) continue;
+
+		const window = await db
+			.select({
+				stockId: capitalMarketCandles.stockId,
+				rows: sql<number>`COUNT(*)::int`,
+				first: sql<string | null>`MIN(${capitalMarketCandles.bucketStart})`,
+			})
+			.from(capitalMarketCandles)
+			.where(
+				and(
+					eq(capitalMarketCandles.intervalMinutes, intervalMinutes),
+					gte(capitalMarketCandles.bucketStart, new Date(startMs)),
+					lt(capitalMarketCandles.bucketStart, new Date(endMs)),
+				),
+			)
+			.groupBy(capitalMarketCandles.stockId);
+		const windowRows = new Map(
+			window.map((row) => [row.stockId, Number(row.rows)]),
+		);
+		const firstBucketMs = new Map(
+			window.map((row) => [
+				row.stockId,
+				row.first ? new Date(row.first).getTime() : Number.NaN,
+			]),
+		);
+
+		for (const stock of stocks) {
+			if (pastDeadline(options.deadlineMs)) break;
+			const firstMs = firstBucketMs.get(stock.id);
+			if (firstMs === undefined || !Number.isFinite(firstMs)) continue;
+			// A stock listed mid-window cannot have bars before its first one;
+			// counting from the first bucket avoids a permanent false gap.
+			const coveredFrom = Math.max(startMs, firstMs);
+			const expected = Math.max(1, Math.round((endMs - coveredFrom) / stepMs));
+			if ((windowRows.get(stock.id) ?? 0) >= expected) continue;
+
+			gaps += 1;
+			try {
+				const floorSeconds = Math.floor(startMs / 1000);
+				const ceilingSeconds = Math.floor(endMs / 1000);
+				let cursor: number | undefined;
+				let added = 0;
+				for (let page = 0; page < 20_000; page++) {
+					if (pastDeadline(options.deadlineMs)) break;
+					const rows = await fetchPage(stock.acronym, interval, cursor);
+					if (rows.length === 0) break;
+					const values = toCandles(
+						stock.id,
+						interval,
+						rows,
+						floorSeconds,
+						ceilingSeconds,
+					);
+					if (values.length > 0) {
+						added += await insertCandles(values, false);
+					}
+					const oldest = Math.min(...rows.map((row) => Number(row[0])));
+					if (!Number.isFinite(oldest) || oldest <= floorSeconds) break;
+					cursor = oldest;
+					if (rows.length < PAGE_LIMIT) break;
+				}
+				inserted += added;
+				options.onProgress?.(
+					`${stock.acronym} ${interval} repaired ${added.toLocaleString()} missing rows`,
+				);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				options.onProgress?.(
+					`${stock.acronym} ${interval} repair failed: ${message}`,
+				);
+			}
+		}
+	}
+
+	return { gaps, inserted };
+}
+
+export interface CandleGapReport {
+	stockId: number;
+	acronym: string;
+	interval: BackfillInterval;
+	/** Number of expected buckets that have no stored candle. */
+	missing: number;
+	/** First and last missing bucket starts, epoch seconds. */
+	firstTs: number;
+	lastTs: number;
+}
+
+export interface FindCandleGapsOptions {
+	tornApiKey: string;
+	intervals?: BackfillInterval[];
+	now?: Date;
+}
+
+/**
+ * Full-history hole audit. Unlike `capitalHistoryReadiness` (which only looks
+ * at span and the newest bucket) this finds every missing bucket from a
+ * stock's first stored bar to its last complete expected bucket.
+ */
+export async function findCapitalCandleGaps(
+	options: FindCandleGapsOptions,
+): Promise<CandleGapReport[]> {
+	const stocks = await fetchTornStocks(options.tornApiKey);
+	const intervals = options.intervals ?? ["m1", "h1", "d1"];
+	const now = options.now ?? new Date();
+	const reports: CandleGapReport[] = [];
+
+	for (const interval of intervals) {
+		const intervalMinutes = INTERVAL_MINUTES[interval];
+		const stepMs = intervalMinutes * 60_000;
+		const endMs = Math.floor(now.getTime() / stepMs) * stepMs;
+		for (const stock of stocks) {
+			const first = await minBucket(stock.id, intervalMinutes);
+			if (first === null) continue;
+			const firstMs = first * 1000;
+			if (firstMs >= endMs) continue;
+			const result = await db.execute(sql`
+				WITH expected AS (
+					SELECT generate_series(
+						${new Date(firstMs).toISOString()}::timestamptz,
+						${new Date(endMs).toISOString()}::timestamptz - make_interval(mins => ${intervalMinutes}),
+						make_interval(mins => ${intervalMinutes})
+					) AS bucket
+				)
+				SELECT
+					COUNT(*)::int AS missing,
+					MIN(EXTRACT(EPOCH FROM e.bucket))::bigint AS first_ts,
+					MAX(EXTRACT(EPOCH FROM e.bucket))::bigint AS last_ts
+				FROM expected e
+				WHERE NOT EXISTS (
+					SELECT 1 FROM ${capitalMarketCandles} c
+					WHERE c.stock_id = ${stock.id}
+						AND c.interval_minutes = ${intervalMinutes}
+						AND c.bucket_start = e.bucket
+				)
+			`);
+			const row = (
+				result as unknown as Array<{
+					missing: number;
+					first_ts: string | number | null;
+					last_ts: string | number | null;
+				}>
+			)[0];
+			const missing = Number(row?.missing ?? 0);
+			if (
+				missing > 0 &&
+				row?.first_ts !== null &&
+				row?.first_ts !== undefined &&
+				row.last_ts !== null &&
+				row.last_ts !== undefined
+			) {
+				reports.push({
+					stockId: stock.id,
+					acronym: stock.acronym,
+					interval,
+					missing,
+					firstTs: Number(row.first_ts),
+					lastTs: Number(row.last_ts),
+				});
+			}
+		}
+	}
+
+	return reports;
+}
+
+export interface RepairCandleGapsOptions extends FindCandleGapsOptions {
+	/** Without this the command is a read-only audit. */
+	apply?: boolean;
+	deadlineMs?: number;
+	onProgress?: (message: string) => void;
+}
+
+export interface RepairCandleGapsResult {
+	gaps: CandleGapReport[];
+	inserted: number;
+	partial: boolean;
+}
+
+/**
+ * Audit the full stored history and, with `apply`, repair every hole from the
+ * tornsy mirror. Existing rows are never overwritten. A gap whose range spans
+ * more than one mirror page is walked backwards until it is covered, so this
+ * is intended as an operator backfill and can be bounded with `deadlineMs`.
+ */
+export async function repairCapitalCandleGaps(
+	options: RepairCandleGapsOptions,
+): Promise<RepairCandleGapsResult> {
+	const gaps = await findCapitalCandleGaps(options);
+	let inserted = 0;
+	let partial = false;
+	if (!options.apply) return { gaps, inserted, partial };
+
+	for (const gap of gaps) {
+		if (pastDeadline(options.deadlineMs)) {
+			partial = true;
+			break;
+		}
+		const stepSeconds = INTERVAL_MINUTES[gap.interval] * 60;
+		const ceilingSeconds = gap.lastTs + stepSeconds;
+		let cursor: number | undefined = ceilingSeconds;
+		let added = 0;
+		for (let page = 0; page < 20_000; page++) {
+			if (pastDeadline(options.deadlineMs)) {
+				partial = true;
+				break;
+			}
+			const rows = await fetchPage(gap.acronym, gap.interval, cursor);
+			if (rows.length === 0) break;
+			const values = toCandles(
+				gap.stockId,
+				gap.interval,
+				rows,
+				gap.firstTs,
+				ceilingSeconds,
+			);
+			if (values.length > 0) {
+				added += await insertCandles(values, false);
+			}
+			const oldest = Math.min(...rows.map((row) => Number(row[0])));
+			if (!Number.isFinite(oldest) || oldest <= gap.firstTs) break;
+			cursor = oldest;
+			if (rows.length < PAGE_LIMIT) break;
+		}
+		inserted += added;
+		options.onProgress?.(
+			`${gap.acronym} ${gap.interval}: ${gap.missing.toLocaleString()} missing bucket(s), ${added.toLocaleString()} row(s) repaired`,
+		);
+		if (partial) break;
+	}
+
+	return { gaps, inserted, partial };
 }
 
 /**

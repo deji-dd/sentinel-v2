@@ -35,7 +35,6 @@ import {
 	apiBaseUrl,
 	apiFetch,
 	compactMoney,
-	exitReasonLabel,
 	money,
 	pct,
 	ratio,
@@ -430,14 +429,11 @@ function BookOverview({ book }: { book: Book }) {
 														{pct(position.realizedPct)}
 													</span>
 												</div>
-												<div className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+												<div className="text-[11px] text-muted-foreground">
 													<span>
 														{tctDate(position.openedAtIso)} →{" "}
 														{tctDate(position.closedAtIso)} ·{" "}
 														{position.holdingDays}d
-													</span>
-													<span className="truncate">
-														{exitReasonLabel(position.exitReason)}
 													</span>
 												</div>
 											</li>

@@ -145,6 +145,35 @@ describe("capital API", () => {
 		expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 	});
 
+	test("serves the high-resolution forum signature at /forum-sig", async () => {
+		const response = await app.handle(
+			new Request("http://localhost/forum-sig"),
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toBe("image/png");
+		const png = new Uint8Array(await response.arrayBuffer());
+		expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+		// PNG IHDR width/height (big-endian) confirm the 3× asset is served.
+		const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+		expect(view.getUint32(16)).toBe(1800);
+		expect(view.getUint32(20)).toBe(300);
+
+		const etag = response.headers.get("etag");
+		expect(etag).toBeTruthy();
+		const cached = await app.handle(
+			new Request("http://localhost/forum-sig", {
+				headers: { "if-none-match": etag ?? "" },
+			}),
+		);
+		expect(cached.status).toBe(304);
+
+		const pngAlias = await app.handle(
+			new Request("http://localhost/forum-sig.png"),
+		);
+		expect(pngAlias.status).toBe(200);
+		expect(pngAlias.headers.get("content-type")).toBe("image/png");
+	});
+
 	test("paper public overview is readable without a session", async () => {
 		const response = await app.handle(
 			new Request("http://localhost/v2/capital/public?book=paper"),

@@ -241,6 +241,15 @@ const pendingGuardedPrices = new Map<number, number>();
 const PRICE_GUARD_CONFIRM_PCT = 5;
 
 /**
+ * The last time the engine asked Torn for detail history to repair a hole in
+ * the recent minute series. Bounds retries if a gap cannot be filled (for
+ * example Torn itself omitted that minute).
+ */
+let lastRecentDetailRepairAt = 0;
+const RECENT_DETAIL_REPAIR_COOLDOWN_MS = 5 * 60_000;
+const RECENT_MINUTE_WINDOW = 60;
+
+/**
  * Polls `/torn/stocks`, updates the latest snapshot and the OHLC candles.
  *
  * One call returns every tradable stock; the per-stock detail endpoint is only
@@ -408,6 +417,57 @@ async function bootstrapDetailHistory(market: MarketStock[]): Promise<void> {
 }
 
 /**
+ * Which fresh stocks are missing an expected minute bucket in the last hour.
+ *
+ * The engine writes a bucket on every cycle, so a restart may leave only one
+ * or two buckets absent. Torn's detail response carries the last 60 minutes of
+ * minute history; fetching just the affected stocks fills those holes without
+ * spending 35 detail calls on a normal boot. Gaps older than an hour are the
+ * history worker's job (tornsy mirror).
+ */
+async function missingRecentDetailStocks(
+	market: MarketStock[],
+): Promise<MarketStock[]> {
+	if (market.length === 0) return [];
+	const minuteMs = 60_000;
+	const currentBucket = Math.floor(Date.now() / minuteMs) * minuteMs;
+	const startMs = currentBucket - (RECENT_MINUTE_WINDOW - 1) * minuteMs;
+	const rows = await db
+		.select({
+			stockId: capitalMarketCandles.stockId,
+			bucketStart: capitalMarketCandles.bucketStart,
+		})
+		.from(capitalMarketCandles)
+		.where(
+			and(
+				eq(capitalMarketCandles.intervalMinutes, 1),
+				gte(capitalMarketCandles.bucketStart, new Date(startMs)),
+				inArray(
+					capitalMarketCandles.stockId,
+					market.map((stock) => stock.id),
+				),
+			),
+		);
+	const present = new Map<number, Set<number>>();
+	for (const row of rows) {
+		let buckets = present.get(row.stockId);
+		if (!buckets) {
+			buckets = new Set<number>();
+			present.set(row.stockId, buckets);
+		}
+		buckets.add(row.bucketStart.getTime());
+	}
+	return market.filter((stock) => {
+		const buckets = present.get(stock.id);
+		if (!buckets) return true;
+		for (let at = startMs; at <= currentBucket; at += minuteMs) {
+			if (!buckets.has(at)) return true;
+		}
+		return false;
+	});
+}
+
+/**
  * Refreshes one stock's detail response per cycle.
  *
  * The first boot seeds all 35; after that a single rotating call per minute is
@@ -472,6 +532,8 @@ const slowCandleCache = new Map<
 /** Clears the hourly/daily candle cache, e.g. after a backfill or in tests. */
 export function clearSlowCandleCache(): void {
 	slowCandleCache.clear();
+	// A backfill may have closed the hole that the retry cooldown was covering.
+	lastRecentDetailRepairAt = 0;
 }
 
 async function loadCandleMap(
@@ -3080,7 +3142,8 @@ async function runCapitalEngineCycleLocked(options?: {
 
 	const state = await getWorkerState(WORKER_STATE_IDS.capitalEngine);
 	let seededAll = false;
-	if (market.length > 0 && !state?.init) {
+	const firstDeploy = !state?.init;
+	if (market.length > 0 && firstDeploy) {
 		try {
 			await bootstrapDetailHistory(market);
 			seededAll = true;
@@ -3091,8 +3154,31 @@ async function runCapitalEngineCycleLocked(options?: {
 		} finally {
 			// Even a partial seed is a one-time best effort: the per-minute market
 			// poll keeps candles growing, and a failed detail fetch must not cause
-			// all 35 detail calls to be retried every 60 seconds.
+			// all 35 detail calls to be retried every 60s.
 			await setWorkerInitFlag(WORKER_STATE_IDS.capitalEngine, true);
+		}
+	} else if (
+		market.length > 0 &&
+		Date.now() - lastRecentDetailRepairAt >= RECENT_DETAIL_REPAIR_COOLDOWN_MS
+	) {
+		// After a restart the persisted init flag is already set, but the
+		// previous process may have missed a minute. Re-read Torn's recent
+		// detail history for only the stocks with a hole so their 1m/5m/60m
+		// bars are restored instead of permanently missing from the series.
+		try {
+			const missing = await missingRecentDetailStocks(market);
+			if (missing.length > 0) {
+				lastRecentDetailRepairAt = Date.now();
+				await bootstrapDetailHistory(missing);
+				seededAll = true;
+				logger.info(
+					`Repaired recent minute history for ${missing.length} stock(s).`,
+				);
+			}
+		} catch (error) {
+			logger.warn(
+				`Recent detail-history repair failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 	}
 
