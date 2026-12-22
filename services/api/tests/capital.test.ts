@@ -38,6 +38,7 @@ import {
 } from "@sentinel/database";
 import * as queueModule from "@sentinel/queue";
 
+import { cleanupCapitalLedgerFixtures } from "../../../scripts/test-capital-ledger";
 import { app } from "../src/app";
 
 function cookieFor(sessionId: string): Record<string, string> {
@@ -1190,12 +1191,15 @@ describe("capital API", () => {
 		} finally {
 			setSystemTime();
 			if (investmentId) {
-				await db
-					.delete(capitalTransactions)
-					.where(eq(capitalTransactions.investmentId, investmentId));
-				await db
-					.delete(capitalAuditLog)
-					.where(eq(capitalAuditLog.entityId, investmentId));
+				const id = investmentId;
+				await cleanupCapitalLedgerFixtures(async (tx) => {
+					await tx
+						.delete(capitalTransactions)
+						.where(eq(capitalTransactions.investmentId, id));
+					await tx
+						.delete(capitalAuditLog)
+						.where(eq(capitalAuditLog.entityId, id));
+				});
 				await db
 					.delete(capitalInvestments)
 					.where(eq(capitalInvestments.id, investmentId));

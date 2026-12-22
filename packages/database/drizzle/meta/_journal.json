@@ -848,6 +848,13 @@
 			"when": 1797851798580,
 			"tag": "0120_marvelous_bishop",
 			"breakpoints": true
+		},
+		{
+			"idx": 121,
+			"version": "7",
+			"when": 1797948064880,
+			"tag": "0121_capital_ledger_immutable",
+			"breakpoints": true
 		}
 	]
 }

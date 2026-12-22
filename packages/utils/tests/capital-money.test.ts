@@ -54,6 +54,7 @@ describe("capital money", () => {
 		);
 		expect(formatUsdWithCommas(parseMoney("1000000"))).toBe("$1,000,000.00");
 		expect(formatUsdWithCommas(parseMoney("-1234.5"))).toBe("-$1,234.50");
+		expect(formatUsdWithCommas(parseMoney("-0.001"))).toBe("$0.00");
 	});
 
 	test("supports fund-scale values", () => {

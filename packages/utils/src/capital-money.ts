@@ -130,7 +130,7 @@ export function formatUsdWithCommas(value: Money): string {
 		minimumFractionDigits: 2,
 		maximumFractionDigits: 2,
 	});
-	return `${amount < 0 ? "-" : ""}$${absolute}`;
+	return `${amount < 0 && absolute !== "0.00" ? "-" : ""}$${absolute}`;
 }
 
 /**

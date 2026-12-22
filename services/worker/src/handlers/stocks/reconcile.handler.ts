@@ -8,6 +8,7 @@ import {
 	db,
 	eq,
 	getWorkerState,
+	inArray,
 	resolveCapitalIssue,
 	sql,
 	upsertWorkerState,
@@ -19,6 +20,12 @@ import type { CapitalAlertPayload } from "@sentinel/schemas";
 import { formatMoney, Logger, parseMoney } from "@sentinel/utils";
 
 import { syncUserStocks } from "../../subscribers/personal/stocks";
+import {
+	CAPITAL_INVARIANT_KINDS,
+	type CapitalInvariantBreach,
+	type CapitalInvariantKind,
+	collectCapitalInvariantBreaches,
+} from "./invariants";
 import {
 	classifyCashOverdraft,
 	classifyShareCheck,
@@ -106,6 +113,66 @@ async function openOverdraftIssueIds(): Promise<string[]> {
 			),
 		);
 	return rows.map((row) => row.id);
+}
+
+/** Open invariant issues, grouped by kind, so a cleared breach can resolve. */
+async function openInvariantIssueIds(): Promise<
+	Map<CapitalInvariantKind, string[]>
+> {
+	const rows = await db
+		.select({
+			id: capitalReconciliationIssues.id,
+			kind: capitalReconciliationIssues.kind,
+		})
+		.from(capitalReconciliationIssues)
+		.where(
+			and(
+				eq(capitalReconciliationIssues.book, "live"),
+				eq(capitalReconciliationIssues.status, "open"),
+				inArray(capitalReconciliationIssues.kind, [...CAPITAL_INVARIANT_KINDS]),
+			),
+		);
+	const byKind = new Map<CapitalInvariantKind, string[]>();
+	for (const row of rows) {
+		const kind = row.kind as CapitalInvariantKind;
+		const ids = byKind.get(kind) ?? [];
+		ids.push(row.id);
+		byKind.set(kind, ids);
+	}
+	return byKind;
+}
+
+/**
+ * Raises one issue per broken invariant, and resolves any open invariant
+ * issue whose check now passes. Never repairs data itself.
+ */
+async function reconcileInvariantIssues(
+	breaches: CapitalInvariantBreach[],
+): Promise<void> {
+	const byKind = new Map(breaches.map((breach) => [breach.kind, breach]));
+	const openByKind = await openInvariantIssueIds();
+
+	for (const [kind, ids] of openByKind) {
+		if (byKind.has(kind)) continue;
+		for (const issueId of ids) {
+			await resolveCapitalIssue(
+				issueId,
+				"resolved",
+				"reconcile-worker",
+				"Ledger invariant now passes again.",
+			);
+		}
+	}
+
+	for (const breach of breaches) {
+		if (openByKind.has(breach.kind)) continue;
+		await createIssue({
+			kind: breach.kind,
+			title: breach.title,
+			detail: breach.detail,
+			details: breach.details,
+		});
+	}
 }
 
 async function createIssue(input: {
@@ -251,6 +318,9 @@ export async function runStockReconcileCycle(): Promise<void> {
 			}
 		}
 
+		const invariantBreaches = await collectCapitalInvariantBreaches("live");
+		await reconcileInvariantIssues(invariantBreaches);
+
 		await upsertWorkerState({
 			workerId: WORKER_STATE_IDS.capitalReconciliation,
 			status: "idle",
@@ -259,6 +329,7 @@ export async function runStockReconcileCycle(): Promise<void> {
 			details: {
 				lastSuccessAt: new Date().toISOString(),
 				fundPositions: fundPositions.length,
+				invariantBreaches: invariantBreaches.length,
 				shortfallFirstSeen: nextFirstSeen,
 			},
 		});

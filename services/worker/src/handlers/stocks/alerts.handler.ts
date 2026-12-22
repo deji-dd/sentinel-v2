@@ -1,6 +1,7 @@
 import {
 	and,
 	capitalFills,
+	capitalInvestments,
 	capitalNavSnapshots,
 	db,
 	desc,
@@ -812,7 +813,10 @@ async function evaluateBook(book: CapitalBook, now: Date): Promise<void> {
  * the per-minute insight cycle, and uses a persisted 24h cooldown so a boot
  * or manual trigger cannot send a second digest for the same day.
  */
-async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
+export async function sendDailyDigest(
+	book: CapitalBook,
+	now: Date,
+): Promise<void> {
 	// The digest reports the last *complete* accounting day (00:00–00:00 UTC),
 	// so the key is the reported day, not the send instant: a manual trigger at
 	// 00:30 and the 07:00 cron describe the same window and only one may send.
@@ -823,12 +827,25 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 	if (!(await shouldFire(digestKey, DIGEST_COOLDOWN_MS))) return;
 
 	const { nav, positions } = await readCurrentNav(book);
-	const [firstEntry] = await db
-		.select({ at: capitalFills.occurredAt })
-		.from(capitalFills)
-		.where(and(eq(capitalFills.book, book), eq(capitalFills.side, "buy")))
-		.orderBy(capitalFills.occurredAt)
-		.limit(1);
+	const [[firstEntry], [invested]] = await Promise.all([
+		db
+			.select({ at: capitalFills.occurredAt })
+			.from(capitalFills)
+			.where(and(eq(capitalFills.book, book), eq(capitalFills.side, "buy")))
+			.orderBy(capitalFills.occurredAt)
+			.limit(1),
+		db
+			.select({
+				principal: sql<string>`COALESCE(SUM(${capitalInvestments.principal}), 0)`,
+			})
+			.from(capitalInvestments)
+			.where(
+				and(
+					eq(capitalInvestments.book, book),
+					eq(capitalInvestments.status, "active"),
+				),
+			),
+	]);
 	const days = firstEntry ? capitalDaysBetween(firstEntry.at, now) : null;
 	const label = formatNavPerUnit(nav.navPerUnit);
 	const inceptionReturn = navReturnFromParPct(nav.navPerUnit);
@@ -852,7 +869,20 @@ async function sendDailyDigest(book: CapitalBook, now: Date): Promise<void> {
 			? pctChange(parseMoney(dayCloseNav), parseMoney(priorCloseNav))
 			: null;
 	const totalValue = moneyToNumber(nav.totalValue);
+	// Consistent with the personal digest: fund value minus active principal,
+	// excluding distributions (payouts are not deducted from principal).
+	const investedCapital = parseMoney(invested?.principal ?? "0");
 	const fields: CapitalAlertField[] = [
+		{
+			name: "Capital",
+			value: formatUsdWithCommas(nav.totalValue),
+			inline: true,
+		},
+		{
+			name: "Profit",
+			value: formatUsdWithCommas(nav.totalValue - investedCapital),
+			inline: true,
+		},
 		{ name: "Unit price", value: `$${label}`, inline: true },
 		{
 			name: "Yesterday",

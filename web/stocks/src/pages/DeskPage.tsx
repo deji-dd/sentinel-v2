@@ -634,6 +634,11 @@ function DeskBook({ book }: { book: Book }) {
 		tradesPage === 1 ? (data?.recentFills ?? []) : (pagedFills ?? []);
 
 	const summary = data?.summary;
+	// Consistent with the book digest: fund value minus active invested
+	// principal, excluding distributions.
+	const fundProfit = summary
+		? Number(summary.aum) - Number(summary.investedCapital)
+		: null;
 	const cagrHint = `${summary?.daysRunning ?? "—"} days`;
 	const calmar = summary ? calmarDisplay(summary) : null;
 	const sharpeHint = "Return per unit of risk";
@@ -798,6 +803,21 @@ function DeskBook({ book }: { book: Book }) {
 								/>
 							</div>
 							<dl className="mt-5 border-t border-border pt-3 text-[12px]">
+								<div
+									className="flex items-baseline justify-between gap-3 py-2"
+									title="Book value minus active invested principal; excludes distributions"
+								>
+									<dt className="text-muted-foreground">Profit</dt>
+									<dd
+										className={`tabular-nums ${
+											(fundProfit ?? 0) >= 0
+												? "text-success"
+												: "text-destructive"
+										}`}
+									>
+										{money(fundProfit)}
+									</dd>
+								</div>
 								<div className="flex items-baseline justify-between gap-3 py-2">
 									<dt className="text-muted-foreground">Available cash</dt>
 									<dd className="tabular-nums">{money(summary.cash)}</dd>

@@ -13,6 +13,7 @@ import {
 import * as queueModule from "@sentinel/queue";
 import type { CapitalAlertPayload } from "@sentinel/schemas";
 
+import { cleanupCapitalLedgerFixtures } from "../../../scripts/test-capital-ledger";
 import { workerEvents } from "../src/lib/events";
 import {
 	ensureStockFillsSubscription,
@@ -24,14 +25,16 @@ const LOG_ID = `test-fill-ack-${crypto.randomUUID().slice(0, 8)}`;
 
 async function cleanup(): Promise<void> {
 	await db.delete(capitalFills).where(eq(capitalFills.sourceLogId, LOG_ID));
-	await db
-		.delete(capitalTransactions)
-		.where(
-			and(
-				eq(capitalTransactions.book, "live"),
-				eq(capitalTransactions.stockId, STOCK_ID),
-			),
-		);
+	await cleanupCapitalLedgerFixtures(async (tx) => {
+		await tx
+			.delete(capitalTransactions)
+			.where(
+				and(
+					eq(capitalTransactions.book, "live"),
+					eq(capitalTransactions.stockId, STOCK_ID),
+				),
+			);
+	});
 	await db
 		.delete(capitalOrders)
 		.where(

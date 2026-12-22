@@ -16,6 +16,7 @@ import {
 	sql,
 } from "@sentinel/database";
 
+import { cleanupCapitalLedgerFixtures } from "../../../scripts/test-capital-ledger";
 import { handleCapitalTradeButton } from "../src/lib/capital-alert-distributor";
 
 const STOCK_ID = 900022;
@@ -25,14 +26,16 @@ const previousDirectorId = process.env.DISCORD_USER_ID;
 
 async function cleanup(): Promise<void> {
 	await db.delete(capitalFills).where(eq(capitalFills.sourceLogId, LOG_ID));
-	await db
-		.delete(capitalTransactions)
-		.where(
-			and(
-				eq(capitalTransactions.book, "live"),
-				eq(capitalTransactions.stockId, STOCK_ID),
-			),
-		);
+	await cleanupCapitalLedgerFixtures(async (tx) => {
+		await tx
+			.delete(capitalTransactions)
+			.where(
+				and(
+					eq(capitalTransactions.book, "live"),
+					eq(capitalTransactions.stockId, STOCK_ID),
+				),
+			);
+	});
 	await db
 		.delete(capitalPositions)
 		.where(

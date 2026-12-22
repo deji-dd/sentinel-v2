@@ -31,7 +31,6 @@ import {
 	computeInvestorMetrics,
 	computeNav,
 	computeXirr,
-	formatNavPerUnit,
 	formatUsdWithCommas,
 	Logger,
 	parseMoney,
@@ -686,8 +685,8 @@ async function runInvestorDigests(book: CapitalBook, now: Date): Promise<void> {
 			const fields: CapitalAlertField[] = [
 				portfolioField(investor),
 				{
-					name: "Unit price",
-					value: `$${formatNavPerUnit(nav.navPerUnit)}`,
+					name: "Profit",
+					value: formatUsdWithCommas(metrics.currentValue - principal),
 					inline: true,
 				},
 				{
