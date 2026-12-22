@@ -243,11 +243,23 @@ export type {
 	StockTermSell,
 } from "../../../packages/schemas/src/stocks";
 
+export type FundFeeCadence = "daily" | "weekly" | "monthly";
+
 /**
- * The one Blasted Stocks figure the personal script fetches: the fund's public
- * unit-price CAGR. Everything else about the fund stays on its website.
+ * The Blasted Stocks inputs the personal script compares a benefit block
+ * against: the public unit-price CAGR plus the live fee schedule needed to turn
+ * that gross figure into a hurdle a BB yield can honestly be compared with.
+ * Everything else about the fund stays on its website.
  */
-export interface BlastedStocksCagr {
+export interface BlastedStocksFund {
 	success: boolean;
 	cagrPct: number | null;
+	/** Whole UTC accounting days since the first buy fill. */
+	daysRunning: number | null;
+	/** Live scheduled-payout fee rates, in basis points of profit. */
+	feeSchedule: Array<{ frequency: FundFeeCadence; feeBps: number }>;
+	/** Flat fee on the profit portion of a withdrawal, in basis points. */
+	withdrawalPerformanceFeeBps: number;
+	/** Explicit exit fee on a withdrawal, in basis points. */
+	withdrawalExitFeeBps: number;
 }

@@ -1938,6 +1938,102 @@ describe("capital API", () => {
 		}
 	});
 
+	test("hourly unit price history covers the last 30 days from the first position", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const hour = 3_600_000;
+		const floorHour = (at: number) => new Date(Math.floor(at / hour) * hour);
+		const now = Date.now();
+		const daysAgo = (days: number) => floorHour(now - days * 24 * hour);
+		const firstBuyAt = new Date(daysAgo(45).getTime() + 15_000);
+		const [fill] = await db
+			.insert(capitalFills)
+			.values({
+				book: "paper",
+				stockId: 9_000_301,
+				side: "buy",
+				shares: 10,
+				price: "10.000000",
+				notional: "100.000000",
+				source: "manual",
+				occurredAt: firstBuyAt,
+			})
+			.returning();
+		const snapshot = (capturedAt: Date, navPerUnit: string) => ({
+			book: "paper" as const,
+			capturedAt,
+			granularity: "hourly",
+			cash: "100",
+			positionsValue: "0",
+			totalValue: "100",
+			unitsOutstanding: "100",
+			navPerUnit,
+			investedCapital: "100",
+			cumulativePayouts: "0",
+			cumulativeFees: "0",
+			investorCount: 0,
+		});
+		const tooOld = daysAgo(40);
+		const tenDaysAgo = daysAgo(10);
+		const eightDaysAgo = daysAgo(8);
+		const oneDayAgo = daysAgo(1);
+		const snapshotRows = await db
+			.insert(capitalNavSnapshots)
+			.values([
+				snapshot(tooOld, "1.01"),
+				snapshot(tenDaysAgo, "1.02"),
+				snapshot(eightDaysAgo, "1.03"),
+				snapshot(oneDayAgo, "1.04"),
+			])
+			.returning();
+		try {
+			const publicResponse = await app.handle(
+				new Request(
+					"http://localhost/v2/capital/public?book=paper&granularity=hourly",
+				),
+			);
+			expect(publicResponse.status).toBe(200);
+			const publicBody = (await publicResponse.json()) as {
+				performance: Array<{ capturedAtIso: string }>;
+			};
+			const publicCaptured = publicBody.performance.map(
+				(point) => point.capturedAtIso,
+			);
+			expect(publicCaptured).toContain(tenDaysAgo.toISOString());
+			expect(publicCaptured).toContain(eightDaysAgo.toISOString());
+			expect(publicCaptured).toContain(oneDayAgo.toISOString());
+			expect(publicCaptured).not.toContain(tooOld.toISOString());
+			expect(publicBody.performance[0]?.capturedAtIso).toBe(
+				tenDaysAgo.toISOString(),
+			);
+
+			const adminResponse = await app.handle(
+				new Request(
+					"http://localhost/v2/capital/admin/paper/performance?granularity=hourly",
+					{ headers: cookieFor(sessionId) },
+				),
+			);
+			expect(adminResponse.status).toBe(200);
+			const adminBody = (await adminResponse.json()) as {
+				performance: Array<{ capturedAtIso: string }>;
+			};
+			const adminCaptured = adminBody.performance.map(
+				(point) => point.capturedAtIso,
+			);
+			expect(adminCaptured).toContain(eightDaysAgo.toISOString());
+			expect(adminCaptured).not.toContain(tooOld.toISOString());
+		} finally {
+			await db.delete(capitalNavSnapshots).where(
+				inArray(
+					capitalNavSnapshots.id,
+					snapshotRows.map((row) => row.id),
+				),
+			);
+			if (fill) {
+				await db.delete(capitalFills).where(eq(capitalFills.id, fill.id));
+			}
+		}
+	});
+
 	test("position unrealized P/L history replays fills over minute closes", async () => {
 		const stockId = 9_000_302;
 		const minute = 60_000;

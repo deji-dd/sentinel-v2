@@ -3,6 +3,7 @@ import {
 	capitalPositions,
 	db,
 	eq,
+	getCapitalConfig,
 	inArray,
 	personalLedgerSyncStates,
 	personalLogs,
@@ -477,21 +478,33 @@ export const stocksLedgerRoutes = new Elysia({ prefix: "/stocks-ledger" })
 				"Reports how much of the personal log's stock history has been indexed into the stocks ledger.",
 		},
 	})
-	// GET /v2/system/stocks-ledger/blasted-stocks-cagr — just the public fund CAGR
+	// GET /v2/system/stocks-ledger/blasted-stocks-cagr — the fund inputs the
+	// personal comparison needs: public CAGR, record length and the live fees.
 	.get(
 		"/blasted-stocks-cagr",
 		async () => {
-			const { summary } = await getCapitalSummary("live");
+			const [{ summary }, config] = await Promise.all([
+				getCapitalSummary("live"),
+				getCapitalConfig("live"),
+			]);
 			return {
 				success: true,
 				cagrPct: summary.cagrSinceInceptionPct,
+				daysRunning: summary.daysRunning,
+				feeSchedule: [
+					{ frequency: "daily", feeBps: config.feeRateDailyBps },
+					{ frequency: "weekly", feeBps: config.feeRateWeeklyBps },
+					{ frequency: "monthly", feeBps: config.feeRateMonthlyBps },
+				],
+				withdrawalPerformanceFeeBps: config.withdrawalPerformanceFeeBps,
+				withdrawalExitFeeBps: config.withdrawalExitFeeBps,
 			};
 		},
 		{
 			detail: {
-				summary: "Blasted Stocks public CAGR",
+				summary: "Blasted Stocks public CAGR and live fee schedule",
 				description:
-					"Returns only the live fund's public unit-price CAGR, so the personal script's Blocks to Buy table can show how each block's Est. yield compares. Every other fund statistic lives on the Blasted Stocks website. The capital route's origin allowlist would reject a userscript request, so this key-authenticated system route exposes the one number.",
+					"Returns the live fund's public unit-price CAGR, how many days that record covers, and the live scheduled-payout and withdrawal fees, so the personal script can compare a benefit block's effective annual yield with a net fund hurdle instead of a gross CAGR. Every other fund statistic lives on the Blasted Stocks website. The capital route's origin allowlist would reject a userscript request, so this key-authenticated system route exposes just these inputs.",
 			},
 		},
 	)

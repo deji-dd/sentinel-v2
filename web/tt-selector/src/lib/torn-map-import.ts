@@ -2,6 +2,7 @@ import type {
 	MapLabel,
 	UserMap,
 } from "../components/painter/TacticalMapCanvas";
+import { MAP_COLOR_PALETTE } from "./map-palette";
 
 export interface LiveOwnershipFaction {
 	/** Torn faction id: the stable key even when names collide. */
@@ -14,19 +15,6 @@ export interface LiveOwnershipResponse {
 	factions: LiveOwnershipFaction[];
 	updatedAt?: string;
 }
-
-const IMPORT_COLORS = [
-	"#3b82f6",
-	"#ef4444",
-	"#10b981",
-	"#f59e0b",
-	"#8b5cf6",
-	"#ec4899",
-	"#06b6d4",
-	"#f97316",
-	"#84cc16",
-	"#64748b",
-];
 
 export const LIVE_MAP_NAME = "Torn Map (Live)";
 
@@ -96,7 +84,9 @@ export function buildLiveTornMap(
 		labels.push({
 			id,
 			text: faction.name,
-			color: IMPORT_COLORS[index % IMPORT_COLORS.length] ?? "#3b82f6",
+			color:
+				MAP_COLOR_PALETTE[index % MAP_COLOR_PALETTE.length]?.value ??
+				MAP_COLOR_PALETTE[0].value,
 			enabled: true,
 			territories: faction.territories,
 			respect: 0,

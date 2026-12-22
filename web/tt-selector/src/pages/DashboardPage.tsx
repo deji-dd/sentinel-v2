@@ -15,6 +15,11 @@ import {
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { api } from "../lib/api";
+import {
+	DEFAULT_LABEL_COLORS,
+	getMapColor,
+	pickNextPaletteColor,
+} from "../lib/map-palette";
 import type { RewardInfo } from "../lib/racket-utils";
 import {
 	buildLiveTornMap,
@@ -25,7 +30,7 @@ const DEFAULT_LABELS: MapLabel[] = [
 	{
 		id: "faction-1",
 		text: "Faction 1",
-		color: "#3b82f6",
+		color: DEFAULT_LABEL_COLORS[0],
 		enabled: true,
 		territories: [],
 		respect: 0,
@@ -35,7 +40,7 @@ const DEFAULT_LABELS: MapLabel[] = [
 	{
 		id: "faction-2",
 		text: "Faction 2",
-		color: "#ef4444",
+		color: DEFAULT_LABEL_COLORS[1],
 		enabled: true,
 		territories: [],
 		respect: 0,
@@ -67,9 +72,33 @@ export function DashboardPage() {
 	const [isMapManagerOpen, setIsMapManagerOpen] = useState(false);
 	const [isCanvasReady, setIsCanvasReady] = useState(false);
 	const [loadError, setLoadError] = useState<string | null>(null);
+	const [selectedTerritoryId, setSelectedTerritoryId] = useState<string | null>(
+		null,
+	);
+	const [mutedColors, setMutedColors] = useState<boolean>(() => {
+		if (typeof window === "undefined") return true;
+		try {
+			return (
+				window.localStorage.getItem("tt-selector:muted-colors") !== "false"
+			);
+		} catch {
+			return true;
+		}
+	});
 
 	const isPageReady = Boolean(metadata) && isCanvasReady;
 	const handleMapReady = useCallback(() => setIsCanvasReady(true), []);
+	const handleToggleMutedColors = useCallback(() => {
+		setMutedColors((previous) => {
+			const next = !previous;
+			try {
+				window.localStorage.setItem("tt-selector:muted-colors", String(next));
+			} catch {
+				// Storage can be unavailable in privacy modes; the toggle still works.
+			}
+			return next;
+		});
+	}, []);
 
 	// Conflict dialog state
 	const [conflictData, setConflictData] = useState<{
@@ -143,6 +172,10 @@ export function DashboardPage() {
 		void fetchData();
 	}, [fetchData]);
 
+	useEffect(() => {
+		setSelectedTerritoryId(null);
+	}, [currentMap.id]);
+
 	// Derive assignments directly from enabled labels
 	const assignments = useMemo(() => {
 		const result: Record<string, string> = {};
@@ -175,6 +208,7 @@ export function DashboardPage() {
 	// Handle territory click from Leaflet map
 	const handleTerritoryClick = useCallback(
 		(territoryId: string) => {
+			setSelectedTerritoryId(territoryId);
 			if (!selectedLabelId) {
 				toast("Please select an active faction layer first.", "warning");
 				return;
@@ -328,9 +362,7 @@ export function DashboardPage() {
 		const newLabel: MapLabel = {
 			id: `faction-${Date.now()}`,
 			text: `Faction ${count}`,
-			color: `#${Math.floor(Math.random() * 16777215)
-				.toString(16)
-				.padStart(6, "0")}`,
+			color: pickNextPaletteColor(currentMap.labels),
 			enabled: true,
 			territories: [],
 			respect: 0,
@@ -502,6 +534,13 @@ export function DashboardPage() {
 		}
 	};
 
+	const activeLabel = selectedLabelId
+		? currentMap.labels.find((label) => label.id === selectedLabelId)
+		: undefined;
+	const activeLabelColor = activeLabel
+		? getMapColor(activeLabel.color, mutedColors)
+		: "#f59e0b";
+
 	return (
 		<div className="w-screen h-screen flex flex-col bg-[#07090e] text-zinc-100 overflow-hidden font-sans">
 			{/* Top Tactical Command Header */}
@@ -529,21 +568,13 @@ export function DashboardPage() {
 						{selectedLabelId ? (
 							<span
 								className="font-bold flex items-center gap-1.5"
-								style={{
-									color:
-										currentMap.labels.find((l) => l.id === selectedLabelId)
-											?.color ?? "#f59e0b",
-								}}
+								style={{ color: activeLabelColor }}
 							>
 								<span
 									className="size-2.5 rounded-full"
-									style={{
-										backgroundColor:
-											currentMap.labels.find((l) => l.id === selectedLabelId)
-												?.color ?? "#f59e0b",
-									}}
+									style={{ backgroundColor: activeLabelColor }}
 								/>
-								{currentMap.labels.find((l) => l.id === selectedLabelId)?.text}
+								{activeLabel?.text}
 							</span>
 						) : (
 							<span className="text-zinc-500">None Selected</span>
@@ -623,6 +654,7 @@ export function DashboardPage() {
 					currentMap={currentMap}
 					metadata={metadata}
 					selectedLabelId={selectedLabelId}
+					mutedColors={mutedColors}
 					isSaving={isSaving}
 					isDirty={isDirty}
 					onSelectLabel={(id) => setSelectedLabelId(id)}
@@ -640,6 +672,10 @@ export function DashboardPage() {
 						metadata={metadata}
 						labels={currentMap.labels}
 						assignments={assignments}
+						mutedColors={mutedColors}
+						activeLabelId={selectedLabelId}
+						selectedTerritoryId={selectedTerritoryId}
+						onToggleMutedColors={handleToggleMutedColors}
 						onMapReady={handleMapReady}
 						onTerritoryClick={handleTerritoryClick}
 						onHoverChange={(data, mousePos) =>
@@ -661,6 +697,7 @@ export function DashboardPage() {
 							slots={hoveredData.data.slots}
 							racket={hoveredData.data.racket}
 							assignedLabel={hoveredData.data.assignedLabel}
+							mutedColors={mutedColors}
 						/>
 					)}
 				</main>

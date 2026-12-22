@@ -185,7 +185,7 @@ describe("Stock portfolio route", () => {
 		expect(typeof data.updatedAt).toBe("string");
 	});
 
-	test("GET /v2/system/stocks-ledger/blasted-stocks-cagr returns only the fund CAGR", async () => {
+	test("GET /v2/system/stocks-ledger/blasted-stocks-cagr returns the fund comparison inputs", async () => {
 		const response = await app.handle(
 			new Request(
 				"http://localhost/v2/system/stocks-ledger/blasted-stocks-cagr",
@@ -194,10 +194,32 @@ describe("Stock portfolio route", () => {
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as Record<string, unknown>;
 		expect(body.success).toBe(true);
-		expect(Object.keys(body).sort()).toEqual(["cagrPct", "success"]);
+		expect(Object.keys(body).sort()).toEqual([
+			"cagrPct",
+			"daysRunning",
+			"feeSchedule",
+			"success",
+			"withdrawalExitFeeBps",
+			"withdrawalPerformanceFeeBps",
+		]);
 		expect(body.cagrPct === null || typeof body.cagrPct === "number").toBe(
 			true,
 		);
+		expect(
+			body.daysRunning === null || typeof body.daysRunning === "number",
+		).toBe(true);
+		expect(Array.isArray(body.feeSchedule)).toBe(true);
+		const fees = body.feeSchedule as Array<Record<string, unknown>>;
+		expect(fees.map((entry) => entry.frequency)).toEqual([
+			"daily",
+			"weekly",
+			"monthly",
+		]);
+		for (const entry of fees) {
+			expect(typeof entry.feeBps).toBe("number");
+		}
+		expect(typeof body.withdrawalPerformanceFeeBps).toBe("number");
+		expect(typeof body.withdrawalExitFeeBps).toBe("number");
 	});
 
 	test("GET /portfolio lists the whole catalogue even with nothing held", async () => {

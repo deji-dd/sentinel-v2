@@ -2,6 +2,7 @@ import type {
 	MapLabel,
 	UserMap,
 } from "../components/painter/TacticalMapCanvas";
+import { MAP_COLOR_PALETTE } from "./map-palette";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -39,7 +40,7 @@ export function normalizeImportedMap(value: unknown): UserMap | null {
 		return {
 			id,
 			text: asString(label.text, `Faction ${index + 1}`),
-			color: asString(label.color, "#3b82f6"),
+			color: asString(label.color, MAP_COLOR_PALETTE[0].value),
 			enabled: typeof label.enabled === "boolean" ? label.enabled : true,
 			territories: Array.isArray(label.territories)
 				? label.territories.filter(

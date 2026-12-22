@@ -1,5 +1,33 @@
 @import "tailwindcss";
 
+/*
+ * Tailwind v4 only creates utilities such as `border-border` or `bg-card` when
+ * the colour tokens are known to the theme. Without this bridge those classes
+ * silently fall back to the current text colour, which left every card with a
+ * harsh white outline.
+ */
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-popover: var(--popover);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+}
+
 @layer base {
 	:root {
 		--font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -59,11 +87,40 @@
 
 /* Leaflet Map Overrides */
 .leaflet-container {
-	background: #07090e !important;
+	background: #080c12 !important;
 	font-family: var(--font-sans) !important;
 	width: 100%;
 	height: 100%;
 	outline: none;
+}
+
+.torn-tactical-overlay path {
+	transition: stroke 120ms ease, filter 120ms ease;
+}
+
+.torn-tactical-overlay path.territory-hovered {
+	stroke: #f8fafc !important;
+	stroke-width: 1.8px !important;
+	stroke-opacity: 1 !important;
+	filter: brightness(1.12);
+}
+
+.torn-tactical-overlay path.territory-selected {
+	stroke: #f8fafc !important;
+	stroke-width: 2.2px !important;
+	stroke-opacity: 1 !important;
+	paint-order: stroke;
+	filter: drop-shadow(0 0 2px rgba(3, 7, 12, 0.9));
+}
+
+.torn-tactical-overlay path:focus {
+	outline: none;
+}
+
+.torn-tactical-overlay path:focus-visible {
+	stroke: #f8fafc !important;
+	stroke-width: 2px !important;
+	stroke-opacity: 1 !important;
 }
 
 .leaflet-control-zoom {
@@ -101,19 +158,26 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	padding: 4px 10px;
-	border-radius: 8px;
-	font-size: 11px;
+	padding: 4px 8px;
+	border-radius: 7px;
+	font-size: 10px;
 	font-weight: 700;
 	font-family: var(--font-mono);
-	letter-spacing: 0.05em;
-	background-color: #0b0e17;
-	color: #ffffff;
-	border: 1.5px solid rgba(255, 255, 255, 0.2);
+	letter-spacing: 0.045em;
+	background-color: rgba(9, 13, 20, 0.94);
+	color: #f1f5f9;
+	border: 1px solid color-mix(in srgb, var(--faction-color, #8b98aa) 58%, transparent);
 	white-space: nowrap;
 	pointer-events: none;
 	text-transform: uppercase;
-	box-shadow: 0 4px 24px rgba(0, 0, 0, 0.95);
+	box-shadow: 0 3px 14px rgba(0, 0, 0, 0.6);
+}
+
+.map-factions-label-badge.is-active {
+	border-color: var(--faction-color, #8b98aa);
+	box-shadow:
+		0 4px 18px rgba(0, 0, 0, 0.75),
+		0 0 0 1px color-mix(in srgb, var(--faction-color, #8b98aa) 35%, transparent);
 }
 
 .map-faction-dot {
@@ -121,12 +185,16 @@
 	height: 7px;
 	border-radius: 50%;
 	flex-shrink: 0;
+	background-color: var(--faction-color, #8b98aa);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--faction-color, #8b98aa) 22%, transparent);
 }
 
 .map-faction-name {
-	color: #ffffff;
+	color: #f1f5f9;
 	font-weight: 800;
-	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+	max-width: 140px;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .map-faction-count {
@@ -135,10 +203,12 @@
 	padding: 1px 5px;
 	border-radius: 4px;
 	line-height: 1.2;
+	color: #f8fafc;
+	background-color: color-mix(in srgb, var(--faction-color, #8b98aa) 20%, transparent);
+	border: 1px solid color-mix(in srgb, var(--faction-color, #8b98aa) 42%, transparent);
 }
 
 
 .racket-glow {
 	pointer-events: none;
 }
-

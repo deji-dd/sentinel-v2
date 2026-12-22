@@ -23,7 +23,7 @@ export const STORAGE_KEYS = {
 	companyChartMode: "blasted_company_chart_mode",
 	companyWeeklyOffset: "blasted_company_weekly_offset",
 	cachedStockPortfolio: "blasted_cached_stock_portfolio",
-	cachedBlastedStocksCagr: "blasted_cached_blasted_stocks_cagr",
+	cachedBlastedStocksFund: "blasted_cached_blasted_stocks_fund",
 	stockSort: "blasted_stock_sort",
 	stockFilter: "blasted_stock_filter",
 	stockPageSize: "blasted_stock_page_size",

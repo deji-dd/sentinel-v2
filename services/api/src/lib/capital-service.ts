@@ -267,6 +267,10 @@ const PERFORMANCE_BUCKET_MINUTES: Record<
 /** The minute chart is a trailing-24-hours view, however long the book ran. */
 const MINUTE_PERFORMANCE_WINDOW_MS = 24 * 60 * 60_000;
 
+/** The hourly chart is a trailing-30-days view, however long the book ran. */
+const HOURLY_PERFORMANCE_WINDOW_MS = 30 * 24 * 60 * 60_000;
+const HOURLY_PERFORMANCE_LIMIT = 30 * 24;
+
 async function loadPerformance(
 	book: CapitalBook,
 	limit = 365,
@@ -288,10 +292,13 @@ async function loadPerformance(
 		firstEntry.at,
 		PERFORMANCE_BUCKET_MINUTES[granularity],
 	);
-	const windowFrom =
+	const windowMs =
 		granularity === "minute"
-			? new Date(Date.now() - MINUTE_PERFORMANCE_WINDOW_MS)
-			: null;
+			? MINUTE_PERFORMANCE_WINDOW_MS
+			: granularity === "hourly"
+				? HOURLY_PERFORMANCE_WINDOW_MS
+				: null;
+	const windowFrom = windowMs ? new Date(Date.now() - windowMs) : null;
 	const from = windowFrom && windowFrom > anchored ? windowFrom : anchored;
 	const rows = await db
 		.select()
@@ -1321,7 +1328,11 @@ export function getCapitalAdminPerformance(
 ): Promise<CapitalPerformancePoint[]> {
 	return loadPerformance(
 		book,
-		granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
+		granularity === "minute"
+			? 1440
+			: granularity === "hourly"
+				? HOURLY_PERFORMANCE_LIMIT
+				: 365,
 		granularity,
 	);
 }
@@ -1339,7 +1350,11 @@ export async function getCapitalPublicPerformance(
 ): Promise<CapitalPerformancePoint[]> {
 	const points = await loadPerformance(
 		book,
-		granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
+		granularity === "minute"
+			? 1440
+			: granularity === "hourly"
+				? HOURLY_PERFORMANCE_LIMIT
+				: 365,
 		granularity,
 	);
 	return points.map((point) => ({ ...point, aum: null }));
@@ -1446,7 +1461,11 @@ export async function getCapitalPublicOverview(
 	const [performance, closedBook, investors] = await Promise.all([
 		loadPerformance(
 			book,
-			granularity === "minute" ? 1440 : granularity === "hourly" ? 168 : 365,
+			granularity === "minute"
+				? 1440
+				: granularity === "hourly"
+					? HOURLY_PERFORMANCE_LIMIT
+					: 365,
 			granularity,
 		),
 		loadPublicClosedBook(book, stockMap, disclosure.cutoff, showDollars),

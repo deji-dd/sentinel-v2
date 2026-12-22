@@ -1,3 +1,4 @@
+import { getMapColor } from "../../lib/map-palette";
 import type { RewardInfo } from "../../lib/racket-utils";
 import { formatCurrency } from "../../lib/racket-utils";
 
@@ -20,6 +21,7 @@ interface HoverTooltipProps {
 		text: string;
 		color: string;
 	};
+	mutedColors: boolean;
 }
 
 export function HoverTooltip({
@@ -34,15 +36,32 @@ export function HoverTooltip({
 	slots,
 	racket,
 	assignedLabel,
+	mutedColors,
 }: HoverTooltipProps) {
 	if (!visible) return null;
+
+	const assignedColor = assignedLabel
+		? getMapColor(assignedLabel.color, mutedColors)
+		: undefined;
+	// Keep the floating card inside the viewport, flipping above/left of the
+	// pointer when it gets close to the right or bottom edge.
+	const viewportWidth =
+		typeof window === "undefined" ? 1280 : window.innerWidth;
+	const viewportHeight =
+		typeof window === "undefined" ? 720 : window.innerHeight;
+	const cardWidth = 280;
+	const cardHeight = racket ? 214 : 132;
+	const left =
+		x + 16 + cardWidth > viewportWidth - 8 ? x - cardWidth - 16 : x + 16;
+	const top =
+		y + 16 + cardHeight > viewportHeight - 8 ? y - cardHeight - 16 : y + 16;
 
 	return (
 		<div
 			className="fixed z-[2000] pointer-events-none transition-transform duration-75 ease-out"
 			style={{
-				left: `${x + 16}px`,
-				top: `${y + 16}px`,
+				left: `${Math.max(8, left)}px`,
+				top: `${Math.max(8, top)}px`,
 				maxWidth: "280px",
 			}}
 		>
@@ -61,9 +80,9 @@ export function HoverTooltip({
 						<div
 							className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold truncate max-w-[100px]"
 							style={{
-								backgroundColor: `${assignedLabel.color}25`,
-								color: assignedLabel.color,
-								border: `1px solid ${assignedLabel.color}60`,
+								backgroundColor: `${assignedColor}25`,
+								color: assignedColor,
+								border: `1px solid ${assignedColor}60`,
 							}}
 						>
 							{assignedLabel.text}

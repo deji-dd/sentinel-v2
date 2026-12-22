@@ -17,6 +17,11 @@ import {
 import { useMemo, useState } from "react";
 
 import {
+	getMapColor,
+	getSwatchTextColor,
+	MAP_COLOR_PALETTE,
+} from "../../lib/map-palette";
+import {
 	calculateDailyValue,
 	formatCurrency,
 	parseRewardString,
@@ -31,6 +36,7 @@ interface MapSidebarProps {
 	currentMap: UserMap;
 	metadata: TerritoryMetadataResponse | null;
 	selectedLabelId: string | null;
+	mutedColors: boolean;
 	isSaving: boolean;
 	isDirty: boolean;
 	onSelectLabel: (labelId: string) => void;
@@ -45,23 +51,11 @@ interface MapSidebarProps {
 	onSaveMap: () => void;
 }
 
-const PRESET_COLORS = [
-	"#3b82f6", // Blue
-	"#ef4444", // Red
-	"#10b981", // Emerald
-	"#f59e0b", // Amber
-	"#8b5cf6", // Purple
-	"#ec4899", // Pink
-	"#06b6d4", // Cyan
-	"#f97316", // Orange
-	"#84cc16", // Lime
-	"#64748b", // Slate
-];
-
 export function MapSidebar({
 	currentMap,
 	metadata,
 	selectedLabelId,
+	mutedColors,
 	isSaving,
 	isDirty,
 	onSelectLabel,
@@ -260,6 +254,7 @@ export function MapSidebar({
 						value={searchQuery}
 						onChange={(e) => setSearchQuery(e.target.value)}
 						placeholder="Filter factions..."
+						aria-label="Filter factions"
 						className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-zinc-900/90 border border-border text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 font-sans"
 					/>
 				</div>
@@ -276,6 +271,7 @@ export function MapSidebar({
 						const isSelected = selectedLabelId === label.id;
 						const isExpanded = expandedLabelId === label.id;
 						const stats = labelStats[label.id];
+						const displayColor = getMapColor(label.color, mutedColors);
 
 						return (
 							<div
@@ -286,9 +282,9 @@ export function MapSidebar({
 										: "border-border/60 bg-zinc-900/40 hover:border-zinc-700"
 								}`}
 								style={{
-									borderColor: isSelected ? `${label.color}99` : undefined,
+									borderColor: isSelected ? `${displayColor}99` : undefined,
 									boxShadow: isSelected
-										? `0 4px 20px ${label.color}20`
+										? `0 4px 20px ${displayColor}20`
 										: undefined,
 								}}
 							>
@@ -302,9 +298,10 @@ export function MapSidebar({
 											className={`size-6 rounded-lg flex items-center justify-center shrink-0 transition-transform cursor-pointer ${
 												isSelected
 													? "ring-2 ring-white scale-110 shadow-md"
-													: "opacity-80 hover:opacity-100"
+													: "ring-1 ring-white/10 opacity-90 hover:opacity-100"
 											}`}
-											style={{ backgroundColor: label.color }}
+											style={{ backgroundColor: displayColor }}
+											aria-label={`Select ${label.text} as the active paint brush`}
 											title={
 												isSelected
 													? "Active Painting Brush"
@@ -312,7 +309,10 @@ export function MapSidebar({
 											}
 										>
 											{isSelected && (
-												<Paintbrush className="size-3 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]" />
+												<Paintbrush
+													className="size-3 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]"
+													style={{ color: getSwatchTextColor(displayColor) }}
+												/>
 											)}
 										</button>
 
@@ -350,6 +350,8 @@ export function MapSidebar({
 													: "text-zinc-600 bg-zinc-950/60"
 											}`}
 											title={label.enabled ? "Hide layer" : "Show layer"}
+											aria-label={label.enabled ? "Hide layer" : "Show layer"}
+											aria-pressed={!label.enabled}
 										>
 											{label.enabled ? (
 												<Eye className="size-3.5" />
@@ -364,6 +366,13 @@ export function MapSidebar({
 											onClick={() =>
 												setExpandedLabelId(isExpanded ? null : label.id)
 											}
+											aria-label={
+												isExpanded
+													? `Collapse ${label.text}`
+													: `Edit ${label.text}`
+											}
+											aria-expanded={isExpanded}
+											title={isExpanded ? "Collapse" : "Colours & details"}
 											className="size-7 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 flex items-center justify-center transition-colors cursor-pointer"
 										>
 											{isExpanded ? (
@@ -380,28 +389,56 @@ export function MapSidebar({
 									<div className="px-3 pb-3 pt-1 border-t border-border/40 space-y-3 bg-[#090c12]/60">
 										{/* Color Swatches */}
 										<div>
-											<span className="text-[10px] text-zinc-400 font-mono block mb-1.5">
-												Select Color Palette
-											</span>
+											<div className="mb-1.5 flex items-center justify-between gap-2">
+												<span className="text-[10px] text-zinc-400 font-mono">
+													Colour palette
+												</span>
+												{mutedColors && (
+													<span className="text-[9px] text-zinc-500 font-mono uppercase tracking-wider">
+														Muted preview
+													</span>
+												)}
+											</div>
 											<div className="flex flex-wrap gap-1.5 items-center">
-												{PRESET_COLORS.map((c) => (
-													<button
-														key={c}
-														type="button"
-														onClick={() =>
-															onUpdateLabel(label.id, (prev) => ({
-																...prev,
-																color: c,
-															}))
-														}
-														className={`size-5 rounded-md transition-transform cursor-pointer ${
-															label.color === c
-																? "ring-2 ring-white scale-110"
-																: "opacity-75 hover:opacity-100"
-														}`}
-														style={{ backgroundColor: c }}
-													/>
-												))}
+												{MAP_COLOR_PALETTE.map((paletteColor) => {
+													const swatchColor = getMapColor(
+														paletteColor.value,
+														mutedColors,
+													);
+													const isCurrent =
+														label.color.toLowerCase() ===
+														paletteColor.value.toLowerCase();
+													return (
+														<button
+															key={paletteColor.value}
+															type="button"
+															onClick={() =>
+																onUpdateLabel(label.id, (prev) => ({
+																	...prev,
+																	color: paletteColor.value,
+																}))
+															}
+															className={`size-5 rounded-md transition-transform cursor-pointer ${
+																isCurrent
+																	? "ring-2 ring-white scale-110"
+																	: "ring-1 ring-white/10 opacity-85 hover:opacity-100"
+															}`}
+															style={{ backgroundColor: swatchColor }}
+															aria-label={`Use ${paletteColor.name}`}
+															aria-pressed={isCurrent}
+															title={paletteColor.name}
+														>
+															{isCurrent && (
+																<Check
+																	className="size-3 mx-auto"
+																	style={{
+																		color: getSwatchTextColor(swatchColor),
+																	}}
+																/>
+															)}
+														</button>
+													);
+												})}
 												<input
 													type="color"
 													value={label.color}
@@ -411,7 +448,7 @@ export function MapSidebar({
 															color: e.target.value,
 														}))
 													}
-													className="size-5 rounded cursor-pointer border-0 bg-transparent"
+													className="size-5 rounded-md cursor-pointer border border-white/10 bg-transparent"
 													title="Custom color"
 												/>
 											</div>

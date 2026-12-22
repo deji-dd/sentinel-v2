@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS, POLLING_CONFIG, STORAGE_KEYS } from "./config";
 import type {
 	BattlestatsAnalyticsResponse,
 	BattlestatsLedgerState,
-	BlastedStocksCagr,
+	BlastedStocksFund,
 	CompanyHistoryResponse,
 	CompanyStateResponse,
 	CompanyWeeklyLogsResponse,
@@ -234,22 +234,23 @@ export class BlastedApiClient {
 	}
 
 	/**
-	 * Blasted Stocks' headline unit-price CAGR, used only to label the personal
-	 * buy table's comparison column. All other fund stats stay on the website.
+	 * Blasted Stocks' public unit-price CAGR plus the live fee schedule the
+	 * personal comparison needs to make it a net hurdle. All other fund stats
+	 * stay on the website.
 	 */
-	public async getBlastedStocksCagr(): Promise<BlastedStocksCagr> {
-		const data = await this.request<BlastedStocksCagr>(
+	public async getBlastedStocksFund(): Promise<BlastedStocksFund> {
+		const data = await this.request<BlastedStocksFund>(
 			"/v2/system/stocks-ledger/blasted-stocks-cagr",
 		);
-		GM_setValue(STORAGE_KEYS.cachedBlastedStocksCagr, JSON.stringify(data));
+		GM_setValue(STORAGE_KEYS.cachedBlastedStocksFund, JSON.stringify(data));
 		return data;
 	}
 
-	public getCachedBlastedStocksCagr(): BlastedStocksCagr | null {
-		const raw = GM_getValue<string>(STORAGE_KEYS.cachedBlastedStocksCagr, "");
+	public getCachedBlastedStocksFund(): BlastedStocksFund | null {
+		const raw = GM_getValue<string>(STORAGE_KEYS.cachedBlastedStocksFund, "");
 		if (!raw) return null;
 		try {
-			return JSON.parse(raw) as BlastedStocksCagr;
+			return JSON.parse(raw) as BlastedStocksFund;
 		} catch {
 			return null;
 		}

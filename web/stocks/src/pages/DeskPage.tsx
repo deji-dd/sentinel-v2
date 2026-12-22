@@ -706,7 +706,7 @@ function DeskBook({ book }: { book: Book }) {
 											{granularity === "minute"
 												? "Minute snapshots — last 24 hours."
 												: granularity === "hourly"
-													? "Hourly snapshots — last 7 days."
+													? "Hourly snapshots — last 30 days."
 													: "Daily snapshots from the fund’s history."}
 										</p>
 									</div>
@@ -724,7 +724,7 @@ function DeskBook({ book }: { book: Book }) {
 													Minute (24h)
 												</TabsTrigger>
 												<TabsTrigger value="hourly" className="px-3 text-xs">
-													Hourly (7d)
+													Hourly (30d)
 												</TabsTrigger>
 												<TabsTrigger value="daily" className="px-3 text-xs">
 													Daily

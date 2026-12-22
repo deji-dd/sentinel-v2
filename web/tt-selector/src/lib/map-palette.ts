@@ -1,0 +1,169 @@
+/**
+ * A deliberately low-chroma palette for territory ownership.
+ *
+ * Torn's underlying city map already uses a lot of colour, so saturated
+ * marker-style blues/reds fight with it and with each other. These colours
+ * keep enough hue separation for adjacent factions while staying comfortable
+ * over the selector's dark canvas for long planning sessions.
+ */
+export const MAP_COLOR_PALETTE = [
+	{ name: "Dusty blue", value: "#7f9fc4" },
+	{ name: "Clay", value: "#c77f76" },
+	{ name: "Sea glass", value: "#75b5a0" },
+	{ name: "Sand", value: "#c9b17d" },
+	{ name: "Heather", value: "#a68cc3" },
+	{ name: "Dusty rose", value: "#c688a5" },
+	{ name: "Slate cyan", value: "#6eb2c2" },
+	{ name: "Terracotta", value: "#c8977a" },
+	{ name: "Olive", value: "#a6b67b" },
+	{ name: "Steel", value: "#8b98aa" },
+	{ name: "Plum", value: "#9a7da8" },
+	{ name: "Warm stone", value: "#b4aa9a" },
+] as const;
+
+export const DEFAULT_LABEL_COLORS = [
+	MAP_COLOR_PALETTE[0].value,
+	MAP_COLOR_PALETTE[1].value,
+] as const;
+
+const MUTED_MAX_SATURATION = 0.42;
+const MUTED_MIN_LIGHTNESS = 0.38;
+const MUTED_MAX_LIGHTNESS = 0.68;
+const HEX_COLOR_PATTERN = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+function expandHex(color: string): string | null {
+	const match = HEX_COLOR_PATTERN.exec(color.trim());
+	if (!match?.[1]) return null;
+	const digits = match[1];
+	return digits.length === 3
+		? digits
+				.split("")
+				.map((digit) => digit + digit)
+				.join("")
+		: digits;
+}
+
+function rgbToHsl(red: number, green: number, blue: number) {
+	const r = red / 255;
+	const g = green / 255;
+	const b = blue / 255;
+	const max = Math.max(r, g, b);
+	const min = Math.min(r, g, b);
+	const lightness = (max + min) / 2;
+	const delta = max - min;
+
+	if (delta === 0) return { hue: 0, saturation: 0, lightness };
+
+	const saturation =
+		lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+	let hue: number;
+	if (max === r) {
+		hue = (g - b) / delta + (g < b ? 6 : 0);
+	} else if (max === g) {
+		hue = (b - r) / delta + 2;
+	} else {
+		hue = (r - g) / delta + 4;
+	}
+	return { hue: hue * 60, saturation, lightness };
+}
+
+function hslToRgb(hue: number, saturation: number, lightness: number) {
+	const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+	const h = hue / 60;
+	const x = chroma * (1 - Math.abs((h % 2) - 1));
+	const m = lightness - chroma / 2;
+	let r = 0;
+	let g = 0;
+	let b = 0;
+
+	if (h < 1) {
+		r = chroma;
+		g = x;
+	} else if (h < 2) {
+		r = x;
+		g = chroma;
+	} else if (h < 3) {
+		g = chroma;
+		b = x;
+	} else if (h < 4) {
+		g = x;
+		b = chroma;
+	} else if (h < 5) {
+		r = x;
+		b = chroma;
+	} else {
+		r = chroma;
+		b = x;
+	}
+
+	return [r + m, g + m, b + m].map((channel) =>
+		Math.round(Math.min(1, Math.max(0, channel)) * 255),
+	) as [number, number, number];
+}
+
+function toHexChannel(channel: number): string {
+	return channel.toString(16).padStart(2, "0");
+}
+
+/**
+ * Pulls loud legacy/custom colours down to a calm, map-friendly range.
+ * Colours that are already muted are left practically untouched, making this
+ * safe to apply every time a map is painted without changing stored colours.
+ */
+export function muteMapColor(color: string): string {
+	const hex = expandHex(color);
+	if (!hex) return color;
+
+	const red = Number.parseInt(hex.slice(0, 2), 16);
+	const green = Number.parseInt(hex.slice(2, 4), 16);
+	const blue = Number.parseInt(hex.slice(4, 6), 16);
+	const hsl = rgbToHsl(red, green, blue);
+	const saturation = Math.min(hsl.saturation, MUTED_MAX_SATURATION);
+	const lightness = Math.min(
+		MUTED_MAX_LIGHTNESS,
+		Math.max(MUTED_MIN_LIGHTNESS, hsl.lightness),
+	);
+	const [r, g, b] = hslToRgb(hsl.hue, saturation, lightness);
+	return `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+}
+
+/** Returns the colour that should be painted for a layer on the map. */
+export function getMapColor(color: string, mutedColors = true): string {
+	return mutedColors ? muteMapColor(color) : color;
+}
+
+function relativeLuminance(color: string): number | null {
+	const hex = expandHex(color);
+	if (!hex) return null;
+	const channels = [0, 2, 4].map((offset) => {
+		const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+		return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+	});
+	return (
+		0.2126 * (channels[0] ?? 0) +
+		0.7152 * (channels[1] ?? 0) +
+		0.0722 * (channels[2] ?? 0)
+	);
+}
+
+/** Picks the higher-contrast ink for text or an icon placed on a colour swatch. */
+export function getSwatchTextColor(color: string): "#0b0e17" | "#ffffff" {
+	const luminance = relativeLuminance(color);
+	if (luminance === null) return "#ffffff";
+	const darkContrast = (luminance + 0.05) / 0.056;
+	const lightContrast = 1.05 / (luminance + 0.05);
+	return darkContrast >= lightContrast ? "#0b0e17" : "#ffffff";
+}
+
+/** Picks an unused palette colour before cycling, keeping new layers distinct. */
+export function pickNextPaletteColor(
+	labels: ReadonlyArray<{ color: string }>,
+): string {
+	const used = new Set(labels.map((label) => label.color.toLowerCase()));
+	return (
+		MAP_COLOR_PALETTE.find((entry) => !used.has(entry.value.toLowerCase()))
+			?.value ??
+		MAP_COLOR_PALETTE[labels.length % MAP_COLOR_PALETTE.length]?.value ??
+		MAP_COLOR_PALETTE[0].value
+	);
+}
