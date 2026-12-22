@@ -1,6 +1,5 @@
 import type {
 	BlastedStocksFund,
-	FundFeeCadence,
 	StockBlock,
 	StockPortfolioResponse,
 } from "../types";
@@ -18,11 +17,12 @@ import type {
  * - BB: compound its simple income yield at its payout frequency. That assumes
  *   a payout is reinvested at the same yield; the no-reinvestment number is the
  *   simpler income yield shown beside it.
- * - Fund: compound the published gross CAGR and then remove the scheduled
- *   payout fee for the cheapest live cadence. The cheapest cadence is the most
- *   favourable fund case, so a BB that clears it clears every fund cadence. The
- *   withdrawal fee is not included here: it applies to profit you take out,
- *   not to profit left invested.
+ * - Fund: the published gross unit-price CAGR. The operator's lots are
+ *   fee-free — scheduled payouts never charge them and operator withdrawals
+ *   waive the performance and exit fees — and fees charged to other investors
+ *   are reinvested into the operator's fee lot. So the gross CAGR is the
+ *   operator's return, not a figure to haircut; fee income from other investors
+ *   is upside on top. Do not net an investor's fee schedule here.
  *
  * The denominator is the capital that has to earn the return, not the next
  * cheque alone. A held block is compared on its current market value. To finish
@@ -34,12 +34,6 @@ import type {
  * cheque worth spending?" and is deliberately NOT used for the fund comparison.
  */
 
-const PERIODS_PER_YEAR: Record<FundFeeCadence, number> = {
-	daily: 365,
-	weekly: 52,
-	monthly: 12,
-};
-
 /**
  * Calls closer than this to the fund hurdle are too near the line to act on:
  * a 15-day CAGR is an estimate, and the BB effective yield assumes payouts can
@@ -49,13 +43,9 @@ const PERIODS_PER_YEAR: Record<FundFeeCadence, number> = {
 export const THIN_EDGE_PTS = 3;
 
 export interface FundHurdle {
-	grossCagrPct: number;
-	netCagrPct: number;
-	feeFrequency: FundFeeCadence;
-	feeBps: number;
+	/** The public unit-price CAGR, which is also the operator's fee-free return. */
+	cagrPct: number;
 	daysRunning: number | null;
-	withdrawalPerformanceFeeBps: number;
-	withdrawalExitFeeBps: number;
 }
 
 /** The effective annual equivalent of a simple income yield, paid `frequencyDays`. */
@@ -98,9 +88,9 @@ export function simpleYieldForEffectivePct(
 }
 
 /**
- * The fund's gross unit-price CAGR, net of the scheduled payout fee on its
- * cheapest live cadence. A performance fee is charged only on positive profit,
- * so a loss is left undiminished.
+ * The operator's fund hurdle: the published gross unit-price CAGR, unadjusted.
+ * Operator lots are fee-free, and other investors' fees go to the operator's
+ * fee lot rather than reducing the operator's return.
  */
 export function fundHurdleFrom(
 	fund: BlastedStocksFund | null | undefined,
@@ -113,57 +103,24 @@ export function fundHurdleFrom(
 	) {
 		return null;
 	}
-	const schedule = Array.isArray(fund.feeSchedule) ? fund.feeSchedule : [];
-	const entries = schedule
-		.filter(
-			(entry) =>
-				entry &&
-				entry.frequency in PERIODS_PER_YEAR &&
-				Number.isFinite(entry.feeBps) &&
-				entry.feeBps >= 0,
-		)
-		.sort((a, b) => a.feeBps - b.feeBps);
-	const cheapest = entries[0];
-	if (!cheapest) return null;
-
-	const periods = PERIODS_PER_YEAR[cheapest.frequency];
-	const grossFactor = 1 + fund.cagrPct / 100;
-	const grossPeriod = grossFactor ** (1 / periods) - 1;
-	const netPeriod =
-		grossPeriod - Math.max(0, grossPeriod) * (cheapest.feeBps / 10000);
-	const netCagrPct = ((1 + netPeriod) ** periods - 1) * 100;
-	if (!Number.isFinite(netCagrPct)) return null;
 
 	return {
-		grossCagrPct: fund.cagrPct,
-		netCagrPct,
-		feeFrequency: cheapest.frequency,
-		feeBps: cheapest.feeBps,
+		cagrPct: fund.cagrPct,
 		daysRunning:
 			typeof fund.daysRunning === "number" && Number.isFinite(fund.daysRunning)
 				? fund.daysRunning
 				: null,
-		withdrawalPerformanceFeeBps:
-			typeof fund.withdrawalPerformanceFeeBps === "number" &&
-			Number.isFinite(fund.withdrawalPerformanceFeeBps)
-				? fund.withdrawalPerformanceFeeBps
-				: 0,
-		withdrawalExitFeeBps:
-			typeof fund.withdrawalExitFeeBps === "number" &&
-			Number.isFinite(fund.withdrawalExitFeeBps)
-				? fund.withdrawalExitFeeBps
-				: 0,
 	};
 }
 
-/** Effective annual BB yield on a block minus the fund's net hurdle, in points. */
+/** Effective annual BB yield on a block minus the fund's CAGR, in points. */
 export function effectiveYieldEdgePts(
 	simpleYieldPct: number | null | undefined,
 	frequencyDays: number | null | undefined,
 	hurdle: FundHurdle,
 ): number | null {
 	const effective = effectiveAnnualYieldPct(simpleYieldPct, frequencyDays);
-	return effective === null ? null : effective - hurdle.netCagrPct;
+	return effective === null ? null : effective - hurdle.cagrPct;
 }
 
 export type FundDecisionVerdict = "hold" | "sell" | "buy" | "skip";
@@ -230,12 +187,12 @@ function makeDecisionRow(
 	) {
 		return null;
 	}
-	const edgePts = effective - hurdle.netCagrPct;
+	const edgePts = effective - hurdle.cagrPct;
 	const valuationKind = block.benefit.valuation.kind;
 	let payoutFloorPct: number | null = null;
 	if (valuationKind !== "cash" && simple > 0) {
 		const floor = simpleYieldForEffectivePct(
-			hurdle.netCagrPct,
+			hurdle.cagrPct,
 			block.frequencyDays ?? 0,
 		);
 		if (floor !== null) payoutFloorPct = (floor / simple) * 100;
@@ -310,7 +267,7 @@ export function buildFundDecisions(
 	const coveragePct =
 		totalMarketValue > 0 ? (coveredCapital / totalMarketValue) * 100 : null;
 	const edgePts =
-		effectiveYieldPct === null ? null : effectiveYieldPct - hurdle.netCagrPct;
+		effectiveYieldPct === null ? null : effectiveYieldPct - hurdle.cagrPct;
 	const itemCapital = held
 		.filter((row) => row.valuationKind === "item")
 		.reduce((sum, row) => sum + row.capital, 0);

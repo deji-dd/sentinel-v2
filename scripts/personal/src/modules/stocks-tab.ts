@@ -557,7 +557,7 @@ export class StocksTab {
 			const message = this.fundSettled
 				? (this.fundError ??
 					"Blasted Stocks CAGR or fee schedule unavailable, so no fund comparison is shown.")
-				: "Loading the Blasted Stocks fee-adjusted hurdle…";
+				: "Loading the Blasted Stocks fund CAGR…";
 			return `
 				<div class="weekly-table-card" style="margin-top: 14px;">
 					<div class="stock-catalog-note" style="padding: 12px;">${escapeHtml(message)}</div>
@@ -567,12 +567,6 @@ export class StocksTab {
 
 		const hurdle = decisions.hurdle;
 		const all = decisions.liquidateAll;
-		const feePct = formatDecimal(hurdle.feeBps / 100, 2);
-		const withdrawalPct = formatDecimal(
-			hurdle.withdrawalPerformanceFeeBps / 100,
-			1,
-		);
-		const exitFeePct = formatDecimal(hurdle.withdrawalExitFeeBps / 100, 1);
 		const days =
 			hurdle.daysRunning === null
 				? "record length unknown"
@@ -611,9 +605,9 @@ export class StocksTab {
 				: "";
 		const verdictText =
 			all.verdict === "hold"
-				? `Sell everything into the fund? <strong class="profit-pos">No — ${allCall}.</strong> The whole book's value-weighted effective yield is <strong>${allEffective}</strong> against the fund's <strong>${formatDecimal(hurdle.netCagrPct, 1)}%</strong> net hurdle (${allEdge}).`
+				? `Sell everything into the fund? <strong class="profit-pos">No — ${allCall}.</strong> The whole book's value-weighted effective yield is <strong>${allEffective}</strong> against the fund's <strong>${formatDecimal(hurdle.cagrPct, 1)}%</strong> gross CAGR (${allEdge}).`
 				: all.verdict === "sell"
-					? `Sell everything into the fund? <strong class="profit-neg">${allCall}.</strong> The whole book's value-weighted effective yield is <strong>${allEffective}</strong> against the fund's <strong>${formatDecimal(hurdle.netCagrPct, 1)}%</strong> net hurdle (${allEdge}).`
+					? `Sell everything into the fund? <strong class="profit-neg">${allCall}.</strong> The whole book's value-weighted effective yield is <strong>${allEffective}</strong> against the fund's <strong>${formatDecimal(hurdle.cagrPct, 1)}%</strong> gross CAGR (${allEdge}).`
 					: "The whole book has no priced income to compare with the fund.";
 
 		const heldRows = decisions.held.length
@@ -633,18 +627,15 @@ export class StocksTab {
 					<div class="paginator-title">
 						<span>BB or Blasted Stocks?</span>
 						<span class="paginator-range">
-							fund net ${formatDecimal(hurdle.netCagrPct, 1)}% ·
-							${escapeHtml(hurdle.feeFrequency)} ${feePct}% payout fee ·
-							${escapeHtml(days)}
+							fund CAGR ${formatDecimal(hurdle.cagrPct, 1)}% · ${escapeHtml(days)}
 						</span>
 					</div>
 				</div>
 				<div class="stock-rec-verdict">${verdictText}</div>
 				<div class="stock-rec-verdict-sub">
-					Fund hurdle: ${formatDecimal(hurdle.grossCagrPct, 1)}% gross CAGR, less the
-					cheapest scheduled payout fee (${escapeHtml(hurdle.feeFrequency)} ${feePct}% of profit) =
-					<strong>${formatDecimal(hurdle.netCagrPct, 1)}% net</strong>. ${withdrawalPct}% withdrawal fee on profit
-					and ${exitFeePct}% exit fee are not included. ${escapeHtml(days)}.${coverageNote}${itemsNote}
+					Fund hurdle: <strong>${formatDecimal(hurdle.cagrPct, 1)}% gross unit-price CAGR</strong>.
+					Operator lots are fee-free; fees from other investors are reinvested into your fee lot,
+					so the CAGR is the return on the money you would add — and fee income is upside. ${escapeHtml(days)}.${coverageNote}${itemsNote}
 				</div>
 				<div class="weekly-table-scroll">
 					<table class="company-ledger-table stock-table stock-rec-table">
@@ -655,7 +646,7 @@ export class StocksTab {
 								<th class="text-right" title="Held blocks: current value at today's price. Next buys: the full block cost, not just the cash still outstanding.">Money</th>
 								<th class="text-right" title="Income for one block over a year, at today's payout valuation.">Income/yr</th>
 								<th class="text-right" title="Effective annual return: the simple income yield compounded at its payout frequency. Small print: simple yield before reinvestment.">BB eff.</th>
-								<th class="text-right" title="BB effective yield minus the fund's net hurdle. Positive means the BB wins.">Edge</th>
+								<th class="text-right" title="BB effective yield minus the fund's gross CAGR. Positive means the BB wins.">Edge</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -1181,7 +1172,7 @@ export class StocksTab {
 		const fundLabel =
 			fundHurdle === null
 				? ""
-				: ` · fund net ${formatDecimal(fundHurdle.netCagrPct, 1)}%`;
+				: ` · fund CAGR ${formatDecimal(fundHurdle.cagrPct, 1)}%`;
 
 		return `
 			<div class="weekly-table-card" style="margin-top: 14px;">
@@ -1225,7 +1216,7 @@ export class StocksTab {
 					Each increment costs double the last, so block 2 of a stock pays the same coupon
 					for twice the shares. <strong>Est. yield</strong> is annual income over the block's
 					full cost. The <strong>vs fund (eff.)</strong> column compounds that yield at its
-					payout frequency and compares it with the fund's fee-adjusted net CAGR. It uses
+					payout frequency and compares it with the fund's gross unit-price CAGR. It uses
 					the whole block cost, not the cash still needed: the partial shares are only
 					worth something if the block is completed.
 					<strong>Next to Buy</strong> is still available as a sort option for the personal
@@ -1311,9 +1302,7 @@ export class StocksTab {
 			row.frequencyDays,
 		);
 		const vsFund =
-			hurdle !== null && effective !== null
-				? effective - hurdle.netCagrPct
-				: null;
+			hurdle !== null && effective !== null ? effective - hurdle.cagrPct : null;
 		const vsFundCell =
 			vsFund !== null
 				? `<span class="${vsFund > 0 ? "profit-pos" : vsFund < 0 ? "profit-neg" : ""}">${vsFund > 0 ? "+" : ""}${formatDecimal(vsFund, 1)} pts</span>

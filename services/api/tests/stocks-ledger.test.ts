@@ -197,10 +197,7 @@ describe("Stock portfolio route", () => {
 		expect(Object.keys(body).sort()).toEqual([
 			"cagrPct",
 			"daysRunning",
-			"feeSchedule",
 			"success",
-			"withdrawalExitFeeBps",
-			"withdrawalPerformanceFeeBps",
 		]);
 		expect(body.cagrPct === null || typeof body.cagrPct === "number").toBe(
 			true,
@@ -208,18 +205,6 @@ describe("Stock portfolio route", () => {
 		expect(
 			body.daysRunning === null || typeof body.daysRunning === "number",
 		).toBe(true);
-		expect(Array.isArray(body.feeSchedule)).toBe(true);
-		const fees = body.feeSchedule as Array<Record<string, unknown>>;
-		expect(fees.map((entry) => entry.frequency)).toEqual([
-			"daily",
-			"weekly",
-			"monthly",
-		]);
-		for (const entry of fees) {
-			expect(typeof entry.feeBps).toBe("number");
-		}
-		expect(typeof body.withdrawalPerformanceFeeBps).toBe("number");
-		expect(typeof body.withdrawalExitFeeBps).toBe("number");
 	});
 
 	test("GET /portfolio lists the whole catalogue even with nothing held", async () => {

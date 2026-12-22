@@ -234,9 +234,9 @@ export class BlastedApiClient {
 	}
 
 	/**
-	 * Blasted Stocks' public unit-price CAGR plus the live fee schedule the
-	 * personal comparison needs to make it a net hurdle. All other fund stats
-	 * stay on the website.
+	 * Blasted Stocks' public unit-price CAGR and record length. Operator lots
+	 * are fee-free, so this is the operator's fund hurdle without a fee haircut.
+	 * All other fund stats stay on the website.
 	 */
 	public async getBlastedStocksFund(): Promise<BlastedStocksFund> {
 		const data = await this.request<BlastedStocksFund>(

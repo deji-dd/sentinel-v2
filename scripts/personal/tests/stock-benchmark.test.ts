@@ -16,15 +16,8 @@ import type {
 
 const FUND: BlastedStocksFund = {
 	success: true,
-	cagrPct: 28.602139767039027,
+	cagrPct: 27.0105613,
 	daysRunning: 15,
-	feeSchedule: [
-		{ frequency: "daily", feeBps: 2500 },
-		{ frequency: "weekly", feeBps: 1500 },
-		{ frequency: "monthly", feeBps: 500 },
-	],
-	withdrawalPerformanceFeeBps: 1000,
-	withdrawalExitFeeBps: 0,
 };
 
 function block(input: {
@@ -111,22 +104,19 @@ describe("effectiveAnnualYieldPct", () => {
 });
 
 describe("fundHurdleFrom", () => {
-	test("nets the gross CAGR with the cheapest scheduled payout fee", () => {
+	test("uses the operator's fee-free gross CAGR without a fee haircut", () => {
 		const hurdle = fundHurdleFrom(FUND);
 		expect(hurdle).not.toBeNull();
-		expect(hurdle?.feeFrequency).toBe("monthly");
-		expect(hurdle?.feeBps).toBe(500);
-		expect(hurdle?.netCagrPct).toBeCloseTo(27.0105613, 6);
+		expect(hurdle?.cagrPct).toBeCloseTo(27.0105613, 6);
 		expect(hurdle?.daysRunning).toBe(15);
 	});
 
-	test("returns null when the CAGR or fee schedule is unavailable", () => {
+	test("returns null when the CAGR is unavailable", () => {
 		expect(fundHurdleFrom(null)).toBeNull();
 		expect(fundHurdleFrom({ ...FUND, cagrPct: null })).toBeNull();
-		expect(fundHurdleFrom({ ...FUND, feeSchedule: [] })).toBeNull();
 	});
 
-	test("a positive edge means the BB effective yield clears the net fund hurdle", () => {
+	test("a positive edge means the BB effective yield clears the fund CAGR", () => {
 		const hurdle = fundHurdleFrom(FUND);
 		expect(hurdle).not.toBeNull();
 		if (!hurdle) return;

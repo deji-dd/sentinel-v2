@@ -3,7 +3,6 @@ import {
 	capitalPositions,
 	db,
 	eq,
-	getCapitalConfig,
 	inArray,
 	personalLedgerSyncStates,
 	personalLogs,
@@ -478,33 +477,24 @@ export const stocksLedgerRoutes = new Elysia({ prefix: "/stocks-ledger" })
 				"Reports how much of the personal log's stock history has been indexed into the stocks ledger.",
 		},
 	})
-	// GET /v2/system/stocks-ledger/blasted-stocks-cagr — the fund inputs the
-	// personal comparison needs: public CAGR, record length and the live fees.
+	// GET /v2/system/stocks-ledger/blasted-stocks-cagr — the fund CAGR and record
+	// length the personal comparison needs. The operator's lots are fee-free, so
+	// no fee schedule is needed: the gross CAGR is the operator's return.
 	.get(
 		"/blasted-stocks-cagr",
 		async () => {
-			const [{ summary }, config] = await Promise.all([
-				getCapitalSummary("live"),
-				getCapitalConfig("live"),
-			]);
+			const { summary } = await getCapitalSummary("live");
 			return {
 				success: true,
 				cagrPct: summary.cagrSinceInceptionPct,
 				daysRunning: summary.daysRunning,
-				feeSchedule: [
-					{ frequency: "daily", feeBps: config.feeRateDailyBps },
-					{ frequency: "weekly", feeBps: config.feeRateWeeklyBps },
-					{ frequency: "monthly", feeBps: config.feeRateMonthlyBps },
-				],
-				withdrawalPerformanceFeeBps: config.withdrawalPerformanceFeeBps,
-				withdrawalExitFeeBps: config.withdrawalExitFeeBps,
 			};
 		},
 		{
 			detail: {
-				summary: "Blasted Stocks public CAGR and live fee schedule",
+				summary: "Blasted Stocks public CAGR and record length",
 				description:
-					"Returns the live fund's public unit-price CAGR, how many days that record covers, and the live scheduled-payout and withdrawal fees, so the personal script can compare a benefit block's effective annual yield with a net fund hurdle instead of a gross CAGR. Every other fund statistic lives on the Blasted Stocks website. The capital route's origin allowlist would reject a userscript request, so this key-authenticated system route exposes just these inputs.",
+					"Returns the live fund's public unit-price CAGR and how many days that record covers, so the personal script can compare a benefit block's effective annual yield with the operator's fee-free fund return. Operator lots pay no performance or exit fees and other investors' fees are reinvested into the operator's fee lot, so no fee adjustment applies. Every other fund statistic lives on the Blasted Stocks website. The capital route's origin allowlist would reject a userscript request, so this key-authenticated system route exposes just these inputs.",
 			},
 		},
 	)
