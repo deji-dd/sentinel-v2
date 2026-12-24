@@ -46,9 +46,6 @@ app.listen(env.PORT, () => {
 	logger.info(
 		`Server running at http://${app.server?.hostname}:${app.server?.port}`,
 	);
-	logger.info(
-		`Swagger Documentation available at http://${app.server?.hostname}:${app.server?.port}/swagger`,
-	);
 });
 
 let shuttingDown = false;

@@ -1,4 +1,3 @@
-import swagger from "@elysiajs/swagger";
 import { Elysia } from "elysia";
 
 import { env } from "./config/env";
@@ -7,7 +6,6 @@ import { clientContextPlugin } from "./middleware/client-context";
 import { corsPlugin, isAllowedOrigin } from "./middleware/cors";
 import { requestLoggerPlugin } from "./middleware/request-logger";
 import { staticSpaPlugin } from "./middleware/static-spa";
-import { swaggerDomainFilterPlugin } from "./middleware/swagger-domain-filter";
 import { cardRoutes } from "./routes/card";
 import { forumSigRoutes } from "./routes/forum-sig";
 import { healthRoutes } from "./routes/health";
@@ -22,18 +20,6 @@ import { fetchElimsUsers } from "./routes/v2/elims";
 import { wsCapitalRoutes } from "./routes/ws-capital";
 import { wsElimsTournamentRoutes } from "./routes/ws-elims-tournament";
 import { wsSubversiveWarRoutes } from "./routes/ws-subversive-war";
-
-/**
- * Swagger/OpenAPI (audit M7) exposes the full route inventory. It stays
- * available in development and test, but production serves it only when
- * explicitly opted in with SWAGGER_ENABLED=true (e.g. behind Cloudflare
- * Access on the internal swagger host).
- */
-export function isSwaggerEnabled(): boolean {
-	return (
-		process.env.SWAGGER_ENABLED === "true" || env.NODE_ENV !== "production"
-	);
-}
 
 /**
  * Resolves the caller's Sentinel session for the public-roster aliases below
@@ -63,25 +49,10 @@ async function resolveRosterUser(request: Request): Promise<AuthUser | null> {
 	return resolved.user;
 }
 
-const swaggerPlugin = isSwaggerEnabled()
-	? swagger({
-			documentation: {
-				info: {
-					title: "Sentinel V2 API Documentation",
-					version: "2.0.0",
-					description:
-						"Scalable backend API serving Sentinel V2 UIs and automation services.",
-				},
-			},
-		})
-	: (new Elysia() as unknown as ReturnType<typeof swagger>);
-
 const app = new Elysia()
 	.use(corsPlugin)
 	.use(clientContextPlugin)
 	.use(requestLoggerPlugin)
-	.use(swaggerDomainFilterPlugin)
-	.use(swaggerPlugin)
 	.use(healthRoutes)
 	.use(wsCapitalRoutes)
 	.use(wsElimsTournamentRoutes)
