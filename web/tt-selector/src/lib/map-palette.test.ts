@@ -6,40 +6,47 @@ import {
 	MAP_COLOR_PALETTE,
 	muteMapColor,
 	pickNextPaletteColor,
+	upgradeLegacyPaletteColor,
 } from "./map-palette";
 
 describe("map palette", () => {
-	it("ships a sizeable set of unique, valid, low-chroma colours", () => {
+	it("mirrors Torn's 13-colour faction palette", () => {
 		const values = MAP_COLOR_PALETTE.map((entry) => entry.value);
-		expect(new Set(values).size).toBe(values.length);
-		expect(values.length).toBeGreaterThanOrEqual(10);
-
-		for (const value of values) {
-			expect(value).toMatch(/^#[0-9a-f]{6}$/);
-			const [red, green, blue] = [1, 3, 5].map((offset) =>
-				Number.parseInt(value.slice(offset, offset + 2), 16),
-			) as [number, number, number];
-			const max = Math.max(red, green, blue);
-			const min = Math.min(red, green, blue);
-			const lightness = (max + min) / 510;
-			const saturation =
-				max === min ? 0 : (max - min) / (1 - Math.abs(2 * lightness - 1)) / 255;
-			expect(saturation).toBeLessThanOrEqual(0.42);
-		}
+		expect(values).toEqual([
+			"#0049ff",
+			"#f472b6",
+			"#00b32a",
+			"#ffff00",
+			"#00bfbf",
+			"#ff00d0",
+			"#8000c9",
+			"#88ff00",
+			"#bd7400",
+			"#0084ff",
+			"#4f46e5",
+			"#e66429",
+			"#ef4444",
+		]);
 	});
 
-	it("mutes loud legacy colours while leaving calm colours alone", () => {
+	it("can still mute loud colours for the optional planning mode", () => {
 		expect(muteMapColor("#ef4444")).toBe("#c46f6f");
 		expect(muteMapColor("#3B82F6")).toBe("#6d8ec4");
-		expect(muteMapColor(MAP_COLOR_PALETTE[0].value)).toBe(
-			MAP_COLOR_PALETTE[0].value,
-		);
+		expect(muteMapColor(MAP_COLOR_PALETTE[0].value)).toBe("#4a69b5");
+		expect(muteMapColor("#7f9fc4")).toBe("#7f9fc4");
 		expect(muteMapColor("not-a-colour")).toBe("not-a-colour");
 	});
 
 	it("can show the original colour or the muted rendering", () => {
 		expect(getMapColor("#ef4444", false)).toBe("#ef4444");
 		expect(getMapColor("#ef4444", true)).toBe("#c46f6f");
+	});
+
+	it("upgrades legacy palette entries to their nearest Torn hue", () => {
+		expect(upgradeLegacyPaletteColor("#7f9fc4")).toBe("#0084ff");
+		expect(upgradeLegacyPaletteColor("#b4aa9a")).toBe("#bd7400");
+		expect(upgradeLegacyPaletteColor("#123456")).toBe("#123456");
+		expect(getMapColor("#7f9fc4", false)).toBe("#0084ff");
 	});
 
 	it("chooses readable swatch ink", () => {

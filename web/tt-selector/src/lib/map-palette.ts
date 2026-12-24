@@ -1,25 +1,51 @@
 /**
- * A deliberately low-chroma palette for territory ownership.
+ * Torn's own faction colour palette, read from the live map controller
+ * (torn.get("colours") — IDs 1–13). The raw colours are intentionally vivid:
+ * Torn paints them at 0.2 fill opacity over its grayscale city tiles, which is
+ * what produces the soft, solid-looking colour blocks on city.php.
  *
- * Torn's underlying city map already uses a lot of colour, so saturated
- * marker-style blues/reds fight with it and with each other. These colours
- * keep enough hue separation for adjacent factions while staying comfortable
- * over the selector's dark canvas for long planning sessions.
+ * The optional "muted" planning mode still desaturates these values, but the
+ * default rendering mirrors Torn's colours and opacity.
  */
 export const MAP_COLOR_PALETTE = [
-	{ name: "Dusty blue", value: "#7f9fc4" },
-	{ name: "Clay", value: "#c77f76" },
-	{ name: "Sea glass", value: "#75b5a0" },
-	{ name: "Sand", value: "#c9b17d" },
-	{ name: "Heather", value: "#a68cc3" },
-	{ name: "Dusty rose", value: "#c688a5" },
-	{ name: "Slate cyan", value: "#6eb2c2" },
-	{ name: "Terracotta", value: "#c8977a" },
-	{ name: "Olive", value: "#a6b67b" },
-	{ name: "Steel", value: "#8b98aa" },
-	{ name: "Plum", value: "#9a7da8" },
-	{ name: "Warm stone", value: "#b4aa9a" },
+	{ name: "Cobalt", value: "#0049ff" },
+	{ name: "Peony", value: "#f472b6" },
+	{ name: "Emerald", value: "#00b32a" },
+	{ name: "Citron", value: "#ffff00" },
+	{ name: "Turquoise", value: "#00bfbf" },
+	{ name: "Fuchsia", value: "#ff00d0" },
+	{ name: "Amethyst", value: "#8000c9" },
+	{ name: "Chartreuse", value: "#88ff00" },
+	{ name: "Amber", value: "#bd7400" },
+	{ name: "Azure", value: "#0084ff" },
+	{ name: "Indigo", value: "#4f46e5" },
+	{ name: "Tangerine", value: "#e66429" },
+	{ name: "Vermilion", value: "#ef4444" },
 ] as const;
+
+/**
+ * Saved maps created before the Torn palette refresh store the old low-chroma
+ * values. Upgrade those on load using the nearest equivalent Torn hue so
+ * existing maps immediately pick up the new look without being overwritten.
+ */
+const LEGACY_PALETTE_UPGRADES: Record<string, string> = {
+	"#7f9fc4": "#0084ff",
+	"#c77f76": "#ef4444",
+	"#75b5a0": "#00b32a",
+	"#c9b17d": "#ffff00",
+	"#a68cc3": "#4f46e5",
+	"#c688a5": "#f472b6",
+	"#6eb2c2": "#00bfbf",
+	"#c8977a": "#e66429",
+	"#a6b67b": "#88ff00",
+	"#8b98aa": "#0049ff",
+	"#9a7da8": "#8000c9",
+	"#b4aa9a": "#bd7400",
+};
+
+export function upgradeLegacyPaletteColor(color: string): string {
+	return LEGACY_PALETTE_UPGRADES[color.trim().toLowerCase()] ?? color;
+}
 
 export const DEFAULT_LABEL_COLORS = [
 	MAP_COLOR_PALETTE[0].value,
@@ -129,7 +155,8 @@ export function muteMapColor(color: string): string {
 
 /** Returns the colour that should be painted for a layer on the map. */
 export function getMapColor(color: string, mutedColors = true): string {
-	return mutedColors ? muteMapColor(color) : color;
+	const sourceColor = upgradeLegacyPaletteColor(color);
+	return mutedColors ? muteMapColor(sourceColor) : sourceColor;
 }
 
 function relativeLuminance(color: string): number | null {

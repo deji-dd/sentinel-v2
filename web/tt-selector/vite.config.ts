@@ -29,5 +29,8 @@ export default defineConfig({
 	build: {
 		outDir: "dist",
 		emptyOutDir: true,
+		// Keep the racket PNGs as separately cacheable, content-hashed files.
+		// Inlining the small ones would re-download them whenever app JS changes.
+		assetsInlineLimit: 0,
 	},
 });

@@ -13,6 +13,7 @@ const MIME_TYPES: Record<string, string> = {
 	".jpeg": "image/jpeg",
 	".gif": "image/gif",
 	".svg": "image/svg+xml",
+	".webp": "image/webp",
 	".ico": "image/x-icon",
 	".woff": "font/woff",
 	".woff2": "font/woff2",
@@ -153,6 +154,17 @@ export const staticSpaPlugin = new Elysia({ name: "middleware.staticSpa" }).get(
 					"Cache-Control": cacheControl,
 				},
 			});
+		}
+
+		// A missing asset must be a real 404, not a 200 HTML document.
+		// Serving index.html for file-like paths lets browsers/CDNs cache HTML
+		// under an asset URL, which can mask a deploy and poison later loads.
+		if (relativePath && !relativePath.endsWith("/") && extname(relativePath)) {
+			set.status = 404;
+			return {
+				success: false,
+				error: "Resource not found",
+			};
 		}
 
 		// Fallback to index.html for HTML5 SPA client routing

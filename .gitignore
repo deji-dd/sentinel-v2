@@ -62,3 +62,4 @@ dump.rdb
 
 # Local design samples and visual QA captures
 /samples/
+services/worker/check-prod-tmp.ts

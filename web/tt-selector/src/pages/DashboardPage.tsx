@@ -19,6 +19,7 @@ import {
 	DEFAULT_LABEL_COLORS,
 	getMapColor,
 	pickNextPaletteColor,
+	upgradeLegacyPaletteColor,
 } from "../lib/map-palette";
 import type { RewardInfo } from "../lib/racket-utils";
 import {
@@ -49,6 +50,16 @@ const DEFAULT_LABELS: MapLabel[] = [
 	},
 ];
 
+function upgradeLegacyMapColors(map: UserMap): UserMap {
+	return {
+		...map,
+		labels: map.labels.map((label) => ({
+			...label,
+			color: upgradeLegacyPaletteColor(label.color),
+		})),
+	};
+}
+
 export function DashboardPage() {
 	const { user, logout } = useAuth();
 	const { toast } = useToast();
@@ -76,13 +87,13 @@ export function DashboardPage() {
 		null,
 	);
 	const [mutedColors, setMutedColors] = useState<boolean>(() => {
-		if (typeof window === "undefined") return true;
+		if (typeof window === "undefined") return false;
 		try {
-			return (
-				window.localStorage.getItem("tt-selector:muted-colors") !== "false"
-			);
+			// A fresh key resets everyone to Torn's own vivid palette; the
+			// optional muted planning view is a deliberate opt-in.
+			return window.localStorage.getItem("tt-selector:colour-mode") === "muted";
 		} catch {
-			return true;
+			return false;
 		}
 	});
 
@@ -92,7 +103,10 @@ export function DashboardPage() {
 		setMutedColors((previous) => {
 			const next = !previous;
 			try {
-				window.localStorage.setItem("tt-selector:muted-colors", String(next));
+				window.localStorage.setItem(
+					"tt-selector:colour-mode",
+					next ? "muted" : "torn",
+				);
 			} catch {
 				// Storage can be unavailable in privacy modes; the toggle still works.
 			}
@@ -143,7 +157,9 @@ export function DashboardPage() {
 
 			const mapsRes = await api.v2.tt.maps.get();
 			if (mapsRes.data && "maps" in mapsRes.data) {
-				const userMaps = mapsRes.data.maps as unknown as UserMap[];
+				const userMaps = (mapsRes.data.maps as unknown as UserMap[]).map(
+					upgradeLegacyMapColors,
+				);
 				setMaps(userMaps);
 				if (userMaps.length > 0 && userMaps[0]) {
 					const firstMap = userMaps[0];

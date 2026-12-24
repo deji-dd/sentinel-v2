@@ -87,11 +87,22 @@
 
 /* Leaflet Map Overrides */
 .leaflet-container {
-	background: #080c12 !important;
+	background:
+		radial-gradient(circle at 55% 45%, #15212c 0%, #080d13 66%, #07090e 100%) !important;
 	font-family: var(--font-sans) !important;
 	width: 100%;
 	height: 100%;
 	outline: none;
+}
+
+/*
+ * The 6240px grayscale street mosaic is the same base Torn paints beneath its
+ * territory shapes. Leave it at full strength: Torn's vivid source colours at
+ * 0.2 opacity rely on the bright tiles for their characteristic soft blocks.
+ */
+.torn-city-texture {
+	pointer-events: none;
+	user-select: none;
 }
 
 .torn-tactical-overlay path {
@@ -110,7 +121,9 @@
 	stroke-width: 2.2px !important;
 	stroke-opacity: 1 !important;
 	paint-order: stroke;
-	filter: drop-shadow(0 0 2px rgba(3, 7, 12, 0.9));
+	filter:
+		drop-shadow(0 0 2px rgba(3, 7, 12, 0.95))
+		drop-shadow(0 0 5px rgba(248, 250, 252, 0.26));
 }
 
 .torn-tactical-overlay path:focus {
@@ -211,4 +224,8 @@
 
 .racket-glow {
 	pointer-events: none;
+}
+
+.racket-marker {
+	filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.55));
 }

@@ -10,7 +10,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 
+import cityMapTextureUrl from "../../assets/torn-citymap.webp";
+import racketLegendIconUrl from "../../assets/torn-racket-icons/protection_racket_level_1.png";
+import territoryMapUrl from "../../assets/torn-territory-map.svg";
 import { getMapColor } from "../../lib/map-palette";
+import { getRacketIconFile } from "../../lib/racket-icon";
 import type { RewardInfo } from "../../lib/racket-utils";
 import { calculateDailyValue, parseRewardString } from "../../lib/racket-utils";
 
@@ -46,6 +50,7 @@ export interface TerritoryMetadataResponse {
 			slots?: number;
 			racket?: {
 				name: string;
+				level?: number | null;
 				reward:
 					| string
 					| {
@@ -96,15 +101,26 @@ interface TacticalMapCanvasProps {
 }
 
 const INITIAL_VIEW = { center: [456, 782] as L.LatLngTuple, zoom: 0.1 };
-const TERRITORY_DEFAULT_FILL = "#141c27";
-const TERRITORY_DEFAULT_FILL_OPACITY = "0.88";
-const TERRITORY_DEFAULT_STROKE = "#2b3745";
-const TERRITORY_DEFAULT_STROKE_WIDTH = "0.75";
-const TERRITORY_ASSIGNED_FILL_OPACITY = "0.82";
-const TERRITORY_ASSIGNED_STROKE_WIDTH = "1";
+const TERRITORY_DEFAULT_FILL = "#999999";
+const TERRITORY_DEFAULT_FILL_OPACITY = "0.2";
+const TERRITORY_DEFAULT_STROKE = "#536273";
+const TERRITORY_DEFAULT_STROKE_WIDTH = "0.65";
+const TERRITORY_MUTED_FILL_OPACITY = "0.82";
+const TERRITORY_TORN_FILL_OPACITY = "0.2";
+const TERRITORY_ASSIGNED_STROKE_WIDTH = "0";
 const PAINT_SUPPRESS_AFTER_DRAG_MS = 150;
 const LABEL_HEIGHT = 28;
 const LABEL_GAP = 5;
+const RACKET_ICON_SIZE = 22;
+const RACKET_ICON_URLS: Record<string, string> = Object.fromEntries(
+	Object.entries(
+		import.meta.glob("../../assets/torn-racket-icons/*.png", {
+			eager: true,
+			query: "?url",
+			import: "default",
+		}) as Record<string, string>,
+	).map(([path, url]) => [path.slice(path.lastIndexOf("/") + 1), url]),
+);
 
 export function TacticalMapCanvas({
 	metadata,
@@ -124,7 +140,7 @@ export function TacticalMapCanvas({
 	const centersRef = useRef<Record<string, { lat: number; lng: number }>>({});
 	const labelsLayerRef = useRef<L.LayerGroup | null>(null);
 	const racketsGroupRef = useRef<SVGGElement | null>(null);
-	const racketDotsRef = useRef<SVGCircleElement[]>([]);
+	const racketMarkersRef = useRef<SVGGElement[]>([]);
 	const isDraggingRef = useRef(false);
 	const suppressPaintUntilRef = useRef(0);
 	const onMapReadyRef = useRef(onMapReady);
@@ -132,18 +148,19 @@ export function TacticalMapCanvas({
 	const syncVisualsRef = useRef<() => void>(() => {});
 	const syncLabelsRef = useRef<() => void>(() => {});
 
-	// Synchronize live racket pins on the map
+	// Synchronize live racket markers on the map. Torn's racket icons carry
+	// both the racket type and its level; unknown types keep the gold dot
+	// fallback so newly introduced rackets never break the canvas.
 	const syncRackets = useCallback(() => {
 		const racketsGroup = racketsGroupRef.current;
 		if (!racketsGroup || !metadata) return;
 
 		racketsGroup.innerHTML = "";
-		racketDotsRef.current = [];
+		racketMarkersRef.current = [];
 
 		const zoom = mapRef.current?.getZoom() ?? 0.1;
 		const scale = 2 ** -zoom;
-		const dotRadius = (2.2 * scale).toString();
-		const strokeWidth = (0.6 * scale).toString();
+		const svgNamespace = "http://www.w3.org/2000/svg";
 
 		for (const [tid, bp] of Object.entries(metadata.territories)) {
 			if (!bp.racket) continue;
@@ -160,21 +177,41 @@ export function TacticalMapCanvas({
 					lng: cx,
 				};
 
-				const racketDot = document.createElementNS(
-					"http://www.w3.org/2000/svg",
-					"circle",
+				const marker = document.createElementNS(svgNamespace, "g");
+				marker.classList.add("racket-marker");
+				marker.setAttribute("data-cx", cx.toString());
+				marker.setAttribute("data-cy", cy.toString());
+				marker.setAttribute(
+					"transform",
+					`translate(${cx} ${cy}) scale(${scale})`,
 				);
-				racketDot.setAttribute("cx", cx.toString());
-				racketDot.setAttribute("cy", cy.toString());
-				racketDot.setAttribute("r", dotRadius);
-				racketDot.setAttribute("fill", "#e8b85e");
-				racketDot.setAttribute("stroke", "#07090e");
-				racketDot.setAttribute("stroke-width", strokeWidth);
-				racketDot.classList.add("racket-dot");
-				racketDot.style.pointerEvents = "none";
+				marker.style.pointerEvents = "none";
 
-				racketsGroup.appendChild(racketDot);
-				racketDotsRef.current.push(racketDot);
+				const iconFile = getRacketIconFile(bp.racket);
+				const iconUrl = iconFile ? RACKET_ICON_URLS[iconFile] : undefined;
+				if (iconUrl) {
+					const icon = document.createElementNS(svgNamespace, "image");
+					icon.classList.add("racket-icon");
+					icon.setAttribute("href", iconUrl);
+					icon.setAttribute("x", String(-RACKET_ICON_SIZE / 2));
+					icon.setAttribute("y", String(-RACKET_ICON_SIZE / 2));
+					icon.setAttribute("width", String(RACKET_ICON_SIZE));
+					icon.setAttribute("height", String(RACKET_ICON_SIZE));
+					icon.setAttribute("preserveAspectRatio", "xMidYMid meet");
+					icon.setAttribute("aria-hidden", "true");
+					marker.appendChild(icon);
+				} else {
+					const dot = document.createElementNS(svgNamespace, "circle");
+					dot.setAttribute("r", "2.2");
+					dot.setAttribute("fill", "#e8b85e");
+					dot.setAttribute("stroke", "#07090e");
+					dot.setAttribute("stroke-width", "0.6");
+					dot.classList.add("racket-dot");
+					marker.appendChild(dot);
+				}
+
+				racketsGroup.appendChild(marker);
+				racketMarkersRef.current.push(marker);
 			} catch {
 				// fallback
 			}
@@ -212,6 +249,15 @@ export function TacticalMapCanvas({
 		mapRef.current = map;
 		labelsLayerRef.current = L.layerGroup().addTo(map);
 
+		// Torn's territory SVG is only the ownership overlay. The street-level
+		// detail lives in a separate tile mosaic, so load that underneath before
+		// the interactive paths are added. Keeping it below the overlay lets the
+		// ownership colours read as translucent map ink instead of opaque tiles.
+		L.imageOverlay(cityMapTextureUrl, bounds, {
+			className: "torn-city-texture",
+			interactive: false,
+		}).addTo(map);
+
 		map.on("dragstart", () => {
 			isDraggingRef.current = true;
 		});
@@ -229,7 +275,7 @@ export function TacticalMapCanvas({
 
 		const loadMapSvg = async () => {
 			try {
-				const res = await fetch("/torn-territory-map.svg");
+				const res = await fetch(territoryMapUrl);
 				let rawSvg = await res.text();
 
 				if (isCancelled || !mapRef.current || mapRef.current !== map) return;
@@ -377,16 +423,19 @@ export function TacticalMapCanvas({
 					pathRefs.current[territoryId] = path;
 				});
 
-				// Ultra-smooth racket indicator scaling on zoom using pre-cached DOM nodes
+				// Keep racket icons at a consistent on-screen size while zooming.
 				map.on("zoom", () => {
 					const zoom = map.getZoom();
 					const scale = 2 ** -zoom;
-					const dotRadius = (2.2 * scale).toString();
-					const strokeWidth = (0.6 * scale).toString();
 
-					for (const el of racketDotsRef.current) {
-						el.setAttribute("r", dotRadius);
-						el.setAttribute("stroke-width", strokeWidth);
+					for (const marker of racketMarkersRef.current) {
+						const cx = marker.getAttribute("data-cx");
+						const cy = marker.getAttribute("data-cy");
+						if (!cx || !cy) continue;
+						marker.setAttribute(
+							"transform",
+							`translate(${cx} ${cy}) scale(${scale})`,
+						);
 					}
 				});
 
@@ -409,7 +458,7 @@ export function TacticalMapCanvas({
 			centersRef.current = {};
 			labelsLayerRef.current = null;
 			racketsGroupRef.current = null;
-			racketDotsRef.current = [];
+			racketMarkersRef.current = [];
 			if (mapRef.current) {
 				mapRef.current.remove();
 				mapRef.current = null;
@@ -524,7 +573,9 @@ export function TacticalMapCanvas({
 
 			const fill = isAssigned ? displayColor : TERRITORY_DEFAULT_FILL;
 			const fillOpacity = isAssigned
-				? TERRITORY_ASSIGNED_FILL_OPACITY
+				? mutedColors
+					? TERRITORY_MUTED_FILL_OPACITY
+					: TERRITORY_TORN_FILL_OPACITY
 				: TERRITORY_DEFAULT_FILL_OPACITY;
 			const stroke = isAssigned ? displayColor : TERRITORY_DEFAULT_STROKE;
 			const strokeWidth = isAssigned
@@ -742,6 +793,10 @@ export function TacticalMapCanvas({
 		>
 			<div ref={containerRef} className="h-full w-full" />
 
+			{/* Soft lens edge: pulls focus to the centre and stops the street
+			    mosaic fighting the floating controls at the viewport edges. */}
+			<div className="pointer-events-none absolute inset-0 z-[440] shadow-[inset_0_0_140px_28px_rgba(3,7,11,0.62)]" />
+
 			{/* Restrained edge shading keeps the controls readable without washing out the map */}
 			<div className="pointer-events-none absolute inset-x-0 top-0 z-[450] h-28 bg-gradient-to-b from-[#070a10]/60 to-transparent" />
 			<div className="pointer-events-none absolute inset-x-0 bottom-0 z-[450] h-24 bg-gradient-to-t from-[#070a10]/70 to-transparent" />
@@ -820,12 +875,17 @@ export function TacticalMapCanvas({
 				<div className="flex flex-wrap items-end justify-between gap-2">
 					<div className="pointer-events-auto flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-white/10 bg-[#090d15]/90 px-2.5 py-2 font-mono text-[10px] text-zinc-400 shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md">
 						<span className="flex items-center gap-1.5">
-							<span className="size-2.5 rounded-[3px] border border-[#344355] bg-[#141c27]" />
+							<span className="size-2.5 rounded-[3px] border border-[#8a949e] bg-[#7f8994]" />
 							Unclaimed
 						</span>
 						<span className="h-3 w-px bg-white/10" />
 						<span className="flex items-center gap-1.5">
-							<span className="size-1.5 rounded-full bg-[#e8b85e] ring-2 ring-[#e8b85e]/20" />
+							<img
+								src={racketLegendIconUrl}
+								alt=""
+								aria-hidden="true"
+								className="-my-0.5 size-4"
+							/>
 							Racket
 						</span>
 						<span className="h-3 w-px bg-white/10" />
@@ -833,12 +893,17 @@ export function TacticalMapCanvas({
 							type="button"
 							onClick={onToggleMutedColors}
 							aria-pressed={mutedColors}
-							title="Switch between muted and original faction colours"
+							title="Switch between Torn's palette and muted planning colours"
 							className="-my-0.5 flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-zinc-300 transition-colors hover:bg-white/5 hover:text-zinc-100"
 						>
 							<Palette className="size-3 text-amber-400/80" />
-							{mutedColors ? "Muted colours" : "Full colour"}
+							{mutedColors ? "Muted colours" : "Torn colours"}
 						</button>
+						<span className="h-3 w-px bg-white/10" />
+						<span className="flex items-center gap-1.5 text-zinc-500">
+							<span className="size-2 rounded-[2px] border border-zinc-500/60 bg-[linear-gradient(135deg,rgba(255,255,255,0.38)_0_28%,rgba(255,255,255,0.08)_28%_56%,rgba(0,0,0,0.28)_56%_84%,rgba(255,255,255,0.18)_84%)]" />
+							City atlas
+						</span>
 					</div>
 
 					<div className="hidden items-center gap-1.5 px-1.5 py-1 font-mono text-[10px] text-zinc-500 xl:flex">
