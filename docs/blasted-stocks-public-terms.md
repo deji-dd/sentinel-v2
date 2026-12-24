@@ -1,6 +1,6 @@
 # Blasted Stocks — public risks & terms
 
-Current as of 21 December 2026. Copy-paste version for posts/DMs, followed by
+Current as of 24 December 2026. Copy-paste version for posts/DMs, followed by
 a fuller wording. Keep the "not a forecast / game, not financial advice" line
 with any performance figure.
 
@@ -10,7 +10,7 @@ with any performance figure.
 >
 > Transparent unit price, history and closed trades: https://stocks.blasted-labs.tech
 >
-> New investor entry opens 1 January 2027 at 00:00 UTC.
+> New investors can enter now.
 >
 > First deposit: 1,000,000,000 minimum. Later deposits can be any positive amount.
 > Payout cadences: daily, weekly or monthly. Scheduled payout fee: 25% / 15% /
@@ -48,9 +48,7 @@ with any performance figure.
 
 - **Eligibility.** You must follow Torn City's rules. The operator may decline,
   limit or delay a deposit or withdrawal.
-- **Entry date.** New investor entry opens 1 January 2027 at 00:00 UTC.
-  Existing investors (any existing lot) and the operator may deposit before
-  then.
+- **Entry.** New investors can enter now; there is no dated entry gate.
 - **Deposit minimum.** A new non-operator investor's first live-book deposit
   must be at least 1,000,000,000. Once an investor has a lot,
   later deposits can be any positive amount.
@@ -86,16 +84,15 @@ with any performance figure.
 - Live fee configuration at the time of writing: performance fee enabled;
   scheduled-payout fees daily 25%, weekly 15%, monthly 5%; flat withdrawal fee
   10% (`withdrawalPerformanceFeeBps = 1000`); exit fee 0 bps.
-- Entry date: the 1 January 2027 at 00:00 UTC date (`CAPITAL_ENTRY_OPENS_AT_ISO`)
-  is a public-facing announcement (public page banner and terms image) only. It
-  is not enforced on operator-recorded deposits: the desk may record a deposit
-  for any investor at any time, including a new investor's first.
+- Entry is open, with no dated announcement or operator gate: the desk may
+  record a deposit for any investor at any time, including a new investor's
+  first.
 - The first-deposit minimum is enforced by the live deposit path (new
   non-operator investor, no prior lot) and applies to live-book deposits only;
   the paper book stays a test fixture. The operator account is exempt.
 - The canonical, auto-generated version of these risks and terms is
   https://stocks.blasted-labs.tech/terms.png (or `/terms.svg`), built from the
-  live config so fees, limits and the entry date stay in sync. This markdown
+  live config so fees and limits stay in sync. This markdown
   file is the source wording to keep aligned.
 - Do not advertise annualised returns without the record length and the
   "not a forecast" qualification. The live record is short; quote the simple

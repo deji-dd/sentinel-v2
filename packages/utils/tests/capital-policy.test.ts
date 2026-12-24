@@ -5,8 +5,6 @@ import {
 	advanceSellSoftInvalidation,
 	BUY_SOFT_INVALID_CHECKS,
 	CAPITAL_BASE_WEIGHT_PCT,
-	CAPITAL_ENTRY_OPENS_AT_ISO,
-	CAPITAL_ENTRY_OPENS_AT_LABEL,
 	CAPITAL_MIN_INITIAL_DEPOSIT,
 	CAPITAL_SIZING,
 	capitalExitReasonLabel,
@@ -17,7 +15,6 @@ import {
 	drawdownPctFromPeak,
 	evaluateBuyOrderValidity,
 	evaluateSellOrderValidity,
-	isCapitalEntryOpen,
 	isPriceOutlier,
 	isStopCooldownActive,
 	SELL_SOFT_INVALID_CHECKS,
@@ -69,17 +66,6 @@ describe("capital policy", () => {
 				isOperator: true,
 			}),
 		).toBeNull();
-	});
-
-	test("new-investor entry opens 1 January 2027 at 00:00 UTC", () => {
-		expect(CAPITAL_ENTRY_OPENS_AT_ISO).toBe("2027-01-01T00:00:00.000Z");
-		expect(CAPITAL_ENTRY_OPENS_AT_LABEL).toBe("1 January 2027 at 00:00 UTC");
-		expect(isCapitalEntryOpen(new Date("2026-12-31T23:59:59.999Z"))).toBe(
-			false,
-		);
-		expect(isCapitalEntryOpen(new Date("2027-01-01T00:00:00.000Z"))).toBe(true);
-		// The entry date is a public-facing banner only, not an operator gate:
-		// the desk records deposits for any investor at any time.
 	});
 
 	test("confidence multiplier is bounded to 0.5–1.5", () => {

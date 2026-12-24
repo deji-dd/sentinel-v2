@@ -855,6 +855,20 @@
 			"when": 1797948064880,
 			"tag": "0121_capital_ledger_immutable",
 			"breakpoints": true
+		},
+		{
+			"idx": 122,
+			"version": "7",
+			"when": 1798124183800,
+			"tag": "0122_disable_unmatched_deposit_issues",
+			"breakpoints": true
+		},
+		{
+			"idx": 123,
+			"version": "7",
+			"when": 1798125062287,
+			"tag": "0123_worthless_madame_web",
+			"breakpoints": true
 		}
 	]
 }

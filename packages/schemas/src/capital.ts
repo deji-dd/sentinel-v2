@@ -143,6 +143,8 @@ export const CAPITAL_ISSUE_KINDS = [
 	"unmatched_sell",
 	"share_shortfall",
 	"cash_overdraft",
+	// Historical only: incoming-payment flagging was removed. Deposits are
+	// recorded from the desk, so no new unmatched_deposit issues are created.
 	"unmatched_deposit",
 	"unmatched_payout",
 	"payment_variance",
@@ -337,8 +339,6 @@ export interface CapitalPublicOverview {
 	}>;
 	/** Flat performance fee bps on the profit portion of a withdrawal. */
 	withdrawalPerformanceFeeBps: number;
-	/** New-investor entry opens at this instant (existing investors may top up). */
-	entryOpensAtIso: string;
 	warnings: string[];
 }
 

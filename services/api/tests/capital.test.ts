@@ -108,6 +108,7 @@ describe("capital API", () => {
 		};
 		expect(body.success).toBe(true);
 		expect(body.summary.book).toBe("live");
+		expect(body).not.toHaveProperty("entryOpensAtIso");
 	});
 
 	test("serves the shareable stats card as SVG and PNG", async () => {
@@ -1109,7 +1110,7 @@ describe("capital API", () => {
 		expect(response.status).toBe(422); // Elysia's schema-validation client error.
 	});
 
-	test("the operator can deposit for a new investor before the public entry date", async () => {
+	test("the operator can deposit for a new investor with no dated entry gate", async () => {
 		if (!sessionId) throw new Error("No session fixture.");
 		const suffix = crypto.randomUUID().slice(0, 8);
 		const [investor] = await db
@@ -1134,8 +1135,7 @@ describe("capital API", () => {
 		let investmentId: string | null = null;
 		let intentId: string | null = null;
 		try {
-			// Just before the public entry date: the banner is for outsiders, so
-			// the desk must still record deposits for a brand-new investor.
+			// The desk records deposits for a brand-new investor at any time.
 			setSystemTime(new Date("2026-12-21T12:00:00.000Z"));
 
 			const intent = await app.handle(

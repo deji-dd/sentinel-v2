@@ -6,6 +6,8 @@ export * from "./src/capital-nav";
 export * from "./src/capital-ml";
 export * from "./src/capital-ml-metrics";
 export * from "./src/capital-policy";
+export * from "./src/capital-rule-backtest";
+export * from "./src/capital-rule-reestimate";
 export * from "./src/capital-signals";
 export * from "./src/capital-time";
 export * from "./src/company-directives";

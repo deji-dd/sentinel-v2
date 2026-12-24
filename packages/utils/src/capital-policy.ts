@@ -44,39 +44,6 @@
  */
 export const CAPITAL_MIN_INITIAL_DEPOSIT = 1_000_000_000n;
 
-/** New-investor entry opens at midnight UTC on 1 January 2027. */
-export const CAPITAL_ENTRY_OPENS_AT_ISO = "2027-01-01T00:00:00.000Z";
-
-const ENTRY_OPENS_DATE = new Date(CAPITAL_ENTRY_OPENS_AT_ISO);
-const ENTRY_MONTHS = [
-	"January",
-	"February",
-	"March",
-	"April",
-	"May",
-	"June",
-	"July",
-	"August",
-	"September",
-	"October",
-	"November",
-	"December",
-];
-
-/** Human label for the entry date, e.g. "1 January 2027 at 00:00 UTC". */
-export const CAPITAL_ENTRY_OPENS_AT_LABEL = `${ENTRY_OPENS_DATE.getUTCDate()} ${
-	ENTRY_MONTHS[ENTRY_OPENS_DATE.getUTCMonth()]
-} ${ENTRY_OPENS_DATE.getUTCFullYear()} at ${String(
-	ENTRY_OPENS_DATE.getUTCHours(),
-).padStart(
-	2,
-	"0",
-)}:${String(ENTRY_OPENS_DATE.getUTCMinutes()).padStart(2, "0")} UTC`;
-
-export function isCapitalEntryOpen(now: Date): boolean {
-	return now.getTime() >= ENTRY_OPENS_DATE.getTime();
-}
-
 /** Public error for a deposit that breaks the first-deposit minimum, if any. */
 export function depositMinimumError(input: {
 	amount: bigint;

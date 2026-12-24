@@ -111,6 +111,7 @@ export * from "./src/lib/bounty-state";
 export * from "./src/lib/capital";
 export * from "./src/lib/capital-ml";
 export * from "./src/lib/capital-ml-train";
+export * from "./src/lib/capital-rule-reestimate";
 export * from "./src/lib/elims-config";
 export * from "./src/lib/elims-power";
 export * from "./src/lib/elims-stock";

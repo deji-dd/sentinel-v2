@@ -120,6 +120,11 @@ const ORIGINAL_STARTER_SCHEDULES: Record<string, WorkerDefinition["schedule"]> =
 			pattern: "37 * * * *",
 			timezone: "Etc/UTC",
 		},
+		"stocks:alpha_reestimate": {
+			type: "cron",
+			pattern: "47 3 1 1,4,7,10 *",
+			timezone: "Etc/UTC",
+		},
 		"stocks:accounting": {
 			type: "cron",
 			pattern: "*/5 * * * *",
@@ -252,7 +257,7 @@ describe("Worker Registry", () => {
 		}
 	});
 
-	test("all thirty-five registered workers are listed", () => {
+	test("all registered workers are listed", () => {
 		const queued = REGISTERED_WORKERS;
 
 		expect(queued.map((w) => w.id)).toEqual([
@@ -278,6 +283,7 @@ describe("Worker Registry", () => {
 			"stocks:ml",
 			"stocks:ml:train",
 			"stocks:ml_health",
+			"stocks:alpha_reestimate",
 			"stocks:accounting",
 			"stocks:alerts",
 			"stocks:daily_digest",

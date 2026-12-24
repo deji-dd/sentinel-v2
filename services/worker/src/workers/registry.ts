@@ -302,6 +302,24 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 		schedule: { type: "cron", pattern: "37 * * * *", timezone: "Etc/UTC" },
 	},
 	{
+		id: "stocks:alpha_reestimate",
+		lane: "slow",
+		// Quarterly on the first of Jan/Apr/Jul/Oct. bootRun gives missed-cron
+		// catch-up; the handler self-guards on the latest estimate's age, so a
+		// restart cannot re-run or re-apply inside the same quarter.
+		scheduleSource: "bullmq",
+		description:
+			"Quarterly re-estimation of the reversal alpha thresholds, with a conservative both-window gate and an audited auto-apply",
+		schedule: {
+			type: "cron",
+			pattern: "47 3 1 1,4,7,10 *",
+			timezone: "Etc/UTC",
+		},
+		timeoutMs: 20 * 60_000,
+		minInitialDelayMs: 10 * 60_000,
+		bootRun: true,
+	},
+	{
 		id: "stocks:accounting",
 		lane: "standard",
 		// WP3 wave 2 (5-minute plain cron): prod duration evidence

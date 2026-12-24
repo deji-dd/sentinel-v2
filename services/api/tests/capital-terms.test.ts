@@ -21,12 +21,11 @@ const input: CapitalTermsInput = {
 };
 
 describe("capital risks and terms image", () => {
-	test("renders the live fees, entry date and limits from its input", () => {
+	test("renders the live fees, open entry and limits from its input", () => {
 		const svg = renderCapitalTermsSvg(input);
 		expect(svg).toContain("Risks &amp; Terms");
-		expect(svg).toContain(
-			"NEW INVESTOR ENTRY OPENS 1 JANUARY 2027 AT 00:00 UTC",
-		);
+		expect(svg).toContain("New investor entry is open.");
+		expect(svg).not.toContain("1 JANUARY 2027");
 		expect(svg).toContain("$1,000,000,000");
 		expect(svg).toContain("daily 25% / weekly 15% / monthly 5%");
 		expect(svg).toContain("Withdrawal fee: 10% of profit");
@@ -41,15 +40,6 @@ describe("capital risks and terms image", () => {
 		expect(svg).not.toContain("existing investors can top up");
 		expect(svg).not.toContain("permitted by Torn");
 		expect(svg).toContain("Only invest money you can afford to lose.");
-	});
-
-	test("switches to 'entry is open' after the entry date", () => {
-		const svg = renderCapitalTermsSvg({
-			...input,
-			asOfIso: "2027-01-01T00:00:00.000Z",
-		});
-		expect(svg).toContain("New investor entry is open.");
-		expect(svg).not.toContain("NEW INVESTOR ENTRY OPENS");
 	});
 
 	test("reflects changed fees and exit fee automatically", () => {

@@ -176,13 +176,11 @@ async function resolveCounterpartyName(
 	return cached?.name?.trim() || null;
 }
 
-async function createUnmatchedPaymentIssue(input: {
-	kind: "unmatched_deposit" | "unmatched_payout";
+async function createUnmatchedPayoutIssue(input: {
 	logId: string;
 	amount: string;
 	counterpartyTornId: number | null;
 	message: string | null;
-	direction: "send" | "receive";
 }): Promise<void> {
 	const existing = await db
 		.select({ id: capitalReconciliationIssues.id })
@@ -204,16 +202,11 @@ async function createUnmatchedPaymentIssue(input: {
 		? (counterpartyName ?? `Torn #${input.counterpartyTornId}`)
 		: "an unknown counterparty";
 	const detail =
-		`${input.direction === "receive" ? "Received" : "Sent"} ${amount} ${
-			input.direction === "receive" ? "from" : "to"
-		} ${counterpartyLabel}. ${input.message ?? ""}`.trim();
+		`Sent ${amount} to ${counterpartyLabel}. ${input.message ?? ""}`.trim();
 	const issue = await createCapitalIssue({
 		book: "live",
-		kind: input.kind,
-		title:
-			input.kind === "unmatched_deposit"
-				? "Unmatched incoming payment"
-				: "Unmatched outgoing payment",
+		kind: "unmatched_payout",
+		title: "Unmatched outgoing payment",
 		detail,
 		amount: input.amount,
 		details: {
@@ -301,14 +294,11 @@ async function processMoneyEvent(
 		if (!intent) return;
 		if (event.direction === "receive" && intent.kind === "deposit") {
 			if (!intent.investorId) {
-				await createUnmatchedPaymentIssue({
-					kind: "unmatched_deposit",
-					logId: sourceLogId,
-					amount: event.amountRaw,
-					counterpartyTornId: event.counterpartyTornId,
-					message: event.message,
-					direction: event.direction,
-				});
+				// Deposits are recorded manually from the desk. An incoming
+				// transfer with no linked investor is not an exception to chase.
+				logger.warn(
+					`Ignoring incoming payment ${sourceLogId}: deposit intent ${intent.id} has no investor.`,
+				);
 				return;
 			}
 			await depositFromIntent({
@@ -344,8 +334,12 @@ async function processMoneyEvent(
 		return;
 	}
 
-	// No intent: only bother the owner when the counterparty is already known
-	// to the fund. Personal transfers to strangers are not the fund's business.
+	// Deposits are entered manually from the desk, so an unmatched incoming
+	// transfer is expected noise. Only outgoing payments can be an exception.
+	if (event.direction === "receive") return;
+
+	// No intent: only bother the owner when an outgoing payment went to a
+	// counterparty already known to the fund.
 	const knownInvestor = event.counterpartyTornId
 		? await db
 				.select({ id: capitalInvestors.id })
@@ -372,14 +366,11 @@ async function processMoneyEvent(
 		: [];
 	if (knownInvestor.length === 0 && knownContact.length === 0) return;
 
-	await createUnmatchedPaymentIssue({
-		kind:
-			event.direction === "receive" ? "unmatched_deposit" : "unmatched_payout",
+	await createUnmatchedPayoutIssue({
 		logId: sourceLogId,
 		amount: event.amountRaw,
 		counterpartyTornId: event.counterpartyTornId,
 		message: event.message,
-		direction: event.direction,
 	});
 }
 

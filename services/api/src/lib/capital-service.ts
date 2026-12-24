@@ -76,7 +76,6 @@ import {
 import {
 	allocateValue,
 	cagrFromParPct,
-	CAPITAL_ENTRY_OPENS_AT_ISO,
 	CAPITAL_SIZING,
 	capitalDaysBetween,
 	computeDeposit,
@@ -1515,7 +1514,6 @@ export async function getCapitalPublicOverview(
 			},
 		],
 		withdrawalPerformanceFeeBps: config.withdrawalPerformanceFeeBps,
-		entryOpensAtIso: CAPITAL_ENTRY_OPENS_AT_ISO,
 		warnings:
 			book === "paper"
 				? ["Simulated paper results — no real funds are managed in this book."]
@@ -2037,8 +2035,8 @@ export async function createDepositLot(input: {
 				)
 				.limit(1);
 			const isOperator = investor.kind === "operator";
-			// The 1 January entry date is public-facing only: the operator records
-			// deposits from the desk at any time, including a new investor's first.
+			// There is no dated entry gate: the desk records deposits at any
+			// time, including a new investor's first.
 			const minimumError = depositMinimumError({
 				amount,
 				hasPriorLot: Boolean(priorLot),

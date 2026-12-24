@@ -1353,8 +1353,8 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 					)
 					.limit(1);
 				const isOperator = investor?.kind === "operator";
-				// The 1 January entry date is public-facing only: the operator can
-				// create a deposit intent for any investor at any time.
+				// There is no dated entry gate: the operator can create a deposit
+				// intent for any investor at any time.
 				const minimumError = depositMinimumError({
 					amount: parseMoney(body.expectedAmount),
 					hasPriorLot: Boolean(priorLot),

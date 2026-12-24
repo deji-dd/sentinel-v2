@@ -11,12 +11,8 @@ import {
 	STORAGE_KEYS,
 } from "../config";
 import {
-	buildFundDecisions,
 	effectiveAnnualYieldPct,
-	type FundDecisionRow,
-	type FundDecisions,
 	fundHurdleFrom,
-	THIN_EDGE_PTS,
 } from "../lib/stock-benchmark";
 import type {
 	BlastedStocksFund,
@@ -201,7 +197,7 @@ export class StocksTab {
 	private syncing = false;
 	private lastFetchedAt = 0;
 	private errorMessage: string | null = null;
-	/** Blasted Stocks' CAGR, record length and live fees; the only fund data. */
+	/** Blasted Stocks' public unit-price CAGR; the only fund data. */
 	private fund: BlastedStocksFund | null = null;
 	private fundError: string | null = null;
 	private fundSettled = false;
@@ -258,9 +254,9 @@ export class StocksTab {
 	}
 
 	/**
-	 * Loads the fund's public CAGR, record length and live fee schedule for the
-	 * BB comparison. Everything else about Blasted Stocks stays on its website.
-	 * A failure here must never take the personal portfolio down with it.
+	 * Loads the fund's public unit-price CAGR for the BB comparison. Everything
+	 * else about Blasted Stocks stays on its website. A failure here must never
+	 * take the personal portfolio down with it.
 	 */
 	private async fetchFund(): Promise<void> {
 		try {
@@ -367,7 +363,6 @@ export class StocksTab {
 		this.container.innerHTML = `
 			${this.renderToolbar(portfolio)}
 			${this.renderKpis(portfolio)}
-			${this.renderFundDecisions(portfolio)}
 			${this.renderHoldings(portfolio)}
 			${this.renderBlocks(portfolio)}
 			${this.renderWarnings(portfolio)}
@@ -547,180 +542,6 @@ export class StocksTab {
 			label: `${best.acronym} pays in ${best.daysUntil} day${best.daysUntil === 1 ? "" : "s"}.`,
 			ready: false,
 		};
-	}
-
-	// ── BB or Blasted Stocks? ───────────────────────────────────────────────
-
-	private renderFundDecisions(portfolio: StockPortfolioResponse): string {
-		const decisions = buildFundDecisions(portfolio, this.fund);
-		if (!decisions) {
-			const message = this.fundSettled
-				? (this.fundError ??
-					"Blasted Stocks CAGR or fee schedule unavailable, so no fund comparison is shown.")
-				: "Loading the Blasted Stocks fund CAGR…";
-			return `
-				<div class="weekly-table-card" style="margin-top: 14px;">
-					<div class="stock-catalog-note" style="padding: 12px;">${escapeHtml(message)}</div>
-				</div>
-			`;
-		}
-
-		const hurdle = decisions.hurdle;
-		const all = decisions.liquidateAll;
-		const days =
-			hurdle.daysRunning === null
-				? "record length unknown"
-				: `${hurdle.daysRunning}-day record`;
-		const allCall =
-			all.verdict === "hold"
-				? "KEEP ALL"
-				: all.verdict === "sell"
-					? "SELL ALL → FUND"
-					: "—";
-		const allTone =
-			all.verdict === "hold"
-				? "profit-pos"
-				: all.verdict === "sell"
-					? "profit-neg"
-					: "";
-		const allEdge =
-			all.edgePts === null
-				? "—"
-				: `${all.edgePts >= 0 ? "+" : ""}${formatDecimal(all.edgePts, 1)} pts`;
-		const allEffective =
-			all.effectiveYieldPct === null
-				? "—"
-				: `${formatDecimal(all.effectiveYieldPct, 1)}%`;
-		const allSimple =
-			all.simpleYieldPct === null
-				? ""
-				: `<span class="stock-cell-sub">${formatDecimal(all.simpleYieldPct, 1)}% simple</span>`;
-		const itemsNote =
-			decisions.itemValueSharePct !== null && decisions.itemValueSharePct > 0
-				? ` Item-market pricing carries ${formatDecimal(decisions.itemValueSharePct, 1)}% of book value.`
-				: "";
-		const coverageNote =
-			all.coveragePct !== null && all.coveragePct < 99.5
-				? ` Only ${formatDecimal(all.coveragePct, 0)}% of book value has priced income; the whole-book call covers that priced part only.`
-				: "";
-		const verdictText =
-			all.verdict === "hold"
-				? `Sell everything into the fund? <strong class="profit-pos">No — ${allCall}.</strong> The whole book's value-weighted effective yield is <strong>${allEffective}</strong> against the fund's <strong>${formatDecimal(hurdle.cagrPct, 1)}%</strong> gross CAGR (${allEdge}).`
-				: all.verdict === "sell"
-					? `Sell everything into the fund? <strong class="profit-neg">${allCall}.</strong> The whole book's value-weighted effective yield is <strong>${allEffective}</strong> against the fund's <strong>${formatDecimal(hurdle.cagrPct, 1)}%</strong> gross CAGR (${allEdge}).`
-					: "The whole book has no priced income to compare with the fund.";
-
-		const heldRows = decisions.held.length
-			? `<tr class="stock-rec-section"><td colspan="6">Held blocks — sell or hold</td></tr>${decisions.held
-					.map((row) => this.renderFundDecisionRow(row))
-					.join("")}`
-			: `<tr class="stock-rec-section"><td colspan="6">Held blocks — none with priced income</td></tr>`;
-		const nextRows = decisions.next.length
-			? `<tr class="stock-rec-section"><td colspan="6">Next buy — buy the block or send the cash to the fund</td></tr>${decisions.next
-					.map((row) => this.renderFundDecisionRow(row))
-					.join("")}`
-			: `<tr class="stock-rec-section"><td colspan="6">Next buy — no priced block is actionable</td></tr>`;
-
-		return `
-			<div class="weekly-table-card stock-rec-card" style="margin-top: 14px;">
-				<div class="weekly-paginator">
-					<div class="paginator-title">
-						<span>BB or Blasted Stocks?</span>
-						<span class="paginator-range">
-							fund CAGR ${formatDecimal(hurdle.cagrPct, 1)}% · ${escapeHtml(days)}
-						</span>
-					</div>
-				</div>
-				<div class="stock-rec-verdict">${verdictText}</div>
-				<div class="stock-rec-verdict-sub">
-					Fund hurdle: <strong>${formatDecimal(hurdle.cagrPct, 1)}% gross unit-price CAGR</strong>.
-					Operator lots are fee-free; fees from other investors are reinvested into your fee lot,
-					so the CAGR is the return on the money you would add — and fee income is upside. ${escapeHtml(days)}.${coverageNote}${itemsNote}
-				</div>
-				<div class="weekly-table-scroll">
-					<table class="company-ledger-table stock-table stock-rec-table">
-						<thead>
-							<tr>
-								<th class="text-left">Call</th>
-								<th class="text-left">Block</th>
-								<th class="text-right" title="Held blocks: current value at today's price. Next buys: the full block cost, not just the cash still outstanding.">Money</th>
-								<th class="text-right" title="Income for one block over a year, at today's payout valuation.">Income/yr</th>
-								<th class="text-right" title="Effective annual return: the simple income yield compounded at its payout frequency. Small print: simple yield before reinvestment.">BB eff.</th>
-								<th class="text-right" title="BB effective yield minus the fund's gross CAGR. Positive means the BB wins.">Edge</th>
-							</tr>
-						</thead>
-						<tbody>
-							${heldRows}
-							${nextRows}
-							<tr class="stock-rec-total">
-								<td class="text-left"><span class="stock-rec-call ${allTone}">${allCall}</span></td>
-								<td class="text-left">Whole book<span class="stock-cell-sub">value-weighted held blocks</span></td>
-								<td class="td-num">${formatMoney(all.capital)}</td>
-								<td class="td-num">${formatMoney(all.annualIncome)}</td>
-								<td class="td-num">${allEffective}${allSimple}</td>
-								<td class="td-num ${allTone}">${allEdge}</td>
-							</tr>
-						</tbody>
-					</table>
-				</div>
-				<div class="stock-catalog-note">
-					Calls compare the same capital on both sides: current block value for a held block,
-					the full block cost for a next buy. A partial block's shares are only worth something
-					if it is completed, so the comparison does not make them free by using Next-to-Buy.
-					<strong>BB eff.</strong> assumes a payout is reinvested at the same yield; the small
-					print is the simple income yield if you spend it. A call within ${THIN_EDGE_PTS}
-					points of the fund is tagged <strong>thin</strong>. Item and points payouts are
-					valued at today's market price; "tie at X% of mark" is the payout price at which
-					that block would merely match the fund. Unpriced blocks are excluded and cannot clear
-					the comparison.
-				</div>
-			</div>
-		`;
-	}
-
-	private renderFundDecisionRow(row: FundDecisionRow): string {
-		const isPositive = row.verdict === "hold" || row.verdict === "buy";
-		const call =
-			row.verdict === "hold"
-				? "HOLD"
-				: row.verdict === "sell"
-					? "SELL → FUND"
-					: row.verdict === "buy"
-						? "BUY"
-						: "SKIP → FUND";
-		const valuation =
-			row.valuationKind === "cash"
-				? "cash"
-				: row.valuationKind === "item"
-					? "item @ market"
-					: row.valuationKind === "resource"
-						? "points @ market"
-						: row.valuationKind;
-		const floor =
-			row.payoutFloorPct === null
-				? ""
-				: ` · tie at ${formatDecimal(row.payoutFloorPct, 0)}% of mark`;
-		const edgeClass = row.edgePts >= 0 ? "profit-pos" : "profit-neg";
-		const kind = row.kind === "held" ? "held block" : "next buy";
-		const thin = row.isThin
-			? `<span class="stock-chip warn" title="Within ${THIN_EDGE_PTS} points of the fund hurdle — too close to call on these numbers alone.">thin</span>`
-			: "";
-		return `
-			<tr class="stock-rec-row">
-				<td class="text-left"><span class="stock-rec-call ${isPositive ? "profit-pos" : "profit-neg"}">${call}</span>${thin}</td>
-				<td class="text-left">
-					<div class="stock-name">
-						<span class="stock-acronym">${escapeHtml(row.acronym)}</span>
-						<span class="stock-full">${escapeHtml(row.name)}</span>
-					</div>
-					<div class="stock-cell-sub">${kind} ${row.increment} · ${valuation}${floor}</div>
-				</td>
-				<td class="td-num">${formatMoney(row.capital)}</td>
-				<td class="td-num">${formatMoney(row.annualIncome)}</td>
-				<td class="td-num">${formatDecimal(row.effectiveYieldPct, 1)}%<span class="stock-cell-sub">${formatDecimal(row.simpleYieldPct, 1)}% simple</span></td>
-				<td class="td-num ${edgeClass}">${row.edgePts >= 0 ? "+" : ""}${formatDecimal(row.edgePts, 1)} pts</td>
-			</tr>
-		`;
 	}
 
 	// ── Holdings table ───────────────────────────────────────────────────────
@@ -1311,9 +1132,8 @@ export class StocksTab {
 					? dash("No priceable Est. yield to compare.")
 					: dash(
 							this.fundSettled
-								? (this.fundError ??
-										"Blasted Stocks CAGR or fee schedule unavailable.")
-								: "Loading Blasted Stocks fund hurdle…",
+								? (this.fundError ?? "Blasted Stocks CAGR unavailable.")
+								: "Loading Blasted Stocks fund CAGR…",
 						);
 
 		return `

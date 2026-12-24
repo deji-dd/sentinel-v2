@@ -1068,6 +1068,49 @@ export const capitalMlHealth = pgTable(
 export type CapitalMlHealthRow = typeof capitalMlHealth.$inferSelect;
 export type NewCapitalMlHealthRow = typeof capitalMlHealth.$inferInsert;
 
+/**
+ * One immutable quarterly (or boot-catch-up) re-estimation of the
+ * deterministic reversal alpha. Stores both the incumbent's two-window result
+ * and the full pre-registered candidate grid, so every applied config change
+ * (or the decision to leave it alone) is auditable/reproducible.
+ */
+export const capitalRuleReestimates = pgTable(
+	"capital_rule_reestimates",
+	{
+		id: text("id")
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		createdAt,
+		book: text("book").notNull(),
+		/** Newest daily candle the estimate was computed on. */
+		asOf: timestamp("as_of", { withTimezone: true, mode: "date" }).notNull(),
+		/** `applied` | `held` | `insufficient_data`. */
+		decision: text("decision").notNull(),
+		applied: boolean("applied").default(false).notNull(),
+		/** The winning candidate's label/patch, when one passed the gates. */
+		winner: jsonb("winner").$type<Record<string, unknown> | null>(),
+		patch: jsonb("patch").$type<Record<string, unknown> | null>(),
+		incumbent: jsonb("incumbent").$type<Record<string, unknown>>().notNull(),
+		candidates: jsonb("candidates")
+			.$type<Record<string, unknown>[]>()
+			.default([])
+			.notNull(),
+		decayed: boolean("decayed").default(false).notNull(),
+		reasons: jsonb("reasons").$type<string[]>().default([]).notNull(),
+	},
+	(table) => [
+		index("capital_rule_reestimates_book_created_idx").on(
+			table.book,
+			table.createdAt,
+		),
+	],
+);
+
+export type CapitalRuleReestimateRow =
+	typeof capitalRuleReestimates.$inferSelect;
+export type NewCapitalRuleReestimateRow =
+	typeof capitalRuleReestimates.$inferInsert;
+
 export const capitalMlPredictions = pgTable(
 	"capital_ml_predictions",
 	{

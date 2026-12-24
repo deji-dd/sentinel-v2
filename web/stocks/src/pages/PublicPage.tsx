@@ -199,15 +199,6 @@ function BookOverview({ book }: { book: Book }) {
 				</div>
 			) : null}
 
-			{data &&
-			book === "live" &&
-			data.entryOpensAtIso &&
-			Date.now() < Date.parse(data.entryOpensAtIso) ? (
-				<div className="mb-4 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm text-primary">
-					New investor entry opens {tctDate(data.entryOpensAtIso)} at 00:00 UTC.
-				</div>
-			) : null}
-
 			{data && book === "live" ? (
 				<p className="mb-4 text-xs text-muted-foreground">
 					{showDollars

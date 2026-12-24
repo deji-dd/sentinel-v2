@@ -45,21 +45,22 @@ reproducible from that public series; the scripts were scratch work, not committ
 
 The data, signal and shadow-ML layers are implemented; live ML ranking is not.
 
-| Item                                                                  | Status                                              |
-| --------------------------------------------------------------------- | --------------------------------------------------- |
-| `signal_mode` per book, default `reversal`                            | done — migration `0076`                             |
-| Reversal score (stretch + shares flow + risk) and mean-reversion exit | done — `capital-signals.ts`, tested                 |
-| Reversal uses **daily** bars; momentum keeps hourly                   | done — the engine builds both feature maps          |
-| 1-minute candle collection from the 60s poll                          | done                                                |
-| One-time history backfill with Torn-anchor validation                 | done — `bun run stocks:backfill`                    |
-| Audit reports per-interval readiness                                  | done — `bun run capital:ml:audit`                   |
-| Dataset builder + triple-barrier labels                               | done — `bun run capital:ml:train`                   |
-| Logistic meta-label, purged 5-fold walk-forward, Platt calibration    | done — holdout AUC ~0.57 under label v2 (see notes) |
-| Baselines, full metric set, bootstrap CIs, deflated Sharpe, PBO       | done — `bun run capital:ml:train`                   |
-| Immutable experiment records (`capital_ml_runs`)                      | done — migration `0086`                             |
-| Shadow predictions + outcome scoring                                  | done — `stocks:ml` worker                           |
-| Automatic retrain (boot + every 30 days, shadow activation only)      | done — `stocks:ml:train` worker                     |
-| Capped deployment (`ml_enabled`)                                      | not enabled — the first model ties the rule         |
+| Item                                                                   | Status                                              |
+| ---------------------------------------------------------------------- | --------------------------------------------------- |
+| `signal_mode` per book, default `reversal`                             | done — migration `0076`                             |
+| Reversal score (stretch + shares flow + risk) and mean-reversion exit  | done — `capital-signals.ts`, tested                 |
+| Reversal uses **daily** bars; momentum keeps hourly                    | done — the engine builds both feature maps          |
+| 1-minute candle collection from the 60s poll                           | done                                                |
+| One-time history backfill with Torn-anchor validation                  | done — `bun run stocks:backfill`                    |
+| Audit reports per-interval readiness                                   | done — `bun run capital:ml:audit`                   |
+| Dataset builder + triple-barrier labels                                | done — `bun run capital:ml:train`                   |
+| Logistic meta-label, purged 5-fold walk-forward, Platt calibration     | done — holdout AUC ~0.57 under label v2 (see notes) |
+| Baselines, full metric set, bootstrap CIs, deflated Sharpe, PBO        | done — `bun run capital:ml:train`                   |
+| Immutable experiment records (`capital_ml_runs`)                       | done — migration `0086`                             |
+| Shadow predictions + outcome scoring                                   | done — `stocks:ml` worker                           |
+| Automatic retrain (boot + every 30 days, shadow activation only)       | done — `stocks:ml:train` worker                     |
+| Automatic quarterly alpha re-estimation + guarded threshold auto-apply | done — `stocks:alpha_reestimate` worker             |
+| Capped deployment (`ml_enabled`)                                       | not enabled — the first model ties the rule         |
 
 The engine still runs the same risk overlay (stops, trailing, scale-out, drawdown
 halts, reserve, position caps); only the entry score and the thesis exit change
@@ -571,17 +572,17 @@ breach; monthly or quarterly retrain, never online learning.
 
 ## 6. Risks and failure modes
 
-| Risk                      | Why it matters here                                                              | Mitigation                                                                        |
-| ------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| **Game algorithm change** | The edge is a property of Torn's price process. A patch can remove it overnight. | Monitor rolling IC; kill switch; retrain on a fixed cadence.                      |
-| **Third-party data**      | tornsy can change, rate-limit, or vanish.                                        | Own the series; use tornsy only at ingest; validate against Torn anchors.         |
-| **Execution lag**         | Signals are evaluated on a minute cadence but the desk is manual.                | Simulate 1–5 min delay; measure live slippage from fills.                         |
-| **Price impact**          | No order book or volume data; the fund's own flow moves the price.               | Cap position size vs market cap; measure impact from `capital_fills`.             |
-| **Overfitting**           | 35 assets, 5.5 years, many candidate features.                                   | Purged walk-forward, pre-registration, deflated Sharpe, one holdout.              |
-| **Decaying edge**         | CAGR fell 61% → 35% → 18% across sub-periods.                                    | Re-estimate quarterly; do not extrapolate the early sample.                       |
-| **Regime shift**          | A future Torn update or real-world event changes the process.                    | Drift monitoring; retrain; cash is a valid position.                              |
-| **Model risk**            | A confident model overrides a risk limit.                                        | The overlay always wins; model can only adjust or veto.                           |
-| **Data discontinuity**    | Splits/merges or missed polls create fake returns.                               | Corporate-action adjustment; gap-aware features; never forward-fill long outages. |
+| Risk                      | Why it matters here                                                              | Mitigation                                                                                                     |
+| ------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| **Game algorithm change** | The edge is a property of Torn's price process. A patch can remove it overnight. | Monitor rolling IC; kill switch; retrain on a fixed cadence.                                                   |
+| **Third-party data**      | tornsy can change, rate-limit, or vanish.                                        | Own the series; use tornsy only at ingest; validate against Torn anchors.                                      |
+| **Execution lag**         | Signals are evaluated on a minute cadence but the desk is manual.                | Simulate 1–5 min delay; measure live slippage from fills.                                                      |
+| **Price impact**          | No order book or volume data; the fund's own flow moves the price.               | Cap position size vs market cap; measure impact from `capital_fills`.                                          |
+| **Overfitting**           | 35 assets, 5.5 years, many candidate features.                                   | Purged walk-forward, pre-registration, deflated Sharpe, one holdout.                                           |
+| **Decaying edge**         | CAGR fell 61% → 35% → 18% across sub-periods.                                    | `stocks:alpha_reestimate` re-estimates quarterly with guarded auto-apply; do not extrapolate the early sample. |
+| **Regime shift**          | A future Torn update or real-world event changes the process.                    | Drift monitoring; retrain; cash is a valid position.                                                           |
+| **Model risk**            | A confident model overrides a risk limit.                                        | The overlay always wins; model can only adjust or veto.                                                        |
+| **Data discontinuity**    | Splits/merges or missed polls create fake returns.                               | Corporate-action adjustment; gap-aware features; never forward-fill long outages.                              |
 
 ---
 

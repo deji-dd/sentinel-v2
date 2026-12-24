@@ -11,6 +11,7 @@ import {
 	runStockAlertsCycle,
 	runStockDailyDigest,
 } from "./handlers/stocks/alerts.handler";
+import { runCapitalAlphaReestimate } from "./handlers/stocks/alpha-reestimate.handler";
 import { runStockEngineCycle } from "./handlers/stocks/engine.handler";
 import { runStockHistorySeed } from "./handlers/stocks/history.handler";
 import { runCapitalMlHealthCycles } from "./handlers/stocks/ml-health.handler";
@@ -66,6 +67,7 @@ export const HANDLERS: Record<string, JobHandler> = {
 	"personal:reference_sync": runPersonalReferenceCycle,
 	"personal:state": runPersonalStateCycle,
 	"stocks:accounting": runStockAccountingCycle,
+	"stocks:alpha_reestimate": runCapitalAlphaReestimate,
 	"stocks:alerts": runStockAlertsCycle,
 	"stocks:daily_digest": async () => {
 		await runStockDailyDigest();

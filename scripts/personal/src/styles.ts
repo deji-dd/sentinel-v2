@@ -1446,54 +1446,6 @@ tr:hover td {
 	padding: 0 12px 10px;
 }
 
-/* ─── BB vs Blasted Stocks recommendation ─── */
-
-.stock-rec-verdict {
-	padding: 10px 12px 0;
-	font-size: 12.5px;
-	line-height: 1.5;
-	color: #e2e8f0;
-}
-
-.stock-rec-verdict-sub {
-	padding: 4px 12px 10px;
-	font-size: 10.5px;
-	line-height: 1.5;
-	color: #94a3b8;
-}
-
-.stock-rec-table {
-	min-width: 640px;
-}
-
-.stock-rec-call {
-	display: inline-block;
-	font-size: 10px;
-	font-weight: 800;
-	letter-spacing: 0.35px;
-	white-space: nowrap;
-}
-
-.stock-rec-row .stock-chip {
-	margin-left: 4px;
-}
-
-.stock-rec-section td {
-	padding: 6px 10px 4px;
-	font-size: 9.5px;
-	font-weight: 700;
-	letter-spacing: 0.45px;
-	text-transform: uppercase;
-	color: #94a3b8;
-	background: rgba(15, 23, 42, 0.45);
-}
-
-.stock-rec-total td {
-	background: rgba(15, 23, 42, 0.85);
-	border-top: 1px solid #475569;
-	font-weight: 700;
-}
-
 .stock-benefit-cell {
 	white-space: normal;
 	font-size: 11px;

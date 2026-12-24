@@ -2,17 +2,13 @@
  * Shareable risks & terms image for Blasted Stocks.
  *
  * The content is rendered on the server from the live fund configuration, so
- * the fee schedule, withdrawal fee, exit fee, deposit minimum and entry date
- * cannot drift from what the API actually charges. Served at /terms.svg and
+ * the fee schedule, withdrawal fee, exit fee and deposit minimum cannot drift
+ * from what the API actually charges; entry is always shown open. Served at /terms.svg and
  * /terms.png on the stocks host (canonical paths under /v2/capital/public).
  */
 import { Resvg } from "@resvg/resvg-js";
 import { getCapitalConfig } from "@sentinel/database";
-import {
-	CAPITAL_ENTRY_OPENS_AT_LABEL,
-	CAPITAL_MIN_INITIAL_DEPOSIT,
-	isCapitalEntryOpen,
-} from "@sentinel/utils";
+import { CAPITAL_MIN_INITIAL_DEPOSIT } from "@sentinel/utils";
 
 import { escapeXml } from "./capital-card";
 import {
@@ -100,8 +96,6 @@ function termsWordmarkMarkup(displayName: string, top: number): string {
 }
 
 export function renderCapitalTermsSvg(input: CapitalTermsInput): string {
-	const now = new Date(input.asOfIso);
-	const entryOpen = isCapitalEntryOpen(now);
 	const minDeposit = Number(CAPITAL_MIN_INITIAL_DEPOSIT).toLocaleString(
 		"en-US",
 	);
@@ -199,9 +193,7 @@ export function renderCapitalTermsSvg(input: CapitalTermsInput): string {
 
 	// Entry banner
 	y += 22;
-	const entryText = entryOpen
-		? "New investor entry is open."
-		: `NEW INVESTOR ENTRY OPENS ${CAPITAL_ENTRY_OPENS_AT_LABEL.toUpperCase()}`;
+	const entryText = "New investor entry is open.";
 	const entryLines = wrapText(entryText, 100);
 	const entryHeight = entryLines.length * 24 + 24;
 	parts.push(
