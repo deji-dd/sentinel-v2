@@ -15,14 +15,14 @@ import {
 	QUEUE_ADMIN_PATH,
 	resolveRequestHost,
 } from "../src/routes/queue-admin";
+import { createTestSessionCookie } from "./helpers/test-session";
 
 /**
  * Auth-gate and read-only-guard coverage for the Bull Board mount.
  *
- * Sessions come from the real demo-login flow against the isolated test
- * database (same pattern as chain-config.test.ts); the queues are fakes,
- * so these tests never touch Redis. Usernames are unique to this suite
- * because demo-login does not update the role of an existing user.
+ * Sessions are DB-backed fixtures (see helpers/test-session.ts) created
+ * against the isolated test database; the queues are fakes, so these tests
+ * never touch Redis. (`POST /v2/auth/demo-login` was removed — audit C1.)
  */
 
 interface FakeJobState {
@@ -132,15 +132,8 @@ function fakeQueue(jobs: FakeJob[]) {
 }
 
 async function loginCookie(username: string, role: string): Promise<string> {
-	const res = await app.handle(
-		new Request("http://localhost/v2/auth/demo-login", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ username, role }),
-		}),
-	);
-	expect(res.status).toBe(200);
-	return res.headers.get("set-cookie") ?? "";
+	// demo-login was removed (audit C1); mint a DB-backed session fixture.
+	return createTestSessionCookie(username, role);
 }
 
 describe("queue-admin request allowlist (pure)", () => {
@@ -287,8 +280,8 @@ describe("Bull Board mount auth gate", () => {
 	});
 
 	afterAll(() => {
-		// Fakes are in-memory; sessions/users are left in the test DB like
-		// the other demo-login suites (unique usernames above).
+		// Fakes are in-memory; the DB-backed session fixtures stay in the
+		// isolated test database like the other API suites.
 	});
 
 	function handle(path: string, init: RequestInit = {}): Promise<Response> {

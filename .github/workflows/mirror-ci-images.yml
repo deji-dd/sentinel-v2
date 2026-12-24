@@ -32,20 +32,30 @@ on:
         required: false
         default: false
 
+# Least privilege at workflow level. Only the mirror job needs packages: write
+# to push images into GHCR.
 permissions:
   contents: read
-  packages: write
+
+# One mirror run at a time so two runs cannot race on the same GHCR tags.
+concurrency:
+  group: mirror-ci-images
+  cancel-in-progress: false
 
 jobs:
   mirror:
     name: Mirror images to GHCR
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     env:
       BUILDKIT_IMAGE: moby/buildkit:buildx-stable-1
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check the Dockerfile pins the requested version
         run: |
@@ -74,7 +84,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

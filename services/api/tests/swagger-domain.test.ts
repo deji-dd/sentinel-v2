@@ -150,7 +150,10 @@ describe("Swagger Domain-Scoped Documentation", () => {
 		expect(allPaths.some((p) => p.startsWith("/v2/tt"))).toBe(true);
 		expect(allPaths.some((p) => p.startsWith("/v2/guilds"))).toBe(true);
 		expect(allPaths.some((p) => p.startsWith("/v2/system"))).toBe(true);
-		expect(allPaths.some((p) => p.startsWith("/pond"))).toBe(true);
+		// Audit H2 / C1: /pond is disabled by default and demo-login is gone,
+		// so neither may appear in the default route inventory.
+		expect(allPaths.some((p) => p.startsWith("/pond"))).toBe(false);
+		expect(allPaths.some((p) => p.includes("/demo-login"))).toBe(false);
 		expect(allPaths.length).toBeGreaterThan(50);
 	});
 

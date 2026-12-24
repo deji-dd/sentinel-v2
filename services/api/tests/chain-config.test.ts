@@ -4,6 +4,7 @@ import { db, eq, subversiveChainConfigs } from "@sentinel/database";
 import { DEFAULT_SUBVERSIVE_CHAIN_CONFIG } from "@sentinel/schemas";
 
 import { app } from "../src/app";
+import { createTestSessionCookie } from "./helpers/test-session";
 
 /**
  * Route-level coverage for the per-faction chain monitor settings.
@@ -16,15 +17,8 @@ const FACTION_ID = 27312;
 const ENDPOINT = "/v2/subversive/chain-config";
 
 async function adminCookie(): Promise<string> {
-	const res = await app.handle(
-		new Request("http://localhost/v2/auth/demo-login", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ username: "chain_admin", role: "admin" }),
-		}),
-	);
-	expect(res.status).toBe(200);
-	return res.headers.get("set-cookie") ?? "";
+	// demo-login was removed (audit C1); mint a DB-backed session fixture.
+	return createTestSessionCookie("chain_admin", "admin");
 }
 
 async function cleanup(): Promise<void> {

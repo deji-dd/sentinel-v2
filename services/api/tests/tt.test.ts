@@ -12,6 +12,7 @@ import {
 } from "@sentinel/database";
 
 import { app } from "../src/app";
+import { createTestSessionCookie } from "./helpers/test-session";
 
 describe("Elysia API Server - TT-Selector Routes", () => {
 	beforeAll(async () => {
@@ -132,18 +133,9 @@ describe("Elysia API Server - TT-Selector Routes", () => {
 		expect(res.status).toBe(401);
 	});
 
-	it("Performs complete map CRUD cycle with demo session login", async () => {
-		// 1. Log in via demo-login
-		const loginRes = await app.handle(
-			new Request("http://localhost:3000/v2/auth/demo-login", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ username: "tt_test_commander" }),
-			}),
-		);
-
-		expect(loginRes.status).toBe(200);
-		const cookieHeader = loginRes.headers.get("set-cookie") ?? "";
+	it("Performs complete map CRUD cycle with a DB-backed session", async () => {
+		// 1. Mint a real session (demo-login was removed — audit C1)
+		const cookieHeader = await createTestSessionCookie("tt_test_commander");
 		expect(cookieHeader).toContain("session=");
 
 		const sessionCookie = cookieHeader.split(";")[0] ?? "";

@@ -1,6 +1,8 @@
 import swagger from "@elysiajs/swagger";
 import { Elysia } from "elysia";
 
+import { env } from "./config/env";
+import { type AuthUser, resolveAuthSession } from "./middleware/auth";
 import { clientContextPlugin } from "./middleware/client-context";
 import { corsPlugin, isAllowedOrigin } from "./middleware/cors";
 import { requestLoggerPlugin } from "./middleware/request-logger";
@@ -9,7 +11,6 @@ import { swaggerDomainFilterPlugin } from "./middleware/swagger-domain-filter";
 import { cardRoutes } from "./routes/card";
 import { forumSigRoutes } from "./routes/forum-sig";
 import { healthRoutes } from "./routes/health";
-import { pondRoutes } from "./routes/pond";
 import {
 	createQueueAdminRoutes,
 	isQueueAdminEnabled,
@@ -22,13 +23,48 @@ import { wsCapitalRoutes } from "./routes/ws-capital";
 import { wsElimsTournamentRoutes } from "./routes/ws-elims-tournament";
 import { wsSubversiveWarRoutes } from "./routes/ws-subversive-war";
 
-export const app = new Elysia()
-	.use(corsPlugin)
-	.use(clientContextPlugin)
-	.use(requestLoggerPlugin)
-	.use(swaggerDomainFilterPlugin)
-	.use(
-		swagger({
+/**
+ * Swagger/OpenAPI (audit M7) exposes the full route inventory. It stays
+ * available in development and test, but production serves it only when
+ * explicitly opted in with SWAGGER_ENABLED=true (e.g. behind Cloudflare
+ * Access on the internal swagger host).
+ */
+export function isSwaggerEnabled(): boolean {
+	return (
+		process.env.SWAGGER_ENABLED === "true" || env.NODE_ENV !== "production"
+	);
+}
+
+/**
+ * Resolves the caller's Sentinel session for the public-roster aliases below
+ * so the roster handler can redact Discord IDs for anonymous callers. Unlike
+ * authPlugin this is only paid on the handful of roster requests.
+ */
+async function resolveRosterUser(request: Request): Promise<AuthUser | null> {
+	const header = request.headers.get("cookie");
+	if (!header) return null;
+
+	let token: string | undefined;
+	for (const part of header.split(";")) {
+		const separator = part.indexOf("=");
+		if (separator === -1) continue;
+		if (part.slice(0, separator).trim() !== "session") continue;
+		const raw = part.slice(separator + 1).trim();
+		try {
+			token = decodeURIComponent(raw);
+		} catch {
+			token = raw;
+		}
+		break;
+	}
+
+	if (!token) return null;
+	const resolved = await resolveAuthSession(token);
+	return resolved.user;
+}
+
+const swaggerPlugin = isSwaggerEnabled()
+	? swagger({
 			documentation: {
 				info: {
 					title: "Sentinel V2 API Documentation",
@@ -37,38 +73,56 @@ export const app = new Elysia()
 						"Scalable backend API serving Sentinel V2 UIs and automation services.",
 				},
 			},
-		}),
-	)
+		})
+	: (new Elysia() as unknown as ReturnType<typeof swagger>);
+
+const app = new Elysia()
+	.use(corsPlugin)
+	.use(clientContextPlugin)
+	.use(requestLoggerPlugin)
+	.use(swaggerDomainFilterPlugin)
+	.use(swaggerPlugin)
 	.use(healthRoutes)
 	.use(wsCapitalRoutes)
 	.use(wsElimsTournamentRoutes)
 	.use(wsSubversiveWarRoutes)
-	.use(pondRoutes)
 	.use(v2Routes)
 	.use(v1Routes)
-	.get("/users", async ({ query, set }) => {
+	.get("/users", async ({ query, set, request }) => {
 		set.headers["access-control-allow-origin"] = "*";
 		set.headers["access-control-allow-methods"] = "GET, OPTIONS";
 		set.headers["access-control-allow-headers"] = "*";
-		return await fetchElimsUsers(query as Record<string, string | undefined>);
+		return await fetchElimsUsers(
+			query as Record<string, string | undefined>,
+			await resolveRosterUser(request),
+		);
 	})
-	.get("/api/users", async ({ query, set }) => {
+	.get("/api/users", async ({ query, set, request }) => {
 		set.headers["access-control-allow-origin"] = "*";
 		set.headers["access-control-allow-methods"] = "GET, OPTIONS";
 		set.headers["access-control-allow-headers"] = "*";
-		return await fetchElimsUsers(query as Record<string, string | undefined>);
+		return await fetchElimsUsers(
+			query as Record<string, string | undefined>,
+			await resolveRosterUser(request),
+		);
 	})
-	.get("/v2/elims/users", async ({ query, set }) => {
+	.get("/v2/elims/users", async ({ query, set, request }) => {
 		set.headers["access-control-allow-origin"] = "*";
 		set.headers["access-control-allow-methods"] = "GET, OPTIONS";
 		set.headers["access-control-allow-headers"] = "*";
-		return await fetchElimsUsers(query as Record<string, string | undefined>);
+		return await fetchElimsUsers(
+			query as Record<string, string | undefined>,
+			await resolveRosterUser(request),
+		);
 	})
-	.get("/api/elims/users", async ({ query, set }) => {
+	.get("/api/elims/users", async ({ query, set, request }) => {
 		set.headers["access-control-allow-origin"] = "*";
 		set.headers["access-control-allow-methods"] = "GET, OPTIONS";
 		set.headers["access-control-allow-headers"] = "*";
-		return await fetchElimsUsers(query as Record<string, string | undefined>);
+		return await fetchElimsUsers(
+			query as Record<string, string | undefined>,
+			await resolveRosterUser(request),
+		);
 	});
 
 // Bull Board queue administration at /admin/queues. Only mounted when
@@ -123,4 +177,5 @@ app.use(staticSpaPlugin).onError(({ code, error, set, request }) => {
 	};
 });
 
+export { app };
 export type App = typeof app;

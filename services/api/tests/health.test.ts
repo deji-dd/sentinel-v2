@@ -11,6 +11,7 @@ import {
 import * as queueModule from "@sentinel/queue";
 
 import { app } from "../src/app";
+import { createTestSessionCookie } from "./helpers/test-session";
 
 describe("Elysia API Server - Health & In-House Session Auth", () => {
 	// The health route surfaces per-queue job counts from Redis; stub every
@@ -198,28 +199,14 @@ describe("Elysia API Server - Health & In-House Session Auth", () => {
 		expect(response.status).toBe(404);
 	});
 
-	it("performs full in-house database session lifecycle (login -> me -> logout)", async () => {
-		// 1. Login via /v2/auth/demo-login
-		const loginResponse = await app.handle(
-			new Request("http://localhost/v2/auth/demo-login", {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({
-					username: "test_sentinel_admin",
-					role: "admin",
-				}),
-			}),
+	it("performs full in-house database session lifecycle (session -> me -> logout)", async () => {
+		// 1. Mint a real DB-backed session fixture. demo-login was removed
+		// (audit C1), so no HTTP login endpoint exists any more.
+		const cookieHeader = await createTestSessionCookie(
+			"test_sentinel_admin",
+			"admin",
 		);
-
-		expect(loginResponse.status).toBe(200);
-
-		const setCookie = loginResponse.headers.get("set-cookie");
-		expect(setCookie).not.toBeNull();
-		expect(setCookie).toContain("session=");
-
-		const cookieHeader = setCookie?.split(";")[0] ?? "";
+		expect(cookieHeader).toContain("session=");
 
 		// 2. Fetch /me with session cookie
 		const meResponse = await app.handle(

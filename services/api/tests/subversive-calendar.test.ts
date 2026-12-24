@@ -29,6 +29,7 @@ import {
 	UPCOMING_WINDOW_DAYS,
 } from "../src/lib/subversive-calendar";
 import { pastEventError } from "../src/routes/v2/subversive";
+import { createTestSessionCookie } from "./helpers/test-session";
 
 /**
  * Coverage for the Subversive / Torn calendar.
@@ -64,16 +65,8 @@ async function seedRankedWar(): Promise<void> {
 }
 
 async function adminCookie(): Promise<string> {
-	const res = await app.handle(
-		new Request("http://localhost/v2/auth/demo-login", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ username: "calendar_admin", role: "admin" }),
-		}),
-	);
-
-	expect(res.status).toBe(200);
-	return res.headers.get("set-cookie") ?? "";
+	// demo-login was removed (audit C1); mint a DB-backed session fixture.
+	return createTestSessionCookie("calendar_admin", "admin");
 }
 
 async function cleanup(): Promise<void> {

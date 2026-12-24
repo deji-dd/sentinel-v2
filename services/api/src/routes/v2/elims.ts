@@ -59,8 +59,10 @@ import {
 } from "../../lib/bot-events";
 import { fetchDiscordApi, getBotGuilds } from "../../lib/discord-auth";
 import { getElimsAttackMatrixSnapshot } from "../../lib/elims-attack-stats";
+import { anonymousRosterId } from "../../lib/roster-privacy";
 import { notifySchedulerForceRun } from "../../lib/service-client";
-import { authPlugin } from "../../middleware/auth";
+import { authPlugin, type AuthUser } from "../../middleware/auth";
+import { isTrustedMutationOrigin } from "../../middleware/cors";
 
 interface DiscordGuild {
 	id: string;
@@ -229,7 +231,7 @@ export interface ElimsUsersQuery {
 	fresh?: string;
 }
 
-interface ElimsCachedUser {
+export interface ElimsCachedUser {
 	id: number | string;
 	name: string;
 	tornId: number | null;
@@ -241,9 +243,27 @@ interface ElimsCachedUser {
 /** Sixty-second memo of the combined elims roster. */
 const elimsUsersCache = new TtlMemo<ElimsCachedUser[]>({ ttlMs: 60_000 });
 
+/**
+ * Only a signed-in caller may bypass the 60s roster memo (`?fresh=true`).
+ * Anonymous `fresh=true` used to trigger up to five 1000-member Discord REST
+ * pages per request (audit M6 amplification).
+ */
+export function shouldBypassElimsUsersCache(
+	query: ElimsUsersQuery,
+	user: AuthUser | null = null,
+): boolean {
+	return user !== null && query.fresh === "true";
+}
+
 export async function fetchElimsUsers(
 	query: ElimsUsersQuery = {},
+	user: AuthUser | null = null,
 ): Promise<ElimsUserItem[]> {
+	// The roster is public but its Discord identifiers are not. A signed-in
+	// caller (valid session) gets the full legacy shape; anonymous callers get
+	// the redacted view below. `?fresh=true` triggers up to five 1000-member
+	// Discord REST pages, so only authenticated callers may bypass the memo.
+	const authenticated = user !== null;
 	const [existing] = await db
 		.select()
 		.from(systemStates)
@@ -255,7 +275,7 @@ export async function fetchElimsUsers(
 		return [];
 	}
 
-	const bypassCache = query.fresh === "true";
+	const bypassCache = shouldBypassElimsUsersCache(query, user);
 	let rawUsers = bypassCache ? null : (elimsUsersCache.get() ?? null);
 
 	if (!rawUsers) {
@@ -414,30 +434,41 @@ export async function fetchElimsUsers(
 		rawUsers = combined;
 	}
 
-	const type = query.type?.toLowerCase();
-	const isStrict = query.strict === "true";
+	return formatElimsUsers(rawUsers, {
+		type: query.type,
+		isStrict: query.strict === "true",
+		authenticated,
+	});
+}
 
-	if (type === "discord") {
-		return rawUsers.map((u) => ({
-			id: u.discordId,
-			name: u.discordName,
-			...(isStrict
-				? {}
-				: {
-						tornId: u.tornId,
-						tornName: u.tornName,
-						discordId: u.discordId,
-						discordName: u.discordName,
-					}),
-		}));
-	}
+export interface ElimsUsersViewOptions {
+	type?: string;
+	isStrict?: boolean;
+	authenticated?: boolean;
+}
 
-	if (type === "torn") {
-		return rawUsers
-			.filter((u) => u.tornId !== null)
-			.map((u) => ({
-				id: u.tornId as number,
-				name: u.tornName ?? u.name,
+/**
+ * Shapes a roster snapshot for the caller.
+ *
+ * - Authenticated callers: legacy full shape (including Discord fields).
+ * - Anonymous callers (audit M6): Discord ids/names are omitted. Rows with a
+ *   Torn id keep their Torn id; rows without one expose a keyed opaque
+ *   pseudonym from `anonymousRosterId` so clients still get a stable key.
+ *   `type=discord` returns those pseudonyms as `id` — never the real id.
+ */
+export function formatElimsUsers(
+	rawUsers: ElimsCachedUser[],
+	options: ElimsUsersViewOptions = {},
+): ElimsUserItem[] {
+	const type = options.type?.toLowerCase();
+	const isStrict = options.isStrict === true;
+	const authenticated = options.authenticated === true;
+
+	if (authenticated) {
+		if (type === "discord") {
+			return rawUsers.map((u) => ({
+				id: u.discordId,
+				name: u.discordName,
 				...(isStrict
 					? {}
 					: {
@@ -447,29 +478,134 @@ export async function fetchElimsUsers(
 							discordName: u.discordName,
 						}),
 			}));
+		}
+
+		if (type === "torn") {
+			return rawUsers
+				.filter((u) => u.tornId !== null)
+				.map((u) => ({
+					id: u.tornId as number,
+					name: u.tornName ?? u.name,
+					...(isStrict
+						? {}
+						: {
+								tornId: u.tornId,
+								tornName: u.tornName,
+								discordId: u.discordId,
+								discordName: u.discordName,
+							}),
+				}));
+		}
+
+		if (isStrict) {
+			return rawUsers.map((u) => ({
+				id: u.id,
+				name: u.name,
+			}));
+		}
+
+		return rawUsers;
+	}
+
+	// ── Anonymous view: no Discord identifiers anywhere ─────────────────────
+	const idFor = (u: ElimsCachedUser): number | string =>
+		u.tornId !== null ? u.tornId : anonymousRosterId(u.discordId);
+
+	if (type === "discord") {
+		return rawUsers.map((u) => ({
+			id: anonymousRosterId(u.discordId),
+			name: u.discordName,
+			...(isStrict ? {} : { tornId: u.tornId, tornName: u.tornName }),
+		}));
+	}
+
+	if (type === "torn") {
+		return rawUsers
+			.filter((u) => u.tornId !== null)
+			.map((u) => ({
+				id: u.tornId as number,
+				name: u.tornName ?? u.name,
+				...(isStrict ? {} : { tornId: u.tornId, tornName: u.tornName }),
+			}));
 	}
 
 	if (isStrict) {
 		return rawUsers.map((u) => ({
-			id: u.id,
+			id: idFor(u),
 			name: u.name,
 		}));
 	}
 
-	return rawUsers;
+	return rawUsers.map((u) => ({
+		id: idFor(u),
+		name: u.name,
+		tornId: u.tornId,
+		tornName: u.tornName,
+	}));
+}
+
+/**
+ * Reads the caller's Discord OAuth access token for the owner-only
+ * "available guilds" lookup. Prefers the HttpOnly `discord_access` cookie
+ * (audit M2) and falls back to the legacy JS-readable `discord_meta` JSON so
+ * pre-change sessions keep working until re-login.
+ */
+export function readDiscordUserAccessToken(cookie: unknown): string | null {
+	const bag = cookie as Record<string, { value?: unknown } | undefined>;
+	const access = bag.discord_access?.value;
+	if (typeof access === "string" && access.length > 0) return access;
+
+	const legacy = bag.discord_meta?.value;
+	if (!legacy) return null;
+	try {
+		const parsed =
+			typeof legacy === "string"
+				? (JSON.parse(legacy) as { accessToken?: unknown })
+				: (legacy as { accessToken?: unknown });
+		return typeof parsed?.accessToken === "string" &&
+			parsed.accessToken.length > 0
+			? parsed.accessToken
+			: null;
+	} catch {
+		return null;
+	}
 }
 
 export const elimsRoutes = new Elysia({ prefix: "/elims" })
 	.use(authPlugin)
+	// Audit M3: CSRF defense for cookie-authenticated mutations. A browser
+	// request carrying the session cookie must also carry a trusted Origin
+	// (this API's own origin or an exact allowlisted dashboard). Bearer /
+	// internal clients without a cookie are unaffected. Applies only to routes
+	// registered after this hook.
+	.onBeforeHandle(({ request, cookie, set }) => {
+		const method = request.method.toUpperCase();
+		if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
+		const sessionCookie = cookie.session?.value;
+		if (typeof sessionCookie !== "string" || sessionCookie.length === 0) {
+			return;
+		}
+		const origin = request.headers.get("origin");
+		if (!isTrustedMutationOrigin(origin, request.url)) {
+			set.status = 403;
+			return { error: "Forbidden: untrusted request origin" };
+		}
+	})
 
 	// ─── GET /v2/elims/users ───────────────────────────────────────────────
 	.get(
 		"/users",
-		async ({ query, set }) => {
-			set.headers["access-control-allow-origin"] = "*";
-			set.headers["access-control-allow-methods"] = "GET, OPTIONS";
-			set.headers["access-control-allow-headers"] = "*";
-			return await fetchElimsUsers(query);
+		async ({ query, set, user, request }) => {
+			// Anonymous callers get the redacted roster (no Discord identifiers)
+			// and cannot force a cache-bypassing Discord fetch. Only set the
+			// public wildcard when there is no browser Origin to negotiate via
+			// the CORS plugin (credentialed requests cannot use `*`).
+			if (!request.headers.get("origin")) {
+				set.headers["access-control-allow-origin"] = "*";
+				set.headers["access-control-allow-methods"] = "GET, OPTIONS";
+				set.headers["access-control-allow-headers"] = "*";
+			}
+			return await fetchElimsUsers(query, user);
 		},
 		{
 			query: t.Object({
@@ -663,19 +799,11 @@ export const elimsRoutes = new Elysia({ prefix: "/elims" })
 				return { guilds: [], botInviteUrl: getBotInviteUrl() };
 			}
 
-			const discordMetaCookie = cookie.discord_meta?.value;
-			let userAccessToken: string | null = null;
-			if (discordMetaCookie) {
-				try {
-					const parsed =
-						typeof discordMetaCookie === "string"
-							? (JSON.parse(discordMetaCookie) as { accessToken?: string })
-							: (discordMetaCookie as { accessToken?: string });
-					userAccessToken = parsed.accessToken ?? null;
-				} catch {
-					// Fallback
-				}
-			}
+			// Audit M2: the Discord access token now lives in the HttpOnly
+			// `discord_access` cookie. Fall back to the legacy `discord_meta`
+			// JSON only for sessions issued before that change, so in-flight
+			// logins keep working until they re-authenticate.
+			const userAccessToken = readDiscordUserAccessToken(cookie);
 
 			const forceFresh = query?.fresh === "true";
 			const [botGuilds, userGuilds] = await Promise.all([

@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { db, eq, guildStockAlertConfigs } from "@sentinel/database";
 
 import { app } from "../src/app";
+import { createTestSessionCookie } from "./helpers/test-session";
 
 /**
  * Route-level coverage for the guild-wide stock alert configuration surface.
  *
- * The happy paths need an admin session, which the dev-only demo login issues; the
+ * The happy paths need an admin session from the DB-backed test helper; the
  * authorisation cases need no session at all. Every write is scoped to one test
  * guild and removed afterwards.
  */
@@ -17,15 +18,8 @@ const OTHER_GUILD_ID = "999888777666555445";
 const ENDPOINT = `/v2/guilds/${GUILD_ID}/stock-alert-config`;
 
 async function adminCookie(): Promise<string> {
-	const res = await app.handle(
-		new Request("http://localhost/v2/auth/demo-login", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ username: "stock_alert_admin", role: "admin" }),
-		}),
-	);
-	expect(res.status).toBe(200);
-	return res.headers.get("set-cookie") ?? "";
+	// demo-login was removed (audit C1); mint a DB-backed session fixture.
+	return createTestSessionCookie("stock_alert_admin", "admin");
 }
 
 async function cleanup(): Promise<void> {
@@ -97,7 +91,11 @@ describe("Guild stock alert configuration routes", () => {
 		const putRes = await app.handle(
 			new Request(`http://localhost${ENDPOINT}`, {
 				method: "PUT",
-				headers: { "Content-Type": "application/json", cookie },
+				headers: {
+					"Content-Type": "application/json",
+					cookie,
+					origin: "http://localhost",
+				},
 				body: JSON.stringify({
 					enabled: true,
 					channelId: "123456789012345678",
@@ -163,7 +161,11 @@ describe("Guild stock alert configuration routes", () => {
 					`http://localhost/v2/guilds/${guildId}/stock-alert-config`,
 					{
 						method: "PUT",
-						headers: { "Content-Type": "application/json", cookie },
+						headers: {
+							"Content-Type": "application/json",
+							cookie,
+							origin: "http://localhost",
+						},
 						body: JSON.stringify({ enabled: true, cooldownMinutes }),
 					},
 				),
@@ -195,7 +197,11 @@ describe("Guild stock alert configuration routes", () => {
 		const res = await app.handle(
 			new Request(`http://localhost${ENDPOINT}`, {
 				method: "PUT",
-				headers: { "Content-Type": "application/json", cookie },
+				headers: {
+					"Content-Type": "application/json",
+					cookie,
+					origin: "http://localhost",
+				},
 				body: JSON.stringify({
 					changeRules: [{ windowMinutes: 7, thresholdPct: 0.5 }],
 				}),
@@ -221,7 +227,11 @@ describe("Guild stock alert configuration routes", () => {
 		const res = await app.handle(
 			new Request(`http://localhost${ENDPOINT}`, {
 				method: "PUT",
-				headers: { "Content-Type": "application/json", cookie },
+				headers: {
+					"Content-Type": "application/json",
+					cookie,
+					origin: "http://localhost",
+				},
 				body: JSON.stringify({ highLowRanges: ["24h", "last_week"] }),
 			}),
 		);
@@ -238,7 +248,11 @@ describe("Guild stock alert configuration routes", () => {
 		const res = await app.handle(
 			new Request(`http://localhost${ENDPOINT}`, {
 				method: "PUT",
-				headers: { "Content-Type": "application/json", cookie },
+				headers: {
+					"Content-Type": "application/json",
+					cookie,
+					origin: "http://localhost",
+				},
 				body: JSON.stringify({
 					changeRules: [{ windowMinutes: 525_600, thresholdPct: 40 }],
 				}),
@@ -257,21 +271,14 @@ describe("Guild stock alert configuration routes", () => {
 	});
 
 	it("blocks a non-admin from triggering a check", async () => {
-		const loginRes = await app.handle(
-			new Request("http://localhost/v2/auth/demo-login", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ username: "stock_alert_user", role: "user" }),
-			}),
-		);
-		const cookie = loginRes.headers.get("set-cookie") ?? "";
+		const cookie = await createTestSessionCookie("stock_alert_user", "user");
 
 		const res = await app.handle(
 			new Request(
 				`http://localhost/v2/guilds/${GUILD_ID}/stock-alerts/run-now`,
 				{
 					method: "POST",
-					headers: { cookie },
+					headers: { cookie, origin: "http://localhost" },
 				},
 			),
 		);

@@ -1,3 +1,4 @@
+import type { DibsRecord } from "@sentinel/schemas";
 import { resolveSubversiveFactionId } from "@sentinel/utils";
 import { Elysia, t } from "elysia";
 
@@ -9,12 +10,37 @@ import {
 import { subversiveWarEventManager } from "../lib/subversive-war-events";
 import { resolveUserSession } from "./v2/subversive-target-finder";
 
+/**
+ * Close code sent to sockets that connect without a valid target-finder
+ * session token (audit H4). The socket is closed in `open` before it is
+ * subscribed or sent any snapshot, so anonymous clients never receive war
+ * state, targets, hospital queue, dibs, or opponent ids.
+ */
+export const WAR_WS_UNAUTHENTICATED_CLOSE_CODE = 4401;
+export const WAR_WS_UNAUTHENTICATED_REASON = "Authentication required";
+
 interface WarSocketClient {
 	send: (msg: unknown) => void;
-	session?: CachedUserSession;
+	/** Always present: only authenticated sessions are subscribed. */
+	session: CachedUserSession;
 }
 
 const activeWarSockets = new Set<WarSocketClient>();
+
+/** Active sockets are always authenticated; scope every payload by session. */
+function sendDibsUpdate(client: WarSocketClient, dibs: DibsRecord[]): void {
+	const factionId = resolveSubversiveFactionId(client.session.factionId);
+	client.send({
+		type: "dibs_update",
+		dibs: dibs.filter(
+			(d) =>
+				(d.factionId ??
+					resolveSubversiveFactionId(client.session.factionId)) === factionId,
+		),
+		dibsRequests: subversiveDibsManager.getRequests(client.session.factionId),
+		timestamp: Date.now(),
+	});
+}
 
 // Set callback so any dibs changes immediately push to all connected userscripts
 subversiveDibsManager.setBroadcastCallback((dibs) => {
@@ -22,21 +48,7 @@ subversiveDibsManager.setBroadcastCallback((dibs) => {
 	if (activeWarSockets.size === 0) return;
 	for (const client of activeWarSockets) {
 		try {
-			client.send({
-				type: "dibs_update",
-				dibs: client.session
-					? dibs.filter(
-							(d) =>
-								(d.factionId ??
-									resolveSubversiveFactionId(client.session?.factionId)) ===
-								resolveSubversiveFactionId(client.session?.factionId),
-						)
-					: dibs,
-				dibsRequests: client.session
-					? subversiveDibsManager.getRequests(client.session.factionId)
-					: subversiveDibsManager.getRequests(),
-				timestamp: Date.now(),
-			});
+			sendDibsUpdate(client, dibs);
 		} catch {
 			activeWarSockets.delete(client);
 		}
@@ -48,8 +60,8 @@ export function broadcastWarUpdate(): void {
 
 	for (const client of activeWarSockets) {
 		try {
-			const factionId = resolveSubversiveFactionId(client.session?.factionId);
-			const attackerBsScore = client.session?.bsScore ?? 0;
+			const factionId = resolveSubversiveFactionId(client.session.factionId);
+			const attackerBsScore = client.session.bsScore ?? 0;
 			const targets = subversiveTargetCache.getAvailableWarTargets({
 				attackerBsScore,
 				factionId,
@@ -83,22 +95,29 @@ export const wsSubversiveWarRoutes = new Elysia().ws("/api/ws/subversive-war", {
 		token: t.Optional(t.String()),
 	}),
 	async open(ws) {
+		// Audit H4: authenticate BEFORE subscribing. A missing or invalid
+		// token closes the socket immediately; no fallback faction snapshot
+		// (the old code fell back to faction 2013 for anonymous clients).
 		const token = ws.data.query.token;
-		let session: CachedUserSession | null = null;
-		if (token) {
-			session = await resolveUserSession(token);
+		const session = token ? await resolveUserSession(token) : null;
+		if (!session || !session.isActive) {
+			ws.close(
+				WAR_WS_UNAUTHENTICATED_CLOSE_CODE,
+				WAR_WS_UNAUTHENTICATED_REASON,
+			);
+			return;
 		}
 
 		const client: WarSocketClient = {
 			send: (msg) => ws.send(msg),
-			session: session ?? undefined,
+			session,
 		};
 		activeWarSockets.add(client);
 		(ws as unknown as { clientRef: WarSocketClient }).clientRef = client;
 
 		// Send immediate initial snapshot scoped to the session's own faction
-		const factionId = resolveSubversiveFactionId(session?.factionId);
-		const attackerBsScore = session?.bsScore ?? 0;
+		const factionId = resolveSubversiveFactionId(session.factionId);
+		const attackerBsScore = session.bsScore ?? 0;
 		const targets = subversiveTargetCache.getAvailableWarTargets({
 			attackerBsScore,
 			factionId,
@@ -141,8 +160,11 @@ export const wsSubversiveWarRoutes = new Elysia().ws("/api/ws/subversive-war", {
 				.clientRef;
 
 			if (msg.type === "auth" && msg.token) {
+				// Re-authentication for an already-authenticated socket; the
+				// socket was authenticated (or closed) in `open`, so this can
+				// never turn an anonymous connection into a subscriber.
 				const session = await resolveUserSession(msg.token);
-				if (client && session) {
+				if (client && session && session.isActive) {
 					client.session = session;
 					const factionId = resolveSubversiveFactionId(session.factionId);
 					const targets = subversiveTargetCache.getAvailableWarTargets({

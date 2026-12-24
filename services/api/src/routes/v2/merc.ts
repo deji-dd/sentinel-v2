@@ -24,12 +24,24 @@ import {
 } from "@sentinel/torn-api";
 import { Elysia, t } from "elysia";
 
+import { env } from "../../config/env";
 import { notifyBotAction } from "../../lib/bot-events";
+import { isInternalBotRequest } from "../../lib/internal-bot-auth";
+import {
+	issueMercControlToken,
+	MERC_CONTROL_COOKIE,
+	MERC_CONTROL_HEADER,
+	MERC_CONTROL_TTL_MS,
+	verifyMercControlToken,
+} from "../../lib/merc-control";
 import { resolveDiscordTornUser } from "../../lib/resolve-discord-torn-user";
 import {
 	requestMercClaimTarget,
 	requestMercReleaseTarget,
 } from "../../lib/service-client";
+import { authPlugin } from "../../middleware/auth";
+import { isTrustedMutationOrigin } from "../../middleware/cors";
+import { verifyGuildAdmin } from "./guilds";
 
 interface ParsedWar {
 	id: number;
@@ -76,7 +88,57 @@ const mercRuleSchema = t.Object({
 	excludedMembers: t.Optional(t.Array(t.Number())),
 });
 
+/**
+ * Session-auth path for contract pause/resume (audit M5): a Sentinel
+ * owner/admin, or someone who is a Discord admin of the contract's guild.
+ * The separate capability token path is verified in the toggle handler.
+ */
+async function canManageMercContract(
+	user: { role?: string; discordId?: string | null } | null | undefined,
+	guildId: string,
+): Promise<boolean> {
+	if (!user) return false;
+	if (user.role === "owner" || user.role === "admin") return true;
+	return verifyGuildAdmin(user, guildId);
+}
+
+type MercControlSource = "header" | "cookie" | "body";
+
+/**
+ * Extracts the scoped control token from header, cookie or body, and remembers
+ * where it came from: a cookie is an ambient browser credential and therefore
+ * needs an Origin check, while an explicit header/body token is not. Query
+ * strings are deliberately not accepted (they leak into access logs/history).
+ */
+function readMercControlToken(
+	headers: unknown,
+	cookie: unknown,
+	body: unknown,
+): { token: string; source: MercControlSource } | null {
+	const headerToken = (headers as Record<string, unknown>)[MERC_CONTROL_HEADER];
+	if (typeof headerToken === "string" && headerToken.length > 0) {
+		return { token: headerToken, source: "header" };
+	}
+
+	const cookieValue = (
+		cookie as Record<string, { value?: unknown } | undefined>
+	)[MERC_CONTROL_COOKIE]?.value;
+	if (typeof cookieValue === "string" && cookieValue.length > 0) {
+		return { token: cookieValue, source: "cookie" };
+	}
+
+	const bodyToken = (body as { controlToken?: unknown } | null | undefined)
+		?.controlToken;
+	if (typeof bodyToken === "string" && bodyToken.length > 0) {
+		return { token: bodyToken, source: "body" };
+	}
+
+	return null;
+}
+
 export const mercRoutes = new Elysia({ prefix: "/merc" })
+	// session derive so the receipt control can also accept an admin login
+	.use(authPlugin)
 	// ─── GET /v2/merc/contract-session ─────────────────────────────────────────
 	.get(
 		"/contract-session",
@@ -568,7 +630,7 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 	// ─── POST /v2/merc/contracts/client ───────────────────────────────────────
 	.post(
 		"/contracts/client",
-		async ({ body, set }) => {
+		async ({ body, set, cookie }) => {
 			const tokenStr = body.token.trim();
 			const tokenRow = await getMercContractToken(tokenStr);
 
@@ -715,11 +777,37 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 
 			const receiptUrl = `${baseUrl}/#/merc/receipt/${contract.id}`;
 
+			// Audit M5: mint a contract-scoped, expiring capability for the
+			// pause/resume control and keep it out of the public receipt URL.
+			// It travels in an HttpOnly cookie for the receipt page (same-site
+			// fetch with credentials) and is returned once so non-browser
+			// automation can send it as X-Merc-Control-Token.
+			const control = issueMercControlToken(contract.id);
+			if (control) {
+				const controlCookie = cookie[MERC_CONTROL_COOKIE];
+				if (controlCookie) {
+					controlCookie.set({
+						value: control.token,
+						httpOnly: true,
+						secure: env.NODE_ENV === "production",
+						sameSite: "lax",
+						path: "/v2/merc",
+						maxAge: Math.floor(MERC_CONTROL_TTL_MS / 1000),
+					});
+				}
+			}
+
 			return {
 				success: true,
 				contractId: contract.id,
 				receiptUrl,
 				contract,
+				...(control
+					? {
+							controlToken: control.token,
+							controlTokenExpiresAt: new Date(control.expiresAt).toISOString(),
+						}
+					: {}),
 			};
 		},
 		{
@@ -880,7 +968,45 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 	// ─── POST /v2/merc/contracts/:contractId/receipt/toggle-pause ─────────────
 	.post(
 		"/contracts/:contractId/receipt/toggle-pause",
-		async ({ params, set }) => {
+		async ({ params, set, headers, cookie, user, body, request }) => {
+			// Audit M5: the contract UUID is NOT a capability for this mutation.
+			// Accept either (a) an admin/owner session or a Discord admin of the
+			// contract's guild, or (b) the scoped, expiring receipt control token
+			// minted for the client when the contract was created.
+			const control = readMercControlToken(headers, cookie, body);
+			const controlToken = control?.token ?? null;
+
+			// CSRF (audit M3): a session cookie or the HttpOnly control cookie is
+			// ambient browser auth, so the mutation must come from a trusted
+			// Origin. Explicit header/body/query tokens do not need this check.
+			if (user || control?.source === "cookie") {
+				if (
+					!isTrustedMutationOrigin(request.headers.get("origin"), request.url)
+				) {
+					set.status = 403;
+					return { error: "Forbidden: untrusted request origin" };
+				}
+			}
+
+			if (!user && !controlToken) {
+				set.status = 401;
+				return {
+					error:
+						"Unauthorized: contract control token or guild admin session required.",
+				};
+			}
+
+			// Reject a bogus token before touching the database (no contract
+			// existence oracle for unauthenticated callers).
+			if (!user && controlToken) {
+				if (!verifyMercControlToken(controlToken, params.contractId)) {
+					set.status = 401;
+					return {
+						error: "Unauthorized: invalid or expired contract control token.",
+					};
+				}
+			}
+
 			const [existingRow] = await db
 				.select()
 				.from(mercContracts)
@@ -893,6 +1019,21 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 			}
 
 			const current = mapRowToMercContract(existingRow);
+
+			const tokenOk =
+				controlToken !== null
+					? verifyMercControlToken(controlToken, current.id)
+					: false;
+			if (!tokenOk) {
+				const sessionOk = await canManageMercContract(user, current.guildId);
+				if (!sessionOk) {
+					set.status = 403;
+					return {
+						error:
+							"Forbidden: guild admin access or a valid contract control token required.",
+					};
+				}
+			}
 			if (current.status !== "active" && current.status !== "paused") {
 				set.status = 400;
 				return {
@@ -961,7 +1102,12 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 	// ─── POST /v2/merc/targets/claim-discord ──────────────────────────────────
 	.post(
 		"/targets/claim-discord",
-		async ({ body, set }) => {
+		async ({ body, headers, set }) => {
+			if (!isInternalBotRequest(headers)) {
+				set.status = 401;
+				return { error: "Unauthorized: internal bot credential required" };
+			}
+
 			const resolved = await resolveDiscordTornUser(body.discordUserId);
 
 			const result = await requestMercClaimTarget(
@@ -1000,7 +1146,12 @@ export const mercRoutes = new Elysia({ prefix: "/merc" })
 	// ─── POST /v2/merc/targets/release-discord ────────────────────────────────
 	.post(
 		"/targets/release-discord",
-		async ({ body, set }) => {
+		async ({ body, headers, set }) => {
+			if (!isInternalBotRequest(headers)) {
+				set.status = 401;
+				return { error: "Unauthorized: internal bot credential required" };
+			}
+
 			const result = await requestMercReleaseTarget(
 				body.contractId,
 				body.targetId,

@@ -536,6 +536,14 @@ class SubversiveTargetCache {
 	// ─── User Session Cache ──────────────────────────────────────────────────
 
 	setUserSession(session: CachedUserSession): void {
+		// Re-authentication mints a new timestamped token. Drop the old
+		// token -> user mapping so the previous token cannot keep resolving
+		// from RAM after rotation (audit M4); the spent token is also rejected
+		// on the DB path once the API-key hash changes.
+		const previous = this.userSessions.get(session.tornId);
+		if (previous?.token && previous.token !== session.token) {
+			this.tokenToUserId.delete(previous.token);
+		}
 		this.userSessions.set(session.tornId, session);
 		if (session.token) {
 			this.tokenToUserId.set(session.token, session.tornId);

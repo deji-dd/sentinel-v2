@@ -18,7 +18,7 @@ services:
     stop_grace_period: 30s
     command: ["bun", "run", "services/api/index.ts"]
     ports:
-      - "${SENTINEL_PORT:-3002}:3002"
+      - "127.0.0.1:${SENTINEL_PORT:-3002}:3002"
     env_file:
       - .env.production
     environment:

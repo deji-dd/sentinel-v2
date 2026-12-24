@@ -4,14 +4,29 @@ import { Elysia } from "elysia";
 import { env } from "../config/env";
 
 /**
- * Browser origins the API answers with credentials.
+ * Exact browser origins the API answers with credentials.
  *
- * Development allows anything. In production the explicit allowlist is
- * extended to the blasted-labs.tech / ayodeji.name.ng family because the
- * session cookie is shared across those subdomains.
+ * Audit M3: the previous policy trusted EVERY `*.blasted-labs.tech` and
+ * `*.ayodeji.name.ng` subdomain with `credentials: true`, alongside a
+ * parent-domain session cookie. A compromised (or user-controlled) sibling
+ * subdomain therefore made credentialed requests with the victim's session.
+ *
+ * There is deliberately no suffix matching here anymore. Production only
+ * accepts the exact origins listed in ALLOWED_ORIGINS (config/env.ts). Local
+ * development additionally allows loopback origins on any port so a local
+ * Vite/web dev server keeps working without opening the production policy.
  */
+const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function isLoopbackDevOrigin(url: URL): boolean {
+	if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+	return LOOPBACK_HOSTNAMES.has(url.hostname);
+}
+
 export function isAllowedOrigin(origin: string): boolean {
-	if (env.NODE_ENV === "development") return true;
+	if (typeof origin !== "string" || origin.length === 0) return false;
+
+	// Exact-match allowlist applies in every environment.
 	if (env.ALLOWED_ORIGINS.includes(origin)) return true;
 
 	let url: URL;
@@ -21,16 +36,43 @@ export function isAllowedOrigin(origin: string): boolean {
 		return false;
 	}
 
-	return (
-		url.hostname === "blasted-labs.tech" ||
-		url.hostname.endsWith(".blasted-labs.tech") ||
-		url.hostname === "ayodeji.name.ng" ||
-		url.hostname.endsWith(".ayodeji.name.ng")
-	);
+	// Normalise: an Origin header must be a bare origin (no path, credentials,
+	// or trailing slash). Reject anything else instead of comparing prefixes.
+	if (url.origin !== origin) return false;
+
+	// Loopback dev servers (any port) are trusted outside production only.
+	if (env.NODE_ENV !== "production" && isLoopbackDevOrigin(url)) return true;
+
+	return false;
 }
 
 /**
- * Scalable CORS plugin supporting multiple UI domains / origins.
+ * CSRF defense for cookie-authenticated mutations (audit M3).
+ *
+ * A browser request that carries the session cookie must also carry an Origin
+ * that is either this API's own origin or an explicitly allowed dashboard
+ * origin. Cross-site form/fetch CSRF sends the attacker's Origin and is
+ * rejected. Requests without a session cookie are unaffected — they cannot
+ * ride a victim's cookie anyway and use bearer/internal credentials instead.
+ */
+export function isTrustedMutationOrigin(
+	origin: string | null | undefined,
+	requestUrl: string,
+): boolean {
+	if (!origin || origin === "null") return false;
+
+	try {
+		const requestOrigin = new URL(requestUrl).origin;
+		if (origin === requestOrigin) return true;
+	} catch {
+		return false;
+	}
+
+	return isAllowedOrigin(origin);
+}
+
+/**
+ * Scalable CORS plugin supporting the exact allowlist above.
  */
 export const corsPlugin = new Elysia({ name: "middleware.cors" }).use(
 	cors({
@@ -46,6 +88,8 @@ export const corsPlugin = new Elysia({ name: "middleware.cors" }).use(
 			"X-Client-App",
 			"X-Requested-With",
 			"X-Api-Key",
+			"X-Internal-Bot-Token",
+			"X-Merc-Control-Token",
 		],
 		exposeHeaders: ["Content-Disposition", "Content-Type"],
 		maxAge: 86400,

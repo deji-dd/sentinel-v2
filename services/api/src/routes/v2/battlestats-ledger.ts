@@ -29,6 +29,11 @@ import { STAT_GAIN_LOG_IDS } from "@sentinel/utils";
 import { Elysia, t } from "elysia";
 
 import { requestBattlestatsLedgerReinitialize } from "../../lib/service-client";
+import {
+	isSystemAdminUser,
+	resolveSessionFromCookie,
+} from "../../middleware/system-admin";
+import { authenticateCrimeLedgerRequest } from "./crime-ledger";
 
 export async function getBattlestatsLedgerStateObject() {
 	const [record] = await db
@@ -178,6 +183,43 @@ export async function getBattlestatsLedgerStateObject() {
 export const battlestatsLedgerRoutes = new Elysia({
 	prefix: "/battlestats-ledger",
 })
+	// `system.ts` mounts this child plugin *before* installing its session
+	// derive and admin `onBeforeHandle`; Elysia only applies lifecycle hooks to
+	// routes registered after them, so the parent guard never covered these
+	// routes. Enforce authorization here, inside the child:
+	//   - a system admin/owner session (same predicate as `system.ts`), or
+	//   - the personal API key the sibling ledgers accept (the userscript
+	//     calls battlestats with `X-Api-Key`, not a session cookie).
+	// Everything else fails closed: 401 without a credential, 403 for an
+	// authenticated non-admin.
+	.onBeforeHandle(async ({ cookie, headers, set }) => {
+		const resolved = await resolveSessionFromCookie(cookie);
+		if (resolved.user && isSystemAdminUser(resolved.user)) return;
+
+		// Require an actual credential before consulting the shared helper: in
+		// test mode `authenticateCrimeLedgerRequest` intentionally allows a
+		// *keyless* request, which must not become an unauthenticated bypass.
+		const hasCredential = Boolean(
+			headers["x-api-key"]?.trim() || headers.authorization?.trim(),
+		);
+		if (hasCredential && (await authenticateCrimeLedgerRequest(headers))) {
+			return;
+		}
+
+		if (resolved.user) {
+			set.status = 403;
+			return {
+				success: false,
+				error: "Forbidden: Admin access required for battlestats ledger.",
+			};
+		}
+
+		set.status = 401;
+		return {
+			success: false,
+			error: "Unauthorized: Admin session or API key required.",
+		};
+	})
 	// GET /v2/system/battlestats-ledger/state
 	.get(
 		"/state",

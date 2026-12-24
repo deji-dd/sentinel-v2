@@ -1,4 +1,4 @@
-import { apiKeys, db, desc, eq, users, userSessions } from "@sentinel/database";
+import { apiKeys, db, desc, eq } from "@sentinel/database";
 import {
 	encryptApiKey,
 	hashApiKey,
@@ -8,7 +8,10 @@ import {
 } from "@sentinel/torn-api";
 import { Elysia, t } from "elysia";
 
-import { env } from "../../config/env";
+import {
+	isSystemAdminUser,
+	resolveSessionFromCookie,
+} from "../../middleware/system-admin";
 import { battlestatsLedgerRoutes } from "./battlestats-ledger";
 import { companyRoutes } from "./company";
 import { crimeLedgerRoutes } from "./crime-ledger";
@@ -29,47 +32,24 @@ export const systemRoutes = new Elysia({ prefix: "/system" })
 	.use(companyRoutes)
 	.use(stocksLedgerRoutes)
 	.derive(async ({ cookie }) => {
-		const sessionToken = cookie.sentinel_session?.value;
-		if (typeof sessionToken !== "string" || !sessionToken) {
-			return {
-				user: null as AuthUser | null,
-			};
-		}
-
-		try {
-			const [result] = await db
-				.select({
-					id: users.id,
-					discordId: users.discordId,
-					tornId: users.tornId,
-					username: users.username,
-					avatar: users.avatar,
-					role: users.role,
-				})
-				.from(userSessions)
-				.innerJoin(users, eq(userSessions.userId, users.id))
-				.where(eq(userSessions.id, sessionToken));
-
-			return {
-				user: (result ?? null) as AuthUser | null,
-			};
-		} catch {
-			return {
-				user: null as AuthUser | null,
-			};
-		}
+		// Login sets the `session` cookie; read it through the shared resolver
+		// (DB-backed, expiry-checked, Discord-owner promotion). A missing or
+		// invalid cookie resolves to `null` and is rejected below.
+		const resolved = await resolveSessionFromCookie(cookie);
+		return {
+			user: (resolved.user ?? null) as AuthUser | null,
+		};
 	})
 	.onBeforeHandle(({ user, set }) => {
-		const isDev =
-			process.env.NODE_ENV === "development" || env.NODE_ENV === "development";
-		if (isDev) return;
+		// Fail closed in every environment: no development bypass.
+		if (!user) {
+			set.status = 401;
+			return {
+				error: "Unauthorized: Admin session required for system management.",
+			};
+		}
 
-		const isAdmin =
-			user?.role === "admin" ||
-			user?.role === "owner" ||
-			(Boolean(env.DISCORD_USER_ID) && user?.discordId === env.DISCORD_USER_ID);
-
-		if (!isAdmin) {
+		if (!isSystemAdminUser(user)) {
 			set.status = 403;
 			return {
 				error: "Forbidden: Admin access required for system management.",

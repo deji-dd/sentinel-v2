@@ -56,6 +56,7 @@ import {
 import { subversiveDibsManager } from "../../lib/dibs-manager";
 import { dibsMessageStore } from "../../lib/dibs-message-store";
 import { fetchDiscordApi, getBotGuilds } from "../../lib/discord-auth";
+import { isInternalBotRequest } from "../../lib/internal-bot-auth";
 import { resolveDiscordTornUser } from "../../lib/resolve-discord-torn-user";
 import {
 	RwChannelConflictError,
@@ -2005,7 +2006,12 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 	// ─── POST /api/v2/subversive/dibs/request-discord ─────────────────────────
 	.post(
 		"/dibs/request-discord",
-		async ({ body, set }) => {
+		async ({ body, headers, set }) => {
+			if (!isInternalBotRequest(headers)) {
+				set.status = 401;
+				return { error: "Unauthorized: internal bot credential required" };
+			}
+
 			const resolved = await resolveDiscordTornUser(body.discordUserId);
 			if (!resolved) {
 				set.status = 400;
@@ -2047,7 +2053,12 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 	// ─── POST /api/v2/subversive/dibs/request/cancel-discord ──────────────────
 	.post(
 		"/dibs/request/cancel-discord",
-		async ({ body, set }) => {
+		async ({ body, headers, set }) => {
+			if (!isInternalBotRequest(headers)) {
+				set.status = 401;
+				return { error: "Unauthorized: internal bot credential required" };
+			}
+
 			const resolved = await resolveDiscordTornUser(body.discordUserId);
 			const result = await subversiveDibsManager.cancelDibsRequest(
 				{
@@ -2230,7 +2241,12 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 	// ─── POST /api/v1/subversive/dibs/claim-discord ───────────────────────────
 	.post(
 		"/dibs/claim-discord",
-		async ({ body, set }) => {
+		async ({ body, headers, set }) => {
+			if (!isInternalBotRequest(headers)) {
+				set.status = 401;
+				return { error: "Unauthorized: internal bot credential required" };
+			}
+
 			// Resolve player's Torn info via Torn API / verifiedUsers cache
 			const resolved = await resolveDiscordTornUser(body.discordUserId);
 			if (!resolved) {
@@ -2286,7 +2302,12 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 	// ─── POST /api/v1/subversive/dibs/release-discord ─────────────────────────
 	.post(
 		"/dibs/release-discord",
-		async ({ body, set }) => {
+		async ({ body, headers, set }) => {
+			if (!isInternalBotRequest(headers)) {
+				set.status = 401;
+				return { error: "Unauthorized: internal bot credential required" };
+			}
+
 			const resolved = await resolveDiscordTornUser(body.discordUserId);
 			const result = await subversiveDibsManager.releaseDibs(
 				body.targetId,
@@ -2319,7 +2340,12 @@ export const subversiveRoutes = new Elysia({ prefix: "/subversive" })
 	// ─── POST /api/v1/subversive/dibs/record-message ──────────────────────────
 	.post(
 		"/dibs/record-message",
-		async ({ body }) => {
+		async ({ body, headers, set }) => {
+			if (!isInternalBotRequest(headers)) {
+				set.status = 401;
+				return { error: "Unauthorized: internal bot credential required" };
+			}
+
 			subversiveDibsManager.recordDiscordMessage(
 				body.targetId,
 				body.channelId,

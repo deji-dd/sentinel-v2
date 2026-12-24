@@ -1,12 +1,32 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 
 import { app } from "../src/app";
 import * as schedulerIpc from "../src/lib/service-client";
+import {
+	cleanupTestSessions,
+	createTestSession,
+	type TestSession,
+} from "./helpers/test-session";
+
+const STATE_URL = "http://localhost/v2/system/battlestats-ledger/state";
+const RECONCILE_URL = "http://localhost/v2/system/battlestats-ledger/reconcile";
 
 describe("Elysia API Server - Battlestats Ledger Routes", () => {
+	let adminSession: TestSession;
+	let userSession: TestSession;
+
+	beforeAll(async () => {
+		adminSession = await createTestSession("battlestats_admin", "admin");
+		userSession = await createTestSession("battlestats_user", "user");
+	});
+
+	afterAll(async () => {
+		await cleanupTestSessions([adminSession, userSession]);
+	});
+
 	it("GET /v2/system/battlestats-ledger/state returns state object", async () => {
 		const response = await app.handle(
-			new Request("http://localhost/v2/system/battlestats-ledger/state"),
+			new Request(STATE_URL, { headers: { cookie: adminSession.cookie } }),
 		);
 
 		expect(response.status).toBe(200);
@@ -19,6 +39,7 @@ describe("Elysia API Server - Battlestats Ledger Routes", () => {
 		const response = await app.handle(
 			new Request(
 				"http://localhost/v2/system/battlestats-ledger/logs?page=1&pageSize=10",
+				{ headers: { cookie: adminSession.cookie } },
 			),
 		);
 
@@ -42,6 +63,7 @@ describe("Elysia API Server - Battlestats Ledger Routes", () => {
 		const response = await app.handle(
 			new Request(
 				"http://localhost/v2/system/battlestats-ledger/logs?from=2026-01-01&to=2026-12-31&page=1&pageSize=5",
+				{ headers: { cookie: adminSession.cookie } },
 			),
 		);
 
@@ -60,6 +82,7 @@ describe("Elysia API Server - Battlestats Ledger Routes", () => {
 		const response = await app.handle(
 			new Request(
 				"http://localhost/v2/system/battlestats-ledger/analytics?days=30",
+				{ headers: { cookie: adminSession.cookie } },
 			),
 		);
 
@@ -111,8 +134,9 @@ describe("Elysia API Server - Battlestats Ledger Routes", () => {
 		).mockResolvedValue(true);
 
 		const response = await app.handle(
-			new Request("http://localhost/v2/system/battlestats-ledger/reconcile", {
+			new Request(RECONCILE_URL, {
 				method: "POST",
+				headers: { cookie: adminSession.cookie },
 			}),
 		);
 
@@ -124,5 +148,102 @@ describe("Elysia API Server - Battlestats Ledger Routes", () => {
 		expect(result.success).toBe(true);
 		expect(spy).toHaveBeenCalled();
 		spy.mockRestore();
+	});
+
+	// --- Authorization regressions (audit H3) -------------------------------
+
+	it("rejects unauthenticated reads with 401", async () => {
+		for (const path of [
+			"/v2/system/battlestats-ledger/state",
+			"/v2/system/battlestats-ledger/logs",
+			"/v2/system/battlestats-ledger/analytics",
+			"/v2/system/battlestats-ledger/efficiency-data",
+			"/v2/system/battlestats-ledger/preferences",
+		]) {
+			const response = await app.handle(new Request(`http://localhost${path}`));
+			expect(response.status).toBe(401);
+		}
+	});
+
+	it("rejects unauthenticated writes with 401 before touching the scheduler or preferences", async () => {
+		const spy = spyOn(
+			schedulerIpc,
+			"requestBattlestatsLedgerReinitialize",
+		).mockResolvedValue(true);
+
+		const reconcile = await app.handle(
+			new Request(RECONCILE_URL, { method: "POST" }),
+		);
+		expect(reconcile.status).toBe(401);
+		expect(spy).not.toHaveBeenCalled();
+
+		const preferences = await app.handle(
+			new Request("http://localhost/v2/system/battlestats-ledger/preferences", {
+				method: "PUT",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ratioType: "hank", mainStat: "strength" }),
+			}),
+		);
+		expect(preferences.status).toBe(401);
+
+		spy.mockRestore();
+	});
+
+	it("rejects an authenticated non-admin session with 403", async () => {
+		const read = await app.handle(
+			new Request(STATE_URL, { headers: { cookie: userSession.cookie } }),
+		);
+		expect(read.status).toBe(403);
+
+		const spy = spyOn(
+			schedulerIpc,
+			"requestBattlestatsLedgerReinitialize",
+		).mockResolvedValue(true);
+		const write = await app.handle(
+			new Request(RECONCILE_URL, {
+				method: "POST",
+				headers: { cookie: userSession.cookie },
+			}),
+		);
+		expect(write.status).toBe(403);
+		expect(spy).not.toHaveBeenCalled();
+		spy.mockRestore();
+	});
+
+	it("rejects an invalid API key with 401", async () => {
+		const response = await app.handle(
+			new Request(STATE_URL, {
+				headers: { "x-api-key": "definitely-not-a-valid-personal-key" },
+			}),
+		);
+		expect(response.status).toBe(401);
+	});
+
+	it("still accepts the personal API key the sibling ledgers accept", async () => {
+		const previous = process.env.PERSONAL_API_KEY;
+		process.env.PERSONAL_API_KEY = "test-battlestats-personal-key";
+		try {
+			const response = await app.handle(
+				new Request(STATE_URL, {
+					headers: { "x-api-key": "test-battlestats-personal-key" },
+				}),
+			);
+			expect(response.status).toBe(200);
+		} finally {
+			if (previous === undefined) {
+				delete process.env.PERSONAL_API_KEY;
+			} else {
+				process.env.PERSONAL_API_KEY = previous;
+			}
+		}
+	});
+
+	it("does not regress the sibling ledgers' own guards", async () => {
+		const response = await app.handle(
+			new Request("http://localhost/v2/system/stocks-ledger/state", {
+				headers: { "x-api-key": "definitely-not-a-valid-personal-key" },
+			}),
+		);
+		expect(response.status).toBe(401);
 	});
 });

@@ -74,6 +74,8 @@ import {
 	StockAlertConfigError,
 } from "../../lib/stock-alert-config-manager";
 import { authPlugin } from "../../middleware/auth";
+import { isTrustedMutationOrigin } from "../../middleware/cors";
+import { readDiscordUserAccessToken } from "./elims";
 
 interface DiscordGuild {
 	id: string;
@@ -194,6 +196,37 @@ export async function verifyGuildAdmin(
 }
 
 /**
+ * Request guard for the guild-scoped handlers that were missed by the original
+ * `verifyGuildAdmin` pass (verification logs, monitoring, reaction roles,
+ * territories and faction mappings).
+ *
+ * Returns a response body to send when the caller cannot manage the guild, or
+ * `null` when the handler may continue. Unauthenticated callers get 401;
+ * authenticated callers who are not an owner/admin/Discord guild admin get 403
+ * (matching the sibling guild handlers).
+ */
+async function guardGuildAdmin(
+	user: { role?: string; discordId?: string | null } | null | undefined,
+	guildId: string,
+	set: { status?: number | string },
+): Promise<never | null> {
+	if (!user) {
+		set.status = 401;
+		return { error: "Unauthorized: Authentication is required." } as never;
+	}
+
+	const canManage = await verifyGuildAdmin(user, guildId);
+	if (!canManage) {
+		set.status = 403;
+		return {
+			error: "Forbidden: Administrator access to this server is required.",
+		} as never;
+	}
+
+	return null;
+}
+
+/**
  * One full mini-contract in a contract's ordered rule set. Mode and price are
  * per rule so different target buckets can be bought on different terms.
  */
@@ -250,31 +283,33 @@ function mercRulePayoutSignature(
 
 export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	.use(authPlugin)
+	// Audit M3: CSRF defense for cookie-authenticated guild mutations. Mirrors
+	// elimsRoutes: a browser request carrying the session cookie must also
+	// carry a trusted Origin (this API's own origin or an exact allowlisted
+	// dashboard). Bearer/internal clients without a session cookie are
+	// unaffected. Applies only to routes registered after this hook.
+	.onBeforeHandle(({ request, cookie, set }) => {
+		const method = request.method.toUpperCase();
+		if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
+		const sessionCookie = cookie.session?.value;
+		if (typeof sessionCookie !== "string" || sessionCookie.length === 0) {
+			return;
+		}
+		const origin = request.headers.get("origin");
+		if (!isTrustedMutationOrigin(origin, request.url)) {
+			set.status = 403;
+			return { error: "Forbidden: untrusted request origin" } as never;
+		}
+	})
 	// GET /v2/guilds — list guilds manageable by the current user
 	.get(
 		"/",
 		async ({ cookie, user }) => {
-			const discordMetaCookie = cookie.discord_meta?.value;
-			let userAccessToken: string | null = null;
-
-			if (discordMetaCookie) {
-				try {
-					if (typeof discordMetaCookie === "string") {
-						const parsed = JSON.parse(discordMetaCookie) as {
-							accessToken?: string;
-						};
-						userAccessToken = parsed.accessToken ?? null;
-					} else if (
-						typeof discordMetaCookie === "object" &&
-						discordMetaCookie !== null
-					) {
-						const parsed = discordMetaCookie as { accessToken?: string };
-						userAccessToken = parsed.accessToken ?? null;
-					}
-				} catch {
-					// Fallback to null
-				}
-			}
+			// Audit M2: the Discord access token now lives in the HttpOnly,
+			// host-only `discord_access` cookie. The shared reader prefers it
+			// and still accepts the legacy JS-readable `discord_meta` JSON as
+			// a fallback for sessions issued before the change.
+			const userAccessToken = readDiscordUserAccessToken(cookie);
 
 			const botToken = env.DISCORD_TOKEN;
 			if (!botToken) {
@@ -1482,7 +1517,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// POST /v2/guilds/:guildId/faction-mappings — create faction role mapping
 	.post(
 		"/:guildId/faction-mappings",
-		async ({ params, body, set }) => {
+		async ({ params, body, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			if (!body.factionId || body.factionId <= 0) {
 				set.status = 400;
 				return { error: "Invalid faction ID." };
@@ -1536,7 +1574,25 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// PUT /v2/guilds/:guildId/faction-mappings/:mappingId — update mapping
 	.put(
 		"/:guildId/faction-mappings/:mappingId",
-		async ({ params, body }) => {
+		async ({ params, body, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
+			const [existing] = await db
+				.select({ id: factionRoleMappings.id })
+				.from(factionRoleMappings)
+				.where(
+					and(
+						eq(factionRoleMappings.id, params.mappingId),
+						eq(factionRoleMappings.guildId, params.guildId),
+					),
+				);
+
+			if (!existing) {
+				set.status = 404;
+				return { error: "Faction role mapping not found." };
+			}
+
 			await db
 				.update(factionRoleMappings)
 				.set({
@@ -1550,12 +1606,22 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 					leaderRoleIds: body.leaderRoleIds ?? [],
 					updatedAt: new Date(),
 				})
-				.where(eq(factionRoleMappings.id, params.mappingId));
+				.where(
+					and(
+						eq(factionRoleMappings.id, params.mappingId),
+						eq(factionRoleMappings.guildId, params.guildId),
+					),
+				);
 
 			const [updated] = await db
 				.select()
 				.from(factionRoleMappings)
-				.where(eq(factionRoleMappings.id, params.mappingId));
+				.where(
+					and(
+						eq(factionRoleMappings.id, params.mappingId),
+						eq(factionRoleMappings.guildId, params.guildId),
+					),
+				);
 
 			return { success: true, mapping: updated };
 		},
@@ -1579,10 +1645,24 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// DELETE /v2/guilds/:guildId/faction-mappings/:mappingId — delete mapping
 	.delete(
 		"/:guildId/faction-mappings/:mappingId",
-		async ({ params }) => {
-			await db
+		async ({ params, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
+			const [deleted] = await db
 				.delete(factionRoleMappings)
-				.where(eq(factionRoleMappings.id, params.mappingId));
+				.where(
+					and(
+						eq(factionRoleMappings.id, params.mappingId),
+						eq(factionRoleMappings.guildId, params.guildId),
+					),
+				)
+				.returning({ id: factionRoleMappings.id });
+
+			if (!deleted) {
+				set.status = 404;
+				return { error: "Faction role mapping not found." };
+			}
 
 			return { success: true };
 		},
@@ -1600,7 +1680,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// GET /v2/guilds/:guildId/factions/:factionId — resolve faction details
 	.get(
 		"/:guildId/factions/:factionId",
-		async ({ params, set }) => {
+		async ({ params, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const factionIdNum = Number.parseInt(params.factionId, 10);
 			if (Number.isNaN(factionIdNum) || factionIdNum <= 0) {
 				set.status = 400;
@@ -1726,7 +1809,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// GET /v2/guilds/:guildId/verification-logs — list verification execution history
 	.get(
 		"/:guildId/verification-logs",
-		async ({ params, query }) => {
+		async ({ params, query, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const guildId = params.guildId;
 			const page = Math.max(1, Number(query.page) || 1);
 			const limit = Math.min(100, Math.max(1, Number(query.limit) || 15));
@@ -3062,7 +3148,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// GET /v2/guilds/:guildId/territories — async search territory blueprints from database
 	.get(
 		"/:guildId/territories",
-		async ({ query }) => {
+		async ({ params, query, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const search = (query.q ?? "").trim();
 			const limitNum = query.limit ? Number.parseInt(query.limit, 10) : 20;
 			const maxLimit =
@@ -3113,7 +3202,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// GET /v2/guilds/:guildId/reaction-roles — get reaction role messages & mappings
 	.get(
 		"/:guildId/reaction-roles",
-		async ({ params }) => {
+		async ({ params, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const messages = await db
 				.select()
 				.from(reactionRoleMessages)
@@ -3154,7 +3246,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// POST /v2/guilds/:guildId/reaction-roles — create reaction role message & mappings
 	.post(
 		"/:guildId/reaction-roles",
-		async ({ params, body, set }) => {
+		async ({ params, body, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			if (!body.title.trim()) {
 				set.status = 400;
 				return { error: "Message title cannot be empty." };
@@ -3225,7 +3320,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// PUT /v2/guilds/:guildId/reaction-roles/:messageId — update reaction role message & mappings
 	.put(
 		"/:guildId/reaction-roles/:messageId",
-		async ({ params, body, set }) => {
+		async ({ params, body, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const [existing] = await db
 				.select()
 				.from(reactionRoleMessages)
@@ -3253,7 +3351,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 						: {}),
 					updatedAt: new Date(),
 				})
-				.where(eq(reactionRoleMessages.id, params.messageId));
+				.where(
+					and(
+						eq(reactionRoleMessages.id, params.messageId),
+						eq(reactionRoleMessages.guildId, params.guildId),
+					),
+				);
 
 			if (body.mappings !== undefined) {
 				await db
@@ -3274,7 +3377,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			const [updatedMessage] = await db
 				.select()
 				.from(reactionRoleMessages)
-				.where(eq(reactionRoleMessages.id, params.messageId));
+				.where(
+					and(
+						eq(reactionRoleMessages.id, params.messageId),
+						eq(reactionRoleMessages.guildId, params.guildId),
+					),
+				);
 
 			const updatedMappings = await db
 				.select()
@@ -3318,7 +3426,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// DELETE /v2/guilds/:guildId/reaction-roles/:messageId — delete reaction role message & mappings
 	.delete(
 		"/:guildId/reaction-roles/:messageId",
-		async ({ params, set }) => {
+		async ({ params, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const [existing] = await db
 				.select()
 				.from(reactionRoleMessages)
@@ -3340,7 +3451,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 
 			await db
 				.delete(reactionRoleMessages)
-				.where(eq(reactionRoleMessages.id, params.messageId));
+				.where(
+					and(
+						eq(reactionRoleMessages.id, params.messageId),
+						eq(reactionRoleMessages.guildId, params.guildId),
+					),
+				);
 
 			void syncReactionRoles(params.guildId);
 
@@ -3361,7 +3477,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// GET /v2/guilds/:guildId/monitoring — list monitored factions
 	.get(
 		"/:guildId/monitoring",
-		async ({ params }) => {
+		async ({ params, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const monitored = await db
 				.select()
 				.from(guildMonitoredFactions)
@@ -3382,7 +3501,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// POST /v2/guilds/:guildId/monitoring — add a faction to monitor
 	.post(
 		"/:guildId/monitoring",
-		async ({ params, body, set }) => {
+		async ({ params, body, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			if (!body.factionId || body.factionId <= 0) {
 				set.status = 400;
 				return { error: "Invalid faction ID." };
@@ -3472,7 +3594,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// PATCH /v2/guilds/:guildId/monitoring/:monitorId — update subcategories/channels
 	.patch(
 		"/:guildId/monitoring/:monitorId",
-		async ({ params, body, set }) => {
+		async ({ params, body, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const [existing] = await db
 				.select()
 				.from(guildMonitoredFactions)
@@ -3511,7 +3636,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 			const [updated] = await db
 				.update(guildMonitoredFactions)
 				.set(updates)
-				.where(eq(guildMonitoredFactions.id, params.monitorId))
+				.where(
+					and(
+						eq(guildMonitoredFactions.id, params.monitorId),
+						eq(guildMonitoredFactions.guildId, params.guildId),
+					),
+				)
 				.returning();
 
 			if (updated?.revivesEnabled && updated.revivesChannelId) {
@@ -3539,7 +3669,10 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 	// DELETE /v2/guilds/:guildId/monitoring/:monitorId — delete monitored faction
 	.delete(
 		"/:guildId/monitoring/:monitorId",
-		async ({ params, set }) => {
+		async ({ params, user, set }) => {
+			const denied = await guardGuildAdmin(user, params.guildId, set);
+			if (denied) return denied;
+
 			const [existing] = await db
 				.select()
 				.from(guildMonitoredFactions)
@@ -3557,7 +3690,12 @@ export const guildRoutes = new Elysia({ prefix: "/guilds" })
 
 			await db
 				.delete(guildMonitoredFactions)
-				.where(eq(guildMonitoredFactions.id, params.monitorId));
+				.where(
+					and(
+						eq(guildMonitoredFactions.id, params.monitorId),
+						eq(guildMonitoredFactions.guildId, params.guildId),
+					),
+				);
 
 			return { success: true };
 		},

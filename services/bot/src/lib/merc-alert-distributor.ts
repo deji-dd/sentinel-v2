@@ -32,6 +32,7 @@ import {
 } from "discord.js";
 
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
+import { internalBotHeaders } from "./internal-bot-auth";
 import { logger } from "./logger";
 import { formatTctTimestamp } from "./torn-log-parser";
 
@@ -1397,7 +1398,7 @@ export async function handleMercClaimButton(
 	try {
 		const res = await fetch(`${API_BASE_URL}/v2/merc/targets/claim-discord`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: internalBotHeaders({ "Content-Type": "application/json" }),
 			body: JSON.stringify({
 				contractId,
 				targetId,
@@ -1446,7 +1447,7 @@ export async function handleMercReleaseButton(
 	try {
 		const res = await fetch(`${API_BASE_URL}/v2/merc/targets/release-discord`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: internalBotHeaders({ "Content-Type": "application/json" }),
 			body: JSON.stringify({
 				contractId,
 				targetId,

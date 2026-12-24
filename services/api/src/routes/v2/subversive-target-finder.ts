@@ -1,5 +1,3 @@
-import { createHmac } from "node:crypto";
-
 import {
 	and,
 	db,
@@ -41,6 +39,12 @@ import {
 } from "@sentinel/utils";
 import { type Context, Elysia, t } from "elysia";
 
+import {
+	generateSatfToken,
+	parseSatfToken,
+	SATF_TOKEN_TTL_MS,
+	verifySatfToken,
+} from "../../lib/satf-token";
 import {
 	type CachedUserSession,
 	type CurrentWarInfo,
@@ -234,55 +238,51 @@ function isMemberKeyCoolingDown(apiKey: string): boolean {
 	return isKeyUnavailable(apiKey);
 }
 
-function generateUserToken(tornId: number, apiKeyHash: string): string {
-	// Signing with an empty HMAC key would mint forgeable session
-	// tokens; requireEncryptionKey throws instead (registration already
-	// failed closed at encryptApiKey before reaching this point).
-	const masterKey = requireEncryptionKey();
-	const sig = createHmac("sha256", masterKey)
-		.update(`${tornId}:${apiKeyHash}`)
-		.digest("hex")
-		.slice(0, 32);
-	return `satf_${tornId}_${sig}`;
-}
-
+/**
+ * Resolves a `satf_` bearer token to an active member session.
+ *
+ * Audit M4: the token carries its issuance time and has a hard 30-day
+ * lifetime; expiry is checked both on the RAM fast path and after the DB
+ * lookup. `expiresAt` is anchored to the token, never to "now", so resolving
+ * a session does not extend it. The HMAC still binds the current API-key
+ * hash, so re-enrolling a key or deactivating the member invalidates older
+ * tokens.
+ */
 export async function resolveUserSession(
 	token: string,
 ): Promise<CachedUserSession | null> {
-	let session = subversiveTargetCache.getUserByToken(token);
-	if (session?.isActive) return session;
+	const now = Date.now();
 
-	const match = token.match(/^satf_(\d+)_([a-f0-9]+)$/);
-	if (!match) return null;
+	// Fast path: sessions minted in this process. A cache hit must still
+	// respect expiry and revocation — never return a stale session blindly.
+	const cached = subversiveTargetCache.getUserByToken(token);
+	if (cached) {
+		if (!cached.isActive) return null;
+		if (cached.expiresAt <= now) return null;
+		return cached;
+	}
 
-	const tornId = Number.parseInt(match[1] ?? "", 10);
-	const providedSig = match[2] ?? "";
-	if (!tornId || !providedSig) return null;
+	const parsed = parseSatfToken(token, now);
+	if (!parsed) return null;
 
 	const [userRow] = await db
 		.select()
 		.from(subversiveTargetFinderUsers)
 		.where(
 			and(
-				eq(subversiveTargetFinderUsers.tornId, tornId),
+				eq(subversiveTargetFinderUsers.tornId, parsed.tornId),
 				eq(subversiveTargetFinderUsers.isActive, true),
 			),
 		);
 
 	if (!userRow) return null;
 
-	const masterKey = getEncryptionKey();
-	// Fail closed: with no master key the expected signature would be
-	// computable by anyone, so no session resolves.
-	if (!masterKey) return null;
-	const expectedSig = createHmac("sha256", masterKey)
-		.update(`${tornId}:${userRow.apiKeyHash}`)
-		.digest("hex")
-		.slice(0, 32);
+	// Verify the HMAC (against the member's current apiKeyHash) and the
+	// lifetime together. Fails closed when no master key is configured.
+	const verification = verifySatfToken(token, userRow.apiKeyHash, now);
+	if (!verification.ok) return null;
 
-	if (providedSig !== expectedSig) return null;
-
-	session = {
+	const session: CachedUserSession = {
 		tornId: userRow.tornId,
 		tornName: userRow.tornName,
 		factionId: resolveSubversiveFactionId(userRow.factionId),
@@ -291,7 +291,7 @@ export async function resolveUserSession(
 		bsScore: userRow.bsScore,
 		token,
 		isActive: userRow.isActive,
-		expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+		expiresAt: verification.parsed.expiresAt,
 		statsCachedAt: userRow.statsCachedAt.getTime(),
 		apiKeyEncrypted: userRow.apiKeyEncrypted,
 	};
@@ -426,8 +426,8 @@ export const subversiveTargetFinderRoutes = new Elysia({
 			const masterKey = requireEncryptionKey();
 			const apiKeyEncrypted = encryptApiKey(trimmedKey, masterKey);
 
-			const token = generateUserToken(tornId, apiKeyHash);
 			const now = new Date();
+			const token = generateSatfToken(tornId, apiKeyHash, now.getTime());
 
 			// Persist user in DB
 			await db
@@ -504,7 +504,7 @@ export const subversiveTargetFinderRoutes = new Elysia({
 				bsScore,
 				token,
 				isActive: true,
-				expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+				expiresAt: now.getTime() + SATF_TOKEN_TTL_MS,
 				statsCachedAt: now.getTime(),
 				apiKeyEncrypted,
 			});
@@ -512,6 +512,7 @@ export const subversiveTargetFinderRoutes = new Elysia({
 			return {
 				success: true,
 				token,
+				expiresAt: new Date(now.getTime() + SATF_TOKEN_TTL_MS).toISOString(),
 				user: {
 					tornId,
 					tornName: playerName,

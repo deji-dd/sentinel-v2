@@ -10,9 +10,16 @@ on:
       - "docs/**"
       - ".gitignore"
 
+# Least privilege at workflow level. Only the image build job gets
+# packages: write (to push to GHCR); validation and deploy only read source.
 permissions:
   contents: read
-  packages: write
+
+# Serialize deployments. Never cancel an in-progress deploy: a half-applied
+# migration/recreate is worse than waiting for the current run to finish.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 jobs:
   validate-and-test:
@@ -21,6 +28,7 @@ jobs:
     # preinstalled PostgreSQL 16 (see "Start PostgreSQL" below), so the Ubuntu
     # release is part of the contract, not an incidental detail.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # No `services: postgres` container on purpose. Job-level service images are
     # pulled by the runner's Docker daemon *before* any step runs, so they cannot
     # be authenticated from inside the job, and anonymous Docker Hub pulls are
@@ -48,10 +56,10 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           # Kept in lockstep with the pinned Bun image in the Dockerfile so
           # CI and the runtime image cannot drift apart.
@@ -136,6 +144,10 @@ jobs:
     name: Build & Push Container Image
     needs: validate-and-test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     env:
       # The builder image the docker-container driver boots. Every CI run pulls
       # it fresh on a cold runner, so it is mirrored into GHCR alongside the Bun
@@ -145,13 +157,13 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The registry login has to come before both the buildx setup (whose
       # builder image is pulled on boot) and the mirroring below, so the GHCR
       # pulls are authenticated rather than anonymous.
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -181,14 +193,14 @@ jobs:
           echo "buildkit=${buildkit_mirror}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           # Same image, same tag, relocated to GHCR.
           driver-opts: image=${{ steps.mirrors.outputs.buildkit }}
 
       - name: Extract Docker Metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -196,7 +208,7 @@ jobs:
             type=sha,prefix=sha-,format=short
 
       - name: Build and Push Docker Image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: ./Dockerfile
@@ -211,6 +223,12 @@ jobs:
     name: Deploy to dejis-cloud
     needs: build-and-push
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Gate for required reviewers: create the `production` environment in the
+    # repository settings (Settings -> Environments) and add required
+    # reviewers there. GitHub only enforces protection rules for jobs that
+    # reference the environment.
+    environment: production
     env:
       SERVER_HOST: dejis-cloud
       SERVER_USER: root
@@ -218,18 +236,46 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Resolve immutable image tag
+        id: image
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Connect to Tailscale
-        uses: tailscale/github-action@v3
+        uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3.3.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
 
+      - name: Configure pinned SSH known_hosts
+        env:
+          # Public host key of `dejis-cloud` (ed25519,
+          # SHA256:n8SkCf/fnO5dBhOb9lepuZNsTNpChRN38CpJktToTlM), fetched over
+          # the tailnet. Public key, not a secret. Override with the repository
+          # variable SSH_KNOWN_HOSTS if the host key is ever rotated.
+          SSH_KNOWN_HOST: ${{ vars.SSH_KNOWN_HOSTS || 'dejis-cloud ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKoiSXX+3bfjw0V5Cgq2r/YK4n4rmRzlzYO0abzvSYY5' }}
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "${SSH_KNOWN_HOST}" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          # Every ssh/scp call below targets `dejis-cloud`, so this Host block
+          # makes host-key verification fail closed. There is no
+          # StrictHostKeyChecking=no left in this workflow.
+          printf '%s\n' \
+            'Host dejis-cloud' \
+            '  StrictHostKeyChecking yes' \
+            '  UserKnownHostsFile ~/.ssh/known_hosts' \
+            '  ConnectTimeout 15' \
+            '  ServerAliveInterval 15' \
+            '  ServerAliveCountMax 4' >> "$HOME/.ssh/config"
+          chmod 600 "$HOME/.ssh/config"
+
       - name: Setup Server Directories
         run: |
-          ssh -o StrictHostKeyChecking=no ${SERVER_USER}@${SERVER_HOST} "bash -s" << EOF
+          ssh ${SERVER_USER}@${SERVER_HOST} "bash -s" << EOF
             set -euo pipefail
             echo "Ensuring deployment directory exists..."
             mkdir -p "${DEPLOY_DIR}"
@@ -238,12 +284,14 @@ jobs:
       - name: Sync Docker Compose Configuration
         run: |
           echo "Syncing docker-compose.yml to ${SERVER_HOST}:${DEPLOY_DIR}..."
-          scp -o StrictHostKeyChecking=no docker-compose.yml ${SERVER_USER}@${SERVER_HOST}:${DEPLOY_DIR}/docker-compose.yml
+          scp docker-compose.yml ${SERVER_USER}@${SERVER_HOST}:${DEPLOY_DIR}/docker-compose.yml
 
       - name: Deploy Containers with Docker Compose
         run: |
-          ssh -o StrictHostKeyChecking=no ${SERVER_USER}@${SERVER_HOST} "bash -s" << EOF
+          ssh ${SERVER_USER}@${SERVER_HOST} "bash -s" << EOF
             set -euo pipefail
+            export SENTINEL_IMAGE_TAG="${{ steps.image.outputs.tag }}"
+            echo "Deploying ${{ steps.image.outputs.tag }} (immutable sha tag)..."
             cd ${DEPLOY_DIR}
             echo "Pulling updated Docker image from ghcr.io..."
             docker compose pull
@@ -257,7 +305,7 @@ jobs:
 
       - name: Health Check Verification
         run: |
-          ssh -o StrictHostKeyChecking=no ${SERVER_USER}@${SERVER_HOST} "bash -s" << EOF
+          ssh ${SERVER_USER}@${SERVER_HOST} "bash -s" << EOF
             set -euo pipefail
             cd ${DEPLOY_DIR}
             if ! curl -f --retry 10 --retry-delay 2 --retry-connrefused --retry-all-errors http://localhost:3002/api/health; then

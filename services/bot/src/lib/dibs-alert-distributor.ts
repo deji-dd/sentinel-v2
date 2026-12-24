@@ -12,6 +12,7 @@ import {
 } from "discord.js";
 
 import { createBaseEmbed, EMBED_COLORS } from "./embeds";
+import { internalBotHeaders } from "./internal-bot-auth";
 import { logger } from "./logger";
 
 const API_BASE_URL =
@@ -112,7 +113,7 @@ export async function postDibsAlert(
 		// Notify API of messageId so future edits/deletes know the exact Discord message
 		await fetch(`${API_BASE_URL}/v2/subversive/dibs/record-message`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: internalBotHeaders({ "Content-Type": "application/json" }),
 			body: JSON.stringify({
 				targetId: dibs.targetId,
 				channelId,
@@ -362,7 +363,7 @@ export async function handleDibsClaimButton(
 			`${API_BASE_URL}/v2/subversive/dibs/claim-discord`,
 			{
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: internalBotHeaders({ "Content-Type": "application/json" }),
 				body: JSON.stringify({
 					targetId,
 					discordUserId: interaction.user.id,
@@ -591,7 +592,7 @@ async function submitDibsBoardRequest(
 
 		const res = await fetch(`${API_BASE_URL}/v2/subversive/dibs/${endpoint}`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: internalBotHeaders({ "Content-Type": "application/json" }),
 			body: JSON.stringify({
 				discordUserId: interaction.user.id,
 				discordUsername: interaction.user.tag || interaction.user.username,
@@ -658,7 +659,7 @@ export async function handleDibsReleaseButton(
 			`${API_BASE_URL}/v2/subversive/dibs/release-discord`,
 			{
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: internalBotHeaders({ "Content-Type": "application/json" }),
 				body: JSON.stringify({
 					targetId,
 					discordUserId: interaction.user.id,

@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { authorizeGuild, isTargetGuild } from "@sentinel/database";
 
 import { app } from "../src/app";
+import { createTestSessionCookie } from "./helpers/test-session";
 
 describe("Elysia API Server - Guild Authorization Endpoints", () => {
 	it("blocks non-admin users from authorizing servers", async () => {
@@ -18,19 +19,9 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 	});
 
 	it("allows admin to authorize a guild and returns valid invite URL", async () => {
-		// 1. Log in as admin
-		const loginRes = await app.handle(
-			new Request("http://localhost/v2/auth/demo-login", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					username: "admin_test",
-					role: "admin",
-				}),
-			}),
-		);
-		expect(loginRes.status).toBe(200);
-		const cookie = loginRes.headers.get("set-cookie") ?? "";
+		// 1. Log in as admin (demo-login was removed, audit C1; use a real
+		// DB-backed session fixture).
+		const cookie = await createTestSessionCookie("admin_test", "admin");
 
 		const testGuildId = "112233445566778899";
 
@@ -41,6 +32,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 				headers: {
 					"Content-Type": "application/json",
 					Cookie: cookie,
+					origin: "http://localhost",
 				},
 				body: JSON.stringify({ guildId: testGuildId }),
 			}),
@@ -66,6 +58,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 				headers: {
 					"Content-Type": "application/json",
 					Cookie: cookie,
+					origin: "http://localhost",
 				},
 				body: JSON.stringify({ guildId: testGuildId }),
 			}),
@@ -85,17 +78,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 		await authorizeGuild(testGuildId);
 
 		// 1. Log in as regular admin (not bot owner)
-		const adminLogin = await app.handle(
-			new Request("http://localhost/v2/auth/demo-login", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					username: "guild_admin",
-					role: "admin",
-				}),
-			}),
-		);
-		const adminCookie = adminLogin.headers.get("set-cookie") ?? "";
+		const adminCookie = await createTestSessionCookie("guild_admin", "admin");
 
 		// Admin should be blocked from toggling modules via PATCH /modules
 		const patchResAdmin = await app.handle(
@@ -104,6 +87,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 				headers: {
 					"Content-Type": "application/json",
 					Cookie: adminCookie,
+					origin: "http://localhost",
 				},
 				body: JSON.stringify({ moduleVerification: false }),
 			}),
@@ -117,6 +101,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 				headers: {
 					"Content-Type": "application/json",
 					Cookie: adminCookie,
+					origin: "http://localhost",
 				},
 				body: JSON.stringify({ moduleVerification: false }),
 			}),
@@ -124,17 +109,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 		expect(putResAdmin.status).toBe(403);
 
 		// 2. Log in as bot owner
-		const ownerLogin = await app.handle(
-			new Request("http://localhost/v2/auth/demo-login", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					username: "bot_owner",
-					role: "owner",
-				}),
-			}),
-		);
-		const ownerCookie = ownerLogin.headers.get("set-cookie") ?? "";
+		const ownerCookie = await createTestSessionCookie("bot_owner", "owner");
 
 		// Bot owner can toggle modules
 		const patchResOwner = await app.handle(
@@ -143,6 +118,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 				headers: {
 					"Content-Type": "application/json",
 					Cookie: ownerCookie,
+					origin: "http://localhost",
 				},
 				body: JSON.stringify({
 					moduleVerification: false,
@@ -165,6 +141,7 @@ describe("Elysia API Server - Guild Authorization Endpoints", () => {
 				headers: {
 					"Content-Type": "application/json",
 					Cookie: ownerCookie,
+					origin: "http://localhost",
 				},
 				body: JSON.stringify({
 					moduleVerification: true,
