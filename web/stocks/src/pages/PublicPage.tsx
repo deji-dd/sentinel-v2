@@ -11,6 +11,7 @@ const PerformanceChart = lazy(() =>
 		default: m.PerformanceChart,
 	})),
 );
+import { LiveStatus } from "../components/LiveStatus";
 import {
 	Button,
 	EmptyState,
@@ -41,6 +42,7 @@ import {
 	tctDate,
 } from "../lib/api";
 import {
+	CAGR_BANDS,
 	CALMAR_BANDS,
 	calmarDisplay,
 	kpiBandTone,
@@ -71,9 +73,11 @@ function FundMetric({
 }) {
 	return (
 		<div>
-			<div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+			<div className="flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
 				{label}
-				{help ? <HelpTip>{help}</HelpTip> : null}
+				{help ? (
+					<HelpTip label={`More information about ${label}`}>{help}</HelpTip>
+				) : null}
 			</div>
 			<p
 				className={`mt-2 font-serif text-[28px] leading-none tracking-[-0.025em] tabular-nums ${toneClass ?? ""}`}
@@ -133,16 +137,17 @@ function BookOverview({ book }: { book: Book }) {
 			return !value;
 		});
 	};
-	const { markUpdated } = useCapitalLive<CapitalPublicOverview>({
-		view: "public",
-		book,
-		granularity,
-		onSnapshot: (overview) => {
-			setData(overview);
-			setError(null);
-			setLoading(false);
-		},
-	});
+	const { connected, lastUpdatedAt, markUpdated } =
+		useCapitalLive<CapitalPublicOverview>({
+			view: "public",
+			book,
+			granularity,
+			onSnapshot: (overview) => {
+				setData(overview);
+				setError(null);
+				setLoading(false);
+			},
+		});
 
 	useEffect(() => {
 		let cancelled = false;
@@ -212,35 +217,40 @@ function BookOverview({ book }: { book: Book }) {
 					<div className="grid gap-10 xl:grid-cols-[minmax(0,1fr)_340px] xl:gap-14">
 						<div className="min-w-0">
 							<div className="flex flex-wrap items-baseline justify-between gap-3">
-								<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
-									CAGR · annualised
+								<p className="text-[11px] font-bold uppercase tracking-[0.2em] text-primary">
+									Unit price
 								</p>
-								<p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
-									As of {tctDate(summary.asOfIso)} UTC
-								</p>
+								<LiveStatus
+									asOfIso={summary.asOfIso}
+									lastUpdatedAt={lastUpdatedAt}
+									connected={connected}
+								/>
 							</div>
-							<p
-								className={`mt-3 font-serif text-[clamp(64px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums ${
-									(summary.cagrSinceInceptionPct ?? 0) >= 0
-										? "text-success"
-										: "text-destructive"
-								}`}
-							>
-								{pct(summary.cagrSinceInceptionPct)}
+							<p className="mt-3 font-serif text-[clamp(64px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">
+								{money(summary.navPerUnit, 6)}
 							</p>
-							<p className="mt-4 flex flex-wrap items-baseline gap-x-2 text-sm">
-								<span className="font-serif text-[27px] leading-none tracking-[-0.025em] tabular-nums">
-									{money(summary.navPerUnit, 6)}
-								</span>
-								<span className="text-muted-foreground">unit price</span>
+							<p className="mt-4 flex flex-wrap items-baseline gap-x-2 text-[22px] leading-tight sm:text-[25px]">
+								<strong
+									className={`font-semibold tabular-nums ${
+										(summary.sinceInceptionReturnPct ?? 0) >= 0
+											? "text-success"
+											: "text-destructive"
+									}`}
+								>
+									{pct(summary.sinceInceptionReturnPct)}
+								</strong>
 								<span className="text-muted-foreground">
-									· {pct(summary.sinceInceptionReturnPct)} since first fill
+									unit-price return since first fill
 								</span>
 							</p>
 							<p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
-								Compound annual growth from the unit price: the yearly pace
-								implied by today’s figure. It is annualised, based on a{" "}
-								{summary.daysRunning ?? "—"}-day record, and is not a forecast.
+								Each unit started at $1.00. This is the change in the unit
+								price, before cash distributions, and not any investor’s
+								personal return. Annualised growth is shown over the current{" "}
+								<span className="whitespace-nowrap">
+									{summary.daysRunning ?? "—"}-day record
+								</span>{" "}
+								below.
 							</p>
 							<div className="mt-8">
 								<div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -307,23 +317,22 @@ function BookOverview({ book }: { book: Book }) {
 						<aside className="h-fit rounded-xl border border-border/80 bg-card p-6 shadow-[0_24px_50px_-44px_rgb(20_33_46/50%)]">
 							<div className="flex items-start justify-between gap-3">
 								<h2 className="font-serif text-[30px] font-normal leading-none tracking-[-0.03em]">
-									Fund pulse
+									Fund metrics
 								</h2>
-								<span className="whitespace-nowrap rounded-full border border-border px-2 py-1 text-[8px] font-bold uppercase tracking-[0.11em] text-muted-foreground">
+								<span className="whitespace-nowrap rounded-full border border-border px-2 py-1 text-[10px] font-bold uppercase tracking-[0.11em] text-muted-foreground">
 									{summary.daysRunning ?? "—"}-day record
 								</span>
 							</div>
 							<div className="mt-5 grid grid-cols-2 gap-x-5 gap-y-5">
 								<FundMetric
-									label="Growth since first fill"
-									value={pct(summary.sinceInceptionReturnPct)}
-									hint="Unit-price return"
-									toneClass={
-										(summary.sinceInceptionReturnPct ?? 0) >= 0
-											? "text-success"
-											: "text-destructive"
-									}
-									help="How much one unit has gained or lost since the fund started at $1.00. Cash distributions are not included."
+									label="CAGR"
+									value={pct(summary.cagrSinceInceptionPct)}
+									hint={`Annualised · ${summary.daysRunning ?? "—"}-day record`}
+									toneClass={kpiBandTone(
+										summary.cagrSinceInceptionPct,
+										CAGR_BANDS,
+									)}
+									help="Compound annual growth from the unit price — the yearly pace implied by today’s figure. It is annualised over a short record and is not a forecast."
 								/>
 								<FundMetric
 									label="Max drawdown"
@@ -349,9 +358,10 @@ function BookOverview({ book }: { book: Book }) {
 									help="Annual return divided by the worst drawdown."
 								/>
 							</div>
-							<div className="mt-4 border-t border-border pt-4 text-[10px] leading-4 text-muted-foreground">
+							<div className="mt-4 border-t border-border pt-4 text-xs leading-5 text-muted-foreground">
 								The record is short, so read annualised figures with caution. A
-								shareable card is available as{" "}
+								unit-price return excludes cash distributions and is not an
+								investor’s personal return. A shareable card is available as{" "}
 								<a
 									className="font-bold text-primary underline-offset-2 hover:underline"
 									href={`${cardOrigin}/card.png`}
@@ -420,7 +430,7 @@ function BookOverview({ book }: { book: Book }) {
 														{pct(position.realizedPct)}
 													</span>
 												</div>
-												<div className="text-[11px] text-muted-foreground">
+												<div className="text-xs text-muted-foreground">
 													<span>
 														{tctDate(position.openedAtIso)} →{" "}
 														{tctDate(position.closedAtIso)} ·{" "}
@@ -448,23 +458,23 @@ function BookOverview({ book }: { book: Book }) {
 														key={`${book}:${position.stockId}:${position.closedAtIso}`}
 													>
 														<TableCell className="truncate">
-															<span className="tabular text-[11px] text-muted-foreground">
+															<span className="tabular text-xs text-muted-foreground">
 																{position.acronym}
 															</span>{" "}
 															{position.name}
 														</TableCell>
-														<TableCell className="tabular text-[11px] text-muted-foreground">
+														<TableCell className="tabular text-xs text-muted-foreground">
 															{tctDate(position.openedAtIso)} →{" "}
 															{tctDate(position.closedAtIso)} ·{" "}
 															{position.holdingDays}d
 														</TableCell>
 														<TableCell
-															className={`tabular text-[11px] ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
+															className={`tabular text-xs ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
 														>
 															{pct(position.realizedPct)}
 														</TableCell>
 														{showDollars ? (
-															<TableCell className="tabular text-[11px]">
+															<TableCell className="tabular text-xs">
 																{compactMoney(position.realizedPnl)}
 															</TableCell>
 														) : null}
@@ -479,138 +489,143 @@ function BookOverview({ book }: { book: Book }) {
 							)}
 						</SectionCard>
 
-						{data?.investors.length ? (
-							<SectionCard
-								title="Investors"
-								description={
-									showDollars
-										? "Investor return rates and cash position. Cadence and payout settings are not shown."
-										: "Investor return rates. Cash amounts, cadence and payout settings are not shown."
-								}
-							>
-								<ul className="divide-y divide-border/30 sm:hidden">
-									{data.investors.map((investor, index) => (
-										<li key={index} className="flex flex-col gap-2 px-2 py-3">
-											<div className="flex items-start justify-between gap-3">
-												<span className="text-xs">Investor {index + 1}</span>
-												<span className="tabular shrink-0 text-xs">
-													{pct(
-														investor.xirrPct ?? investor.simpleAnnualizedPct,
-													)}{" "}
-													{investor.xirrPct === null ? "simple ann." : "XIRR"}
-												</span>
-											</div>
-											{showDollars ? (
-												<div className="flex items-center justify-between gap-3 text-[11px]">
-													<span className="tabular text-muted-foreground">
-														{compactMoney(investor.principal)} →{" "}
-														{compactMoney(investor.currentValue)}
-													</span>
-													<span
-														className={
-															Number(investor.totalProfit) >= 0
-																? "tabular shrink-0 text-success"
-																: "tabular shrink-0 text-destructive"
-														}
-													>
-														{compactMoney(investor.totalProfit)} profit
-													</span>
-												</div>
-											) : null}
-										</li>
-									))}
-								</ul>
-								<div className="hidden sm:block">
-									<Table>
-										<TableHeader>
-											<TableRow>
-												<TableHead>Investor</TableHead>
-												{showDollars ? (
-													<>
-														<TableHead>Principal</TableHead>
-														<TableHead>Value</TableHead>
-														<TableHead>Profit</TableHead>
-													</>
-												) : null}
-												<TableHead>XIRR</TableHead>
-											</TableRow>
-										</TableHeader>
-										<TableBody>
-											{data.investors.map((investor, index) => (
-												<TableRow key={index}>
-													<TableCell className="truncate">
-														Investor {index + 1}
-													</TableCell>
-													{showDollars ? (
-														<>
-															<TableCell className="tabular text-[11px]">
-																{compactMoney(investor.principal)}
-															</TableCell>
-															<TableCell className="tabular text-[11px]">
-																{compactMoney(investor.currentValue)}
-															</TableCell>
-															<TableCell
-																className={
-																	Number(investor.totalProfit) >= 0
-																		? "tabular text-[11px] text-success"
-																		: "tabular text-[11px] text-destructive"
-																}
-															>
-																{compactMoney(investor.totalProfit)}
-															</TableCell>
-														</>
-													) : null}
-													<TableCell className="tabular text-[11px]">
+						<div className="space-y-4">
+							{data?.investors.length ? (
+								<SectionCard
+									title="Investors"
+									description={
+										showDollars
+											? "Investor return rates and cash position. Cadence and payout settings are not shown."
+											: "Investor return rates. Cash amounts, cadence and payout settings are not shown."
+									}
+								>
+									<ul className="divide-y divide-border/30 sm:hidden">
+										{data.investors.map((investor, index) => (
+											<li key={index} className="flex flex-col gap-2 px-2 py-3">
+												<div className="flex items-start justify-between gap-3">
+													<span className="text-xs">Investor {index + 1}</span>
+													<span className="tabular shrink-0 text-xs">
 														{pct(
 															investor.xirrPct ?? investor.simpleAnnualizedPct,
-														)}
-													</TableCell>
+														)}{" "}
+														{investor.xirrPct === null ? "simple ann." : "XIRR"}
+													</span>
+												</div>
+												{showDollars ? (
+													<div className="flex items-center justify-between gap-3 text-xs">
+														<span className="tabular text-muted-foreground">
+															{compactMoney(investor.principal)} →{" "}
+															{compactMoney(investor.currentValue)}
+														</span>
+														<span
+															className={
+																Number(investor.totalProfit) >= 0
+																	? "tabular shrink-0 text-success"
+																	: "tabular shrink-0 text-destructive"
+															}
+														>
+															{compactMoney(investor.totalProfit)} profit
+														</span>
+													</div>
+												) : null}
+											</li>
+										))}
+									</ul>
+									<div className="hidden sm:block">
+										<Table>
+											<TableHeader>
+												<TableRow>
+													<TableHead>Investor</TableHead>
+													{showDollars ? (
+														<>
+															<TableHead>Principal</TableHead>
+															<TableHead>Value</TableHead>
+															<TableHead>Profit</TableHead>
+														</>
+													) : null}
+													<TableHead>XIRR</TableHead>
 												</TableRow>
-											))}
-										</TableBody>
-									</Table>
-								</div>
-							</SectionCard>
-						) : null}
-					</div>
+											</TableHeader>
+											<TableBody>
+												{data.investors.map((investor, index) => (
+													<TableRow key={index}>
+														<TableCell className="truncate">
+															Investor {index + 1}
+														</TableCell>
+														{showDollars ? (
+															<>
+																<TableCell className="tabular text-xs">
+																	{compactMoney(investor.principal)}
+																</TableCell>
+																<TableCell className="tabular text-xs">
+																	{compactMoney(investor.currentValue)}
+																</TableCell>
+																<TableCell
+																	className={
+																		Number(investor.totalProfit) >= 0
+																			? "tabular text-xs text-success"
+																			: "tabular text-xs text-destructive"
+																	}
+																>
+																	{compactMoney(investor.totalProfit)}
+																</TableCell>
+															</>
+														) : null}
+														<TableCell className="tabular text-xs">
+															{pct(
+																investor.xirrPct ??
+																	investor.simpleAnnualizedPct,
+															)}
+														</TableCell>
+													</TableRow>
+												))}
+											</TableBody>
+										</Table>
+									</div>
+								</SectionCard>
+							) : null}
 
-					<div className="mt-4">
-						<SectionCard
-							title="How the fund works"
-							description="Only profit that is paid out or withdrawn attracts a fee."
-						>
-							<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-								{data?.feeSchedule.map((fee) => (
-									<div
-										key={fee.frequency}
-										className="rounded-lg border border-border/60 px-3 py-2"
-									>
-										<p className="text-xs text-muted-foreground">
-											{fee.label} payout
-										</p>
-										<p className="tabular text-sm font-semibold">
-											{(fee.feeBps / 100).toFixed(0)}% of profit
-										</p>
+							<div>
+								<SectionCard
+									title="How the fund works"
+									description="Only profit that is paid out or withdrawn attracts a fee."
+								>
+									<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+										{data?.feeSchedule.map((fee) => (
+											<div
+												key={fee.frequency}
+												className="rounded-lg border border-border/60 px-3 py-2"
+											>
+												<p className="text-xs text-muted-foreground">
+													{fee.label} payout
+												</p>
+												<p className="tabular text-sm font-semibold">
+													{(fee.feeBps / 100).toFixed(0)}% of profit
+												</p>
+											</div>
+										))}
+										{data ? (
+											<div className="rounded-lg border border-border/60 px-3 py-2">
+												<p className="text-xs text-muted-foreground">
+													Withdrawal
+												</p>
+												<p className="tabular text-sm font-semibold">
+													{(data.withdrawalPerformanceFeeBps / 100).toFixed(0)}%
+													of profit
+												</p>
+											</div>
+										) : null}
 									</div>
-								))}
-								{data ? (
-									<div className="rounded-lg border border-border/60 px-3 py-2">
-										<p className="text-xs text-muted-foreground">Withdrawal</p>
-										<p className="tabular text-sm font-semibold">
-											{(data.withdrawalPerformanceFeeBps / 100).toFixed(0)}% of
-											profit
-										</p>
-									</div>
-								) : null}
+									<p className="mt-3 text-xs text-muted-foreground">
+										A new investor&apos;s first deposit must be at least
+										1,000,000,000; later deposits can be any positive amount.
+										Principal stays invested and withdrawals are quoted before
+										approval. Torn City is a game; this page is informational,
+										not financial advice.
+									</p>
+								</SectionCard>
 							</div>
-							<p className="mt-3 text-xs text-muted-foreground">
-								A new investor&apos;s first deposit must be at least
-								1,000,000,000; later deposits can be any positive amount.
-								Principal stays invested and withdrawals are quoted before
-								approval. Torn City is a game; this page is informational, not
-								financial advice.
-							</p>
-						</SectionCard>
+						</div>
 					</div>
 				</>
 			) : null}

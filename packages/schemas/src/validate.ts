@@ -189,6 +189,66 @@ const capitalAlertChartContextSchema = v.object({
 	referenceAtIso: optionalNullableStringSchema,
 });
 
+const capitalMonthlyReportTradeSchema = v.object({
+	stockId: finiteNumberSchema,
+	acronym: v.string(),
+	name: v.string(),
+	openedAtIso: v.string(),
+	closedAtIso: v.string(),
+	holdingDays: finiteNumberSchema,
+	realizedPct: optionalNullableFiniteNumberSchema,
+});
+
+const capitalMonthlyReportSchema = v.object({
+	monthKey: v.string(),
+	monthLabel: v.string(),
+	periodStartIso: v.string(),
+	periodEndIso: v.string(),
+	generatedAtIso: v.string(),
+	unitPriceOpen: v.string(),
+	unitPriceClose: v.string(),
+	monthReturnPct: optionalNullableFiniteNumberSchema,
+	openingFromPar: v.boolean(),
+	bestDayPct: optionalNullableFiniteNumberSchema,
+	worstDayPct: optionalNullableFiniteNumberSchema,
+	positiveDays: finiteNumberSchema,
+	observedDays: finiteNumberSchema,
+	monthMaxDrawdownPct: optionalNullableFiniteNumberSchema,
+	series: v.array(
+		v.object({
+			capturedAtIso: v.string(),
+			navPerUnit: finiteNumberSchema,
+		}),
+	),
+	closedTradeCount: finiteNumberSchema,
+	winRatePct: optionalNullableFiniteNumberSchema,
+	averageClosedPct: optionalNullableFiniteNumberSchema,
+	averageHoldingDays: optionalNullableFiniteNumberSchema,
+	closedTrades: v.array(capitalMonthlyReportTradeSchema),
+	sinceInception: v.object({
+		unitPrice: v.string(),
+		returnPct: optionalNullableFiniteNumberSchema,
+		days: finiteNumberSchema,
+		cagrPct: optionalNullableFiniteNumberSchema,
+		maxDrawdownPct: optionalNullableFiniteNumberSchema,
+		sharpe: optionalNullableFiniteNumberSchema,
+		calmar: optionalNullableFiniteNumberSchema,
+	}),
+	monthlyHistory: v.array(
+		v.object({
+			monthKey: v.string(),
+			label: v.string(),
+			returnPct: optionalNullableFiniteNumberSchema,
+		}),
+	),
+	feeSchedule: v.array(
+		v.object({ label: v.string(), feeBps: finiteNumberSchema }),
+	),
+	withdrawalPerformanceFeeBps: finiteNumberSchema,
+	exitFeeBps: finiteNumberSchema,
+	investorCount: optionalNullableFiniteNumberSchema,
+});
+
 export const capitalAlertPayloadSchema = v.object({
 	kind: v.picklist(CAPITAL_ALERT_KINDS),
 	book: v.picklist(CAPITAL_BOOKS),
@@ -206,6 +266,7 @@ export const capitalAlertPayloadSchema = v.object({
 	),
 	trade: v.optional(capitalTradeContextSchema),
 	chart: v.optional(capitalAlertChartContextSchema),
+	monthlyReport: v.optional(capitalMonthlyReportSchema),
 	orderId: optionalNullableStringSchema,
 });
 

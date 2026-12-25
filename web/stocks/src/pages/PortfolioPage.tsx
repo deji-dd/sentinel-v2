@@ -11,6 +11,7 @@ import type {
 import { Wallet } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { LiveStatus } from "../components/LiveStatus";
 import { PersonalValueChart } from "../components/PersonalValueChart";
 import { useToast } from "../components/Toaster";
 import {
@@ -76,11 +77,15 @@ function PortfolioHero({
 	lots,
 	performance,
 	cadence,
+	lastUpdatedAt,
+	connected,
 }: {
 	totals: CapitalInvestorTotals;
 	lots: CapitalLotView[];
 	performance: CapitalPerformancePoint[];
 	cadence: CapitalPayoutFrequency | null;
+	lastUpdatedAt: number | null;
+	connected: boolean;
 }) {
 	const activeLots = lots.filter((lot) => lot.status === "active");
 	const joinedAt = activeLots
@@ -100,14 +105,14 @@ function PortfolioHero({
 		<div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px] xl:gap-14">
 			<div className="min-w-0">
 				<div className="flex flex-wrap items-baseline justify-between gap-3">
-					<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+					<p className="text-[11px] font-bold uppercase tracking-[0.2em] text-primary">
 						Your money
 					</p>
-					<p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
-						{latestPerf
-							? `Daily close · ${isoDate(latestPerf.capturedAtIso)}`
-							: "Current position"}
-					</p>
+					<LiveStatus
+						asOfIso={latestPerf?.capturedAtIso}
+						lastUpdatedAt={lastUpdatedAt}
+						connected={connected}
+					/>
 				</div>
 				<h1 className="mt-3 font-serif text-[clamp(62px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">
 					{compactMoney(totals.currentValue)}
@@ -133,10 +138,10 @@ function PortfolioHero({
 				</p>
 				<figure className="mt-8">
 					<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-						<p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+						<p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
 							Your value · daily close
 						</p>
-						<div className="hidden items-center gap-4 text-[11px] text-muted-foreground sm:flex">
+						<div className="hidden items-center gap-4 text-xs text-muted-foreground sm:flex">
 							<span className="flex items-center gap-1.5">
 								<span className="inline-block h-0.5 w-4 bg-primary" />
 								Your value
@@ -148,7 +153,7 @@ function PortfolioHero({
 						</div>
 					</div>
 					<PersonalValueChart points={performance} lots={lots} />
-					<figcaption className="mt-2 max-w-2xl text-[10px] leading-4 text-muted-foreground">
+					<figcaption className="mt-2 max-w-2xl text-[11px] leading-4 text-muted-foreground">
 						Your active lots marked at the daily unit price. The dashed line is
 						capital in those lots; cash already paid out is not included.
 					</figcaption>
@@ -200,7 +205,7 @@ function PortfolioHero({
 							<dd>{nextPayout ? isoDate(nextPayout) : "—"}</dd>
 						</div>
 					</dl>
-					<p className="text-[10px] leading-4 text-muted-foreground">
+					<p className="text-[11px] leading-4 text-muted-foreground">
 						XIRR {pct(totals.xirrPct)} · {totals.daysInvested ?? "—"} days
 						invested. Annualised and flattered by a short record.
 					</p>
@@ -208,7 +213,7 @@ function PortfolioHero({
 
 				<div className="mt-6 border-t border-border pt-4">
 					<a
-						className="text-[11px] font-bold text-primary underline-offset-4 hover:underline"
+						className="text-xs font-bold text-primary underline-offset-4 hover:underline"
 						href="#/"
 					>
 						See the full fund ↗
@@ -265,14 +270,15 @@ export function PortfolioPage() {
 	const quoteRemaining = useQuoteCountdown(quote?.validUntilIso);
 	const quoteExpired = quote !== null && quoteRemaining <= 0;
 
-	const { markUpdated } = useCapitalLive<CapitalInvestorPortfolio>({
-		view: "portfolio",
-		enabled: authenticated && !authLoading,
-		onSnapshot: (data) => {
-			setPortfolio(data);
-			setLoading(false);
-		},
-	});
+	const { connected, lastUpdatedAt, markUpdated } =
+		useCapitalLive<CapitalInvestorPortfolio>({
+			view: "portfolio",
+			enabled: authenticated && !authLoading,
+			onSnapshot: (data) => {
+				setPortfolio(data);
+				setLoading(false);
+			},
+		});
 
 	const load = useCallback(async () => {
 		setError(null);
@@ -530,6 +536,8 @@ export function PortfolioPage() {
 					lots={lots}
 					performance={portfolio?.performance ?? []}
 					cadence={investorCadence}
+					lastUpdatedAt={lastUpdatedAt}
+					connected={connected}
 				/>
 			) : null}
 
@@ -672,7 +680,7 @@ export function PortfolioPage() {
 										className="rounded-lg border border-border/60 p-3"
 									>
 										<div className="flex flex-wrap items-center justify-between gap-2">
-											<span className="tabular text-[11px] text-muted-foreground">
+											<span className="tabular text-xs text-muted-foreground">
 												{lot.id.slice(0, 8)}
 											</span>
 											<span className="text-xs text-muted-foreground">
@@ -731,11 +739,11 @@ export function PortfolioPage() {
 												<StatusBadge tone={payoutBadgeTone(payout.status)}>
 													{payout.status}
 												</StatusBadge>
-												<span className="shrink-0 text-[11px] text-muted-foreground">
+												<span className="shrink-0 text-xs text-muted-foreground">
 													{isoDate(payout.dueAtIso)}
 												</span>
 											</div>
-											<div className="flex items-center justify-between gap-3 text-[11px]">
+											<div className="flex items-center justify-between gap-3 text-xs">
 												<span className="tabular text-muted-foreground">
 													Gross {compactMoney(payout.grossAmount)} · Fee{" "}
 													{compactMoney(payout.feeAmount)} · Rounding{" "}
@@ -766,16 +774,16 @@ export function PortfolioPage() {
 													<TableCell className="text-xs text-muted-foreground">
 														{isoDate(payout.dueAtIso)}
 													</TableCell>
-													<TableCell className="tabular text-[11px]">
+													<TableCell className="tabular text-xs">
 														{compactMoney(payout.grossAmount)}
 													</TableCell>
-													<TableCell className="tabular text-[11px]">
+													<TableCell className="tabular text-xs">
 														{compactMoney(payout.feeAmount)}
 													</TableCell>
-													<TableCell className="tabular text-[11px]">
+													<TableCell className="tabular text-xs">
 														{compactMoney(payout.roundingAmount)}
 													</TableCell>
-													<TableCell className="tabular text-[11px]">
+													<TableCell className="tabular text-xs">
 														{compactMoney(payout.netAmount)}
 													</TableCell>
 													<TableCell>
@@ -799,7 +807,7 @@ export function PortfolioPage() {
 					{canManage ? (
 						<>
 							<SectionCard
-								title="Request a withdrawal"
+								title="Withdrawal"
 								description="A quote shows the performance fee and any loss before anything is paid."
 								actions={
 									<Button size="sm" onClick={() => setWithdrawDialogOpen(true)}>
@@ -912,7 +920,7 @@ export function PortfolioPage() {
 							</Dialog>
 						</>
 					) : (
-						<SectionCard title="Request a withdrawal">
+						<SectionCard title="Withdrawal">
 							<p className="text-sm text-muted-foreground">
 								Your access to this portfolio is read-only. Ask an admin of this
 								investor to request a withdrawal.

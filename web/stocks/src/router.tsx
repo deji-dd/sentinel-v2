@@ -31,7 +31,7 @@ export function LoginPage() {
 	const { loginWithDiscord, authenticated } = useAuth();
 	return (
 		<div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center px-4 text-center">
-			<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+			<p className="text-[11px] font-bold uppercase tracking-[0.2em] text-primary">
 				Blasted Stocks
 			</p>
 			<h1 className="mt-3 font-serif text-4xl font-normal leading-[0.98] tracking-[-0.035em] sm:text-5xl">

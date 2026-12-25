@@ -32,6 +32,7 @@ import {
 	MessageFlags,
 } from "discord.js";
 
+import { generateCapitalMonthlyReportPng } from "./capital-monthly-report";
 import { generateCapitalNavChartPng } from "./capital-nav-chart";
 import { CAPITAL_EMBED_COLORS } from "./capital-theme";
 import { generateCapitalTradeChartPng } from "./capital-trade-chart";
@@ -205,6 +206,19 @@ async function deliverCapitalAlert(
 	// A chart is an enhancement, never a delivery precondition: if the native
 	// renderer or the candle query fails, the owner still gets the full embed.
 	const files: AttachmentBuilder[] = [];
+	if (!files.length && payload.monthlyReport) {
+		try {
+			const { png, fileName } = generateCapitalMonthlyReportPng(
+				payload.monthlyReport,
+			);
+			files.push(new AttachmentBuilder(Buffer.from(png), { name: fileName }));
+			embed.setImage(`attachment://${fileName}`);
+		} catch (error) {
+			logger.warn(
+				`Could not generate monthly report for '${payload.title}': ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
 	if (payload.trade && payload.stockId) {
 		try {
 			const png = await generateCapitalTradeChartPng({

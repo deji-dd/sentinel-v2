@@ -98,7 +98,7 @@ export function PageHeader({
 		<header className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
 			<div className="min-w-0">
 				{eyebrow ? (
-					<p className="mb-3 text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+					<p className="mb-3 text-[11px] font-bold uppercase tracking-[0.2em] text-primary">
 						{eyebrow}
 					</p>
 				) : null}
@@ -184,9 +184,11 @@ export function StatCard({
 	return (
 		<Card className="gap-1.5 py-5">
 			<CardContent className="px-5">
-				<div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+				<div className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
 					{label}
-					{help ? <HelpTip>{help}</HelpTip> : null}
+					{help ? (
+						<HelpTip label={`More information about ${label}`}>{help}</HelpTip>
+					) : null}
 				</div>
 				<p
 					className={cn(
@@ -227,7 +229,7 @@ export function StatusBadge({
 		<Badge
 			variant="outline"
 			className={cn(
-				"text-[10px] font-medium uppercase tracking-[0.08em]",
+				"text-[11px] font-medium uppercase tracking-[0.08em]",
 				BADGE_TONES[tone],
 			)}
 		>
@@ -297,7 +299,13 @@ export function CheckboxField({
 	);
 }
 
-export function HelpTip({ children }: { children: ReactNode }) {
+export function HelpTip({
+	children,
+	label = "More information",
+}: {
+	children: ReactNode;
+	label?: string;
+}) {
 	const coarse = useCoarsePointer();
 	// Touch has no hover, so the help opens on tap. Use a portalled Popover
 	// rather than an absolutely positioned panel: the portal escapes card
@@ -311,7 +319,7 @@ export function HelpTip({ children }: { children: ReactNode }) {
 						variant="ghost"
 						size="icon-xs"
 						className="text-muted-foreground"
-						aria-label="More information"
+						aria-label={label}
 					>
 						<Info />
 					</Button>
@@ -329,7 +337,7 @@ export function HelpTip({ children }: { children: ReactNode }) {
 						variant="ghost"
 						size="icon-xs"
 						className="text-muted-foreground"
-						aria-label="More information"
+						aria-label={label}
 					>
 						<Info />
 					</Button>
@@ -359,9 +367,7 @@ export function Pagination({
 	if (pageCount <= 1) return null;
 	return (
 		<div className="flex flex-col gap-2 border-t border-border/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-			<div className="text-[11px] text-muted-foreground sm:text-xs">
-				{label}
-			</div>
+			<div className="text-xs text-muted-foreground sm:text-xs">{label}</div>
 			<div className="flex items-center justify-between gap-2 sm:justify-end">
 				<Button
 					type="button"
@@ -374,7 +380,7 @@ export function Pagination({
 					<ChevronLeft className="size-3.5" />
 					Prev
 				</Button>
-				<span className="px-1 tabular text-[11px] text-muted-foreground sm:text-xs">
+				<span className="px-1 tabular text-xs text-muted-foreground sm:text-xs">
 					{page} / {pageCount}
 				</span>
 				<Button

@@ -108,7 +108,7 @@ export function PersonalValueChart({
 						type="number"
 						scale="time"
 						domain={["dataMin", "dataMax"]}
-						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
 						tickFormatter={(value) =>
 							isoDate(new Date(Number(value)).toISOString())
 						}
@@ -118,9 +118,10 @@ export function PersonalValueChart({
 						axisLine={false}
 					/>
 					<YAxis
-						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
-						tickFormatter={(value) => compactMoney(Number(value))}
-						width={68}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+						tickFormatter={(value) => compactMoney(Number(value), 4)}
+						tickCount={4}
+						width={72}
 						tickMargin={4}
 						tickLine={false}
 						axisLine={false}

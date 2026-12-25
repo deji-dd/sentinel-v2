@@ -131,7 +131,7 @@ export function PositionPnlDetail({
 					/>
 				</Suspense>
 			</div>
-			<p className="mt-2 text-[11px] text-muted-foreground">
+			<p className="mt-2 text-xs text-muted-foreground">
 				{history.sampled
 					? "Marked to market from the stock's 1-minute closes and the position's fills (average cost), sampled evenly so long-lived positions stay light."
 					: "Marked to market each minute from the stock's 1-minute closes and the position's fills (average cost)."}{" "}

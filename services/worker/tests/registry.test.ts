@@ -140,6 +140,11 @@ const ORIGINAL_STARTER_SCHEDULES: Record<string, WorkerDefinition["schedule"]> =
 			pattern: "0 7 * * *",
 			timezone: "Etc/UTC",
 		},
+		"stocks:monthly_report": {
+			type: "cron",
+			pattern: "0 8 2 * *",
+			timezone: "Etc/UTC",
+		},
 		"stocks:reconcile": {
 			type: "cron",
 			pattern: "*/5 * * * *",
@@ -287,6 +292,7 @@ describe("Worker Registry", () => {
 			"stocks:accounting",
 			"stocks:alerts",
 			"stocks:daily_digest",
+			"stocks:monthly_report",
 			"stocks:reconcile",
 			"subversive:stock_alerts",
 			"subversive:shoplifting_alerts",

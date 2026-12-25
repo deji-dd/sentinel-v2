@@ -28,6 +28,7 @@ import {
 } from "react";
 
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { LiveStatus } from "../components/LiveStatus";
 import { PositionPnlDetail } from "../components/PositionPnlDetail";
 import { useToast } from "../components/Toaster";
 import {
@@ -156,9 +157,11 @@ function DeskMetric({
 }) {
 	return (
 		<div>
-			<div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+			<div className="flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
 				{label}
-				{help ? <HelpTip>{help}</HelpTip> : null}
+				{help ? (
+					<HelpTip label={`More information about ${label}`}>{help}</HelpTip>
+				) : null}
 			</div>
 			<p
 				className={`mt-2 font-serif text-[28px] leading-none tracking-[-0.025em] tabular-nums ${toneClass ?? ""}`}
@@ -286,16 +289,17 @@ function DeskBook({ book }: { book: Book }) {
 		withdrawQuote !== null && withdrawQuoteRemaining <= 0;
 	const withdrawDraftStorageKey = withdrawalDraftKey("desk", book);
 
-	const { markUpdated } = useCapitalLive<CapitalAdminOverview>({
-		view: "admin",
-		book,
-		enabled: authenticated && !authLoading,
-		onSnapshot: (overview, stamp) => {
-			setData(overview);
-			mergeLivePerformance(overview.summary.navPerUnit, stamp);
-			setLoading(false);
-		},
-	});
+	const { connected, lastUpdatedAt, markUpdated } =
+		useCapitalLive<CapitalAdminOverview>({
+			view: "admin",
+			book,
+			enabled: authenticated && !authLoading,
+			onSnapshot: (overview, stamp) => {
+				setData(overview);
+				mergeLivePerformance(overview.summary.navPerUnit, stamp);
+				setLoading(false);
+			},
+		});
 
 	const load = useCallback(async () => {
 		setError(null);
@@ -665,12 +669,14 @@ function DeskBook({ book }: { book: Book }) {
 					<div className="grid gap-10 xl:grid-cols-[minmax(0,1fr)_340px] xl:gap-14">
 						<div className="min-w-0">
 							<div className="flex flex-wrap items-baseline justify-between gap-3">
-								<p className="text-[10px] font-bold uppercase tracking-[0.2em] text-primary">
+								<p className="text-[11px] font-bold uppercase tracking-[0.2em] text-primary">
 									Portfolio value
 								</p>
-								<p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
-									As of {tctDate(summary.asOfIso)} UTC
-								</p>
+								<LiveStatus
+									asOfIso={summary.asOfIso}
+									lastUpdatedAt={lastUpdatedAt}
+									connected={connected}
+								/>
 							</div>
 							<p className="mt-3 font-serif text-[clamp(64px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">
 								{compactMoney(summary.aum)}
@@ -683,12 +689,14 @@ function DeskBook({ book }: { book: Book }) {
 								}`}
 							>
 								<span aria-hidden="true" className="font-serif">
-									↗
+									{(summary.sinceInceptionReturnPct ?? 0) >= 0 ? "↗" : "↘"}
 								</span>
 								<strong className="font-semibold">
 									{pct(summary.sinceInceptionReturnPct)}
 								</strong>
-								<span className="text-muted-foreground">since first fill</span>
+								<span className="text-muted-foreground">
+									unit-price return since first fill
+								</span>
 							</p>
 							<p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
 								Cash plus open positions at market. This is the whole book —
@@ -765,9 +773,9 @@ function DeskBook({ book }: { book: Book }) {
 						<aside className="h-fit rounded-xl border border-border/80 bg-card p-6 shadow-[0_24px_50px_-44px_rgb(20_33_46/50%)]">
 							<div className="flex items-start justify-between gap-3">
 								<h2 className="font-serif text-[30px] font-normal leading-none tracking-[-0.03em]">
-									Fund pulse
+									Fund metrics
 								</h2>
-								<span className="whitespace-nowrap rounded-full border border-border px-2 py-1 text-[8px] font-bold uppercase tracking-[0.11em] text-muted-foreground">
+								<span className="whitespace-nowrap rounded-full border border-border px-2 py-1 text-[10px] font-bold uppercase tracking-[0.11em] text-muted-foreground">
 									{summary.daysRunning ?? "—"}-day record
 								</span>
 							</div>
@@ -807,7 +815,9 @@ function DeskBook({ book }: { book: Book }) {
 									className="flex items-baseline justify-between gap-3 py-2"
 									title="Book value minus active invested principal; excludes distributions"
 								>
-									<dt className="text-muted-foreground">Profit</dt>
+									<dt className="text-muted-foreground">
+										Profit (book − principal)
+									</dt>
 									<dd
 										className={`tabular-nums ${
 											(fundProfit ?? 0) >= 0
@@ -853,7 +863,11 @@ function DeskBook({ book }: { book: Book }) {
 									</dd>
 								</div>
 							</dl>
-							<div className="mt-4 border-t border-border pt-4 text-[10px] leading-4 text-muted-foreground">
+							<div className="mt-4 border-t border-border pt-4 text-xs leading-5 text-muted-foreground">
+								<p className="mb-2">
+									Profit is book value less active principal; unit-price return
+									is a separate measure and not any investor’s personal return.
+								</p>
 								<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 									Shareable card:{" "}
 									<a
@@ -874,7 +888,6 @@ function DeskBook({ book }: { book: Book }) {
 										SVG
 									</a>
 								</div>
-								<p className="mt-0.5">Refreshes at most once a minute.</p>
 							</div>
 						</aside>
 					</div>
@@ -1134,7 +1147,7 @@ function DeskBook({ book }: { book: Book }) {
 												{row.xirrPct === null ? "simple ann." : "XIRR"}
 											</span>
 										</div>
-										<div className="flex items-center justify-between gap-3 text-[11px]">
+										<div className="flex items-center justify-between gap-3 text-xs">
 											<span className="tabular text-muted-foreground">
 												{compactMoney(row.principal)} →{" "}
 												{compactMoney(row.currentValue)}
@@ -1149,7 +1162,7 @@ function DeskBook({ book }: { book: Book }) {
 												{compactMoney(row.totalProfit)} profit
 											</span>
 										</div>
-										<div className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+										<div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
 											<span>{row.investor.frequency} cadence</span>
 											<span>
 												{row.investor.payoutMode === "reinvest"
@@ -1189,22 +1202,22 @@ function DeskBook({ book }: { book: Book }) {
 														) : null}
 													</div>
 												</TableCell>
-												<TableCell className="tabular text-[11px]">
+												<TableCell className="tabular text-xs">
 													{compactMoney(row.principal)}
 												</TableCell>
-												<TableCell className="tabular text-[11px]">
+												<TableCell className="tabular text-xs">
 													{compactMoney(row.currentValue)}
 												</TableCell>
 												<TableCell
 													className={
 														Number(row.totalProfit) >= 0
-															? "tabular text-[11px] text-success"
-															: "tabular text-[11px] text-destructive"
+															? "tabular text-xs text-success"
+															: "tabular text-xs text-destructive"
 													}
 												>
 													{compactMoney(row.totalProfit)}
 												</TableCell>
-												<TableCell className="tabular text-[11px]">
+												<TableCell className="tabular text-xs">
 													{pct(row.xirrPct ?? row.simpleAnnualizedPct)}
 												</TableCell>
 												<TableCell>
@@ -1303,7 +1316,7 @@ function DeskBook({ book }: { book: Book }) {
 														{money(position.price)}
 													</span>
 												</div>
-												<div className="flex items-center justify-between gap-3 text-[11px]">
+												<div className="flex items-center justify-between gap-3 text-xs">
 													<span className="tabular text-muted-foreground">
 														@ {money(position.averageCost)} ·{" "}
 														{compactMoney(position.marketValue)}
@@ -1371,40 +1384,40 @@ function DeskBook({ book }: { book: Book }) {
 															) : (
 																<ChevronRight className="mr-1 inline size-4 text-muted-foreground" />
 															)}
-															<span className="tabular text-[11px] text-muted-foreground">
+															<span className="tabular text-xs text-muted-foreground">
 																{position.acronym}
 															</span>{" "}
 															{position.stockName}
 														</TableCell>
-														<TableCell className="tabular text-[11px]">
+														<TableCell className="tabular text-xs">
 															{money(position.averageCost)}
 														</TableCell>
-														<TableCell className="tabular text-[11px]">
+														<TableCell className="tabular text-xs">
 															{money(position.price)}
 														</TableCell>
-														<TableCell className="tabular text-[11px]">
+														<TableCell className="tabular text-xs">
 															{compactMoney(position.marketValue)}
 														</TableCell>
 														<TableCell
 															className={
 																Number(position.unrealizedPnl) >= 0
-																	? "tabular text-[11px] text-success"
-																	: "tabular text-[11px] text-destructive"
+																	? "tabular text-xs text-success"
+																	: "tabular text-xs text-destructive"
 															}
 														>
 															<span className="block">
 																{compactMoney(position.unrealizedPnl)}
 															</span>
 															{position.unrealizedPnlPct !== null ? (
-																<span className="block text-[11px]">
+																<span className="block text-xs">
 																	{pct(position.unrealizedPnlPct)}
 																</span>
 															) : null}
 														</TableCell>
-														<TableCell className="tabular text-[11px]">
+														<TableCell className="tabular text-xs">
 															{pct(position.weightPct, 1)}
 														</TableCell>
-														<TableCell className="tabular text-[11px]">
+														<TableCell className="tabular text-xs">
 															{position.zExitPrice
 																? money(position.zExitPrice)
 																: "—"}
@@ -1462,7 +1475,7 @@ function DeskBook({ book }: { book: Book }) {
 												{pct(position.realizedPct)}
 											</span>
 										</div>
-										<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+										<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
 											<span className="tabular">
 												{tctDate(position.openedAtIso)} →{" "}
 												{tctDate(position.closedAtIso)} · {position.holdingDays}
@@ -1472,7 +1485,7 @@ function DeskBook({ book }: { book: Book }) {
 												{exitReasonLabel(position.exitReason)}
 											</span>
 										</div>
-										<div className="tabular text-[11px]">
+										<div className="tabular text-xs">
 											<span className="text-muted-foreground">
 												Realized P/L{" "}
 											</span>
@@ -1506,27 +1519,27 @@ function DeskBook({ book }: { book: Book }) {
 												key={`${position.stockId}:${position.closedAtIso}`}
 											>
 												<TableCell className="truncate">
-													<span className="tabular text-[11px] text-muted-foreground">
+													<span className="tabular text-xs text-muted-foreground">
 														{position.acronym}
 													</span>{" "}
 													{position.name}
 												</TableCell>
-												<TableCell className="tabular text-[11px] text-muted-foreground">
+												<TableCell className="tabular text-xs text-muted-foreground">
 													{tctDate(position.openedAtIso)} →{" "}
 													{tctDate(position.closedAtIso)} ·{" "}
 													{position.holdingDays}d
 												</TableCell>
 												<TableCell
-													className={`tabular text-[11px] ${Number(position.realizedPnl) >= 0 ? "text-success" : "text-destructive"}`}
+													className={`tabular text-xs ${Number(position.realizedPnl) >= 0 ? "text-success" : "text-destructive"}`}
 												>
 													{compactMoney(position.realizedPnl)}
 												</TableCell>
 												<TableCell
-													className={`tabular text-[11px] ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
+													className={`tabular text-xs ${(position.realizedPct ?? 0) >= 0 ? "text-success" : "text-destructive"}`}
 												>
 													{pct(position.realizedPct)}
 												</TableCell>
-												<TableCell className="text-[11px] text-muted-foreground">
+												<TableCell className="text-xs text-muted-foreground">
 													{exitReasonLabel(position.exitReason)}
 												</TableCell>
 											</TableRow>
@@ -1559,11 +1572,11 @@ function DeskBook({ book }: { book: Book }) {
 													{trade.stockName}
 												</span>
 											</div>
-											<span className="shrink-0 text-[11px] text-muted-foreground">
+											<span className="shrink-0 text-xs text-muted-foreground">
 												{tctDate(trade.occurredAtIso)}
 											</span>
 										</div>
-										<div className="flex items-center justify-between gap-3 text-[11px]">
+										<div className="flex items-center justify-between gap-3 text-xs">
 											<span className="tabular text-muted-foreground">
 												{trade.shares.toLocaleString()} @ {money(trade.price)} ·{" "}
 												{compactMoney(trade.notional)}
@@ -1598,13 +1611,13 @@ function DeskBook({ book }: { book: Book }) {
 														{trade.side}
 													</StatusBadge>
 												</TableCell>
-												<TableCell className="tabular text-[11px]">
+												<TableCell className="tabular text-xs">
 													{trade.shares.toLocaleString()}
 												</TableCell>
-												<TableCell className="tabular text-[11px]">
+												<TableCell className="tabular text-xs">
 													{money(trade.price)}
 												</TableCell>
-												<TableCell className="tabular text-[11px]">
+												<TableCell className="tabular text-xs">
 													{compactMoney(trade.notional)}
 												</TableCell>
 												<TableCell className="text-xs text-muted-foreground">

@@ -76,16 +76,17 @@ export function money(
 
 export function compactMoney(
 	value: string | number | null | undefined,
+	digits = 2,
 ): string {
 	if (value === null || value === undefined || value === "") return "—";
 	const parsed = typeof value === "number" ? value : Number(value);
 	if (!Number.isFinite(parsed)) return "—";
 	const abs = Math.abs(parsed);
-	if (abs >= 1e12) return `$${(parsed / 1e12).toFixed(2)}t`;
-	if (abs >= 1e9) return `$${(parsed / 1e9).toFixed(2)}b`;
-	if (abs >= 1e6) return `$${(parsed / 1e6).toFixed(2)}m`;
-	if (abs >= 1e3) return `$${(parsed / 1e3).toFixed(2)}k`;
-	return money(parsed);
+	if (abs >= 1e12) return `$${(parsed / 1e12).toFixed(digits)}t`;
+	if (abs >= 1e9) return `$${(parsed / 1e9).toFixed(digits)}b`;
+	if (abs >= 1e6) return `$${(parsed / 1e6).toFixed(digits)}m`;
+	if (abs >= 1e3) return `$${(parsed / 1e3).toFixed(digits)}k`;
+	return money(parsed, digits);
 }
 
 export function pct(value: number | null | undefined, digits = 2): string {

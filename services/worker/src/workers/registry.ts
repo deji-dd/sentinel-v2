@@ -350,6 +350,16 @@ export const REGISTERED_WORKERS: WorkerDefinition[] = [
 		schedule: { type: "cron", pattern: "0 7 * * *", timezone: "Etc/UTC" },
 	},
 	{
+		id: "stocks:monthly_report",
+		lane: "standard",
+		// Plain monthly cron. Fires on the 2nd so every closed term from the
+		// reported month is already past the 24-hour public disclosure delay.
+		scheduleSource: "bullmq",
+		description:
+			"Monthly forum-ready image report for the live book (2nd at 08:00 UTC, deduped per month)",
+		schedule: { type: "cron", pattern: "0 8 2 * *", timezone: "Etc/UTC" },
+	},
+	{
 		id: "stocks:reconcile",
 		lane: "standard",
 		// WP3 wave 2 (5-minute plain cron): prod duration ~0.1s vs 300s (G3).

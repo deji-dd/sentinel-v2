@@ -863,6 +863,8 @@ export const CAPITAL_ALERT_KINDS = [
 	"key_failure",
 	/** NAV milestones, trends, drawdowns, exposure and the daily digest. */
 	"insight",
+	/** The monthly, forum-postable image report for the live book. */
+	"monthly_report",
 	/** A personal investor DM could not be delivered; sent to the owner. */
 	"dm_failure",
 	/** Manual desk test: always delivered, even when a book's alerts are muted. */
@@ -938,6 +940,77 @@ export interface CapitalAlertChartContext {
 	referenceAtIso?: string | null;
 }
 
+/** One completed trade term listed in the monthly report. */
+export interface CapitalMonthlyReportTrade {
+	stockId: number;
+	acronym: string;
+	name: string;
+	openedAtIso: string;
+	closedAtIso: string;
+	holdingDays: number;
+	/** Realized return as a percentage of the term's total buy cost. */
+	realizedPct: number | null;
+}
+
+/** One month in the recent-month track record strip. */
+export interface CapitalMonthlyReportMonth {
+	monthKey: string;
+	/** Short label, e.g. "Nov". */
+	label: string;
+	returnPct: number | null;
+}
+
+/**
+ * Everything the bot needs to draw the monthly report image.
+ *
+ * Deliberately public-safe: unit price, percentages, ratios, closed-term
+ * returns and the public fee schedule only. No cash balances, AUM, position
+ * sizes, open positions or target weights ever enter this payload.
+ */
+export interface CapitalMonthlyReport {
+	/** "YYYY-MM" of the month the report covers. */
+	monthKey: string;
+	/** "November 2026". */
+	monthLabel: string;
+	periodStartIso: string;
+	periodEndIso: string;
+	generatedAtIso: string;
+	/** Unit price at the previous month's close, 6dp display string. */
+	unitPriceOpen: string;
+	/** Unit price at this month's close, 6dp display string. */
+	unitPriceClose: string;
+	monthReturnPct: number | null;
+	/** True for the launch month, where the opening mark is par ($1.00). */
+	openingFromPar: boolean;
+	bestDayPct: number | null;
+	worstDayPct: number | null;
+	positiveDays: number;
+	observedDays: number;
+	monthMaxDrawdownPct: number | null;
+	/** Daily close series for the month, opening mark first. */
+	series: CapitalAlertChartPoint[];
+	/** Total closed trades in the month (the list below may be capped). */
+	closedTradeCount: number;
+	winRatePct: number | null;
+	averageClosedPct: number | null;
+	averageHoldingDays: number | null;
+	closedTrades: CapitalMonthlyReportTrade[];
+	sinceInception: {
+		unitPrice: string;
+		returnPct: number | null;
+		days: number;
+		cagrPct: number | null;
+		maxDrawdownPct: number | null;
+		sharpe: number | null;
+		calmar: number | null;
+	};
+	monthlyHistory: CapitalMonthlyReportMonth[];
+	feeSchedule: Array<{ label: string; feeBps: number }>;
+	withdrawalPerformanceFeeBps: number;
+	exitFeeBps: number;
+	investorCount: number | null;
+}
+
 export interface CapitalAlertPayload {
 	kind: CapitalAlertKind;
 	book: CapitalBook;
@@ -958,6 +1031,8 @@ export interface CapitalAlertPayload {
 	trade?: CapitalTradeContext;
 	/** Unit-price history for a generated chart on insight alerts. */
 	chart?: CapitalAlertChartContext;
+	/** Full report context; the bot renders this as one image attachment. */
+	monthlyReport?: CapitalMonthlyReport;
 	/**
 	 * Order this alert is about, when it has one. The bot stores the sent
 	 * message's channel/id back onto the order so a later fill can replace

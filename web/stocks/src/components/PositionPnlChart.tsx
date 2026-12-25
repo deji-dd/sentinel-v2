@@ -218,7 +218,7 @@ export function PositionPnlChart({
 						dataKey="ts"
 						type="number"
 						domain={["dataMin", "dataMax"]}
-						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
 						tickFormatter={(value) => formatAxisTime(value)}
 						minTickGap={36}
 						tickMargin={8}
@@ -226,7 +226,7 @@ export function PositionPnlChart({
 						axisLine={false}
 					/>
 					<YAxis
-						tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+						tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
 						tickLine={false}
 						axisLine={false}
 						width={52}
@@ -267,7 +267,7 @@ export function PositionPnlChart({
 								value: `${line.label} ${money(line.price)}`,
 								position: line.position,
 								fill: line.color,
-								fontSize: 10,
+								fontSize: 11,
 							}}
 						/>
 					))}

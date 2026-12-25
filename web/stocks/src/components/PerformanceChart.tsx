@@ -368,7 +368,7 @@ export function PerformanceChart({
 							dataKey="ts"
 							type="number"
 							domain={["dataMin", "dataMax"]}
-							tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+							tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
 							tickFormatter={(value) => formatAxisTime(value, granularity)}
 							minTickGap={40}
 							tickMargin={8}
@@ -376,7 +376,7 @@ export function PerformanceChart({
 							axisLine={false}
 						/>
 						<YAxis
-							tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+							tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
 							tickLine={false}
 							axisLine={false}
 							width={yTickWidth}
@@ -420,7 +420,7 @@ export function PerformanceChart({
 									value: marker.label,
 									position: "insideTop",
 									fill: "var(--primary)",
-									fontSize: 10,
+									fontSize: 11,
 								}}
 							/>
 						))}
@@ -555,7 +555,7 @@ export function PerformanceChart({
 				</div>
 			) : null}
 			{showDetails ? (
-				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground">
+				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-xs text-muted-foreground">
 					<span title={growthPeriod.title}>
 						{growthPeriod.label}{" "}
 						<span
@@ -591,7 +591,7 @@ export function PerformanceChart({
 				</div>
 			) : null}
 			{markers.length ? (
-				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground">
+				<div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-xs text-muted-foreground">
 					{markers.map((marker) => (
 						<span key={`${marker.ts}:${marker.label}`}>
 							<span className="mr-1.5 inline-block size-1.5 rounded-full bg-primary align-middle" />

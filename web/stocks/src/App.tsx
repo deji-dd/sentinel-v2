@@ -182,14 +182,13 @@ export function App() {
 				<Router path={path} isOwner={owner} />
 			</main>
 			<footer className="border-t border-border/60 px-4 py-6 text-center text-xs text-muted-foreground">
-				Made with {"<"}3 by{" "}
+				Built by{" "}
 				<a
 					href="https://www.torn.com/profiles.php?XID=1934909"
 					className="text-primary underline"
 				>
 					Blasted
-				</a>{" "}
-				<br />
+				</a>
 			</footer>
 		</div>
 	);

@@ -10,6 +10,7 @@ import { runStockAccountingCycle } from "./handlers/stocks/accounting.handler";
 import {
 	runStockAlertsCycle,
 	runStockDailyDigest,
+	runStockMonthlyReport,
 } from "./handlers/stocks/alerts.handler";
 import { runCapitalAlphaReestimate } from "./handlers/stocks/alpha-reestimate.handler";
 import { runStockEngineCycle } from "./handlers/stocks/engine.handler";
@@ -71,6 +72,9 @@ export const HANDLERS: Record<string, JobHandler> = {
 	"stocks:alerts": runStockAlertsCycle,
 	"stocks:daily_digest": async () => {
 		await runStockDailyDigest();
+	},
+	"stocks:monthly_report": async () => {
+		await runStockMonthlyReport();
 	},
 	"stocks:engine": runStockEngineCycle,
 	"stocks:history": runStockHistorySeed,

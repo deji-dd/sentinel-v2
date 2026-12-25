@@ -6,12 +6,14 @@ import {
 	db,
 	desc,
 	eq,
+	getCapitalConfig,
 	getCapitalState,
 	getWorkerState,
 	gte,
 	lt,
 	readCapitalDepositAt,
 	sql,
+	tornStocks,
 	upsertWorkerState,
 	WORKER_STATE_IDS,
 } from "@sentinel/database";
@@ -29,6 +31,7 @@ import {
 	capitalDayStart,
 	computeNav,
 	DAY_MS,
+	daysBetween,
 	floorToUtcBucket,
 	formatMoney,
 	formatNavPerUnit,
@@ -41,6 +44,12 @@ import {
 	parseMoney,
 } from "@sentinel/utils";
 
+import {
+	buildCapitalMonthlyReport,
+	type MonthlyClosedTerm,
+	type MonthlyDailyPoint,
+	monthlyReportWindow,
+} from "./monthly-report";
 import {
 	runCapitalInvestorDigests,
 	runCapitalPersonalAlertsCycle,
@@ -932,6 +941,229 @@ export async function sendDailyDigest(
 			reference: { value: parseMoney("1"), label: "Par $1.00" },
 		}),
 	);
+}
+
+/** A resend needs a new calendar month anyway; this blocks same-month replays. */
+const MONTHLY_REPORT_COOLDOWN_MS = 35 * DAY_MS;
+
+/**
+ * Replays the fill ledger into completed trade terms, mirroring the API's
+ * public closed-position calculation: a term ends when the position's shares
+ * reach zero, and its return is realized P/L over the term's total buy cost.
+ */
+async function loadMonthlyClosedTerms(
+	book: CapitalBook,
+): Promise<MonthlyClosedTerm[]> {
+	const [fills, stocks] = await Promise.all([
+		db
+			.select({
+				id: capitalFills.id,
+				stockId: capitalFills.stockId,
+				side: capitalFills.side,
+				shares: capitalFills.shares,
+				notional: capitalFills.notional,
+				fees: capitalFills.fees,
+				occurredAt: capitalFills.occurredAt,
+			})
+			.from(capitalFills)
+			.where(eq(capitalFills.book, book))
+			.orderBy(capitalFills.occurredAt, capitalFills.recordedAt),
+		db
+			.select({
+				id: tornStocks.id,
+				name: tornStocks.name,
+				acronym: tornStocks.acronym,
+			})
+			.from(tornStocks),
+	]);
+	const stockMap = new Map<number, { name: string; acronym: string }>();
+	for (const stock of stocks) {
+		const id = Number.parseInt(stock.id, 10);
+		if (Number.isFinite(id)) {
+			stockMap.set(id, { name: stock.name, acronym: stock.acronym });
+		}
+	}
+
+	const terms: MonthlyClosedTerm[] = [];
+	const open = new Map<
+		number,
+		{
+			openedAt: Date;
+			shares: number;
+			cost: bigint;
+			totalBuy: bigint;
+			realized: bigint;
+		}
+	>();
+	for (const fill of fills) {
+		if (fill.side === "buy") {
+			let state = open.get(fill.stockId);
+			if (!state || state.shares <= 0) {
+				state = {
+					openedAt: fill.occurredAt,
+					shares: 0,
+					cost: 0n,
+					totalBuy: 0n,
+					realized: 0n,
+				};
+			}
+			const cost = parseMoney(fill.notional) + parseMoney(fill.fees);
+			state.shares += fill.shares;
+			state.cost += cost;
+			state.totalBuy += cost;
+			open.set(fill.stockId, state);
+			continue;
+		}
+		const state = open.get(fill.stockId);
+		if (!state || state.shares <= 0) continue;
+		const sold = Math.min(fill.shares, state.shares);
+		const removed =
+			sold >= state.shares
+				? state.cost
+				: (state.cost * BigInt(sold)) / BigInt(state.shares);
+		state.realized +=
+			parseMoney(fill.notional) - parseMoney(fill.fees) - removed;
+		state.shares -= sold;
+		state.cost -= removed;
+		if (state.shares > 0) {
+			open.set(fill.stockId, state);
+			continue;
+		}
+		const stock = stockMap.get(fill.stockId);
+		terms.push({
+			stockId: fill.stockId,
+			acronym: stock?.acronym ?? `#${fill.stockId}`,
+			name: stock?.name ?? `Stock #${fill.stockId}`,
+			openedAt: state.openedAt,
+			closedAt: fill.occurredAt,
+			holdingDays: daysBetween(state.openedAt, fill.occurredAt),
+			realizedPct:
+				state.totalBuy > 0n
+					? (moneyToNumber(state.realized) / moneyToNumber(state.totalBuy)) *
+						100
+					: null,
+		});
+		open.delete(fill.stockId);
+	}
+	return terms;
+}
+
+/**
+ * One book's monthly report. Runs from its own 2nd-of-the-month cron worker,
+ * so by the time it fires every closed term from the month is past the public
+ * 24-hour disclosure delay. The key is the reported month: a restart or a
+ * manual trigger cannot send the same month twice.
+ */
+export async function sendMonthlyReport(
+	book: CapitalBook,
+	now: Date,
+): Promise<void> {
+	const { monthKey, monthLabel, periodStart, periodEnd } =
+		monthlyReportWindow(now);
+	const reportKey = `${book}:monthly_report:${monthKey}`;
+	if (!(await shouldFire(reportKey, MONTHLY_REPORT_COOLDOWN_MS))) return;
+
+	const [config, dailyRows, firstBuyRows, closedTerms] = await Promise.all([
+		getCapitalConfig(book),
+		db
+			.select({
+				capturedAt: capitalNavSnapshots.capturedAt,
+				navPerUnit: capitalNavSnapshots.navPerUnit,
+				investorCount: capitalNavSnapshots.investorCount,
+			})
+			.from(capitalNavSnapshots)
+			.where(
+				and(
+					eq(capitalNavSnapshots.book, book),
+					eq(capitalNavSnapshots.granularity, "daily"),
+					lt(capitalNavSnapshots.capturedAt, periodEnd),
+				),
+			)
+			.orderBy(capitalNavSnapshots.capturedAt),
+		db
+			.select({ at: capitalFills.occurredAt })
+			.from(capitalFills)
+			.where(and(eq(capitalFills.book, book), eq(capitalFills.side, "buy")))
+			.orderBy(capitalFills.occurredAt)
+			.limit(1),
+		loadMonthlyClosedTerms(book),
+	]);
+	const daily: MonthlyDailyPoint[] = dailyRows.map((row) => ({
+		capturedAt: row.capturedAt,
+		navPerUnit: row.navPerUnit,
+		investorCount: row.investorCount,
+	}));
+	const report = buildCapitalMonthlyReport({
+		monthKey,
+		monthLabel,
+		periodStart,
+		periodEnd,
+		generatedAt: now,
+		feeSchedule: [
+			{ label: "Daily", feeBps: config.feeRateDailyBps },
+			{ label: "Weekly", feeBps: config.feeRateWeeklyBps },
+			{ label: "Monthly", feeBps: config.feeRateMonthlyBps },
+		],
+		withdrawalPerformanceFeeBps: config.withdrawalPerformanceFeeEnabled
+			? config.withdrawalPerformanceFeeBps
+			: 0,
+		exitFeeBps: config.withdrawalExitFeeBps,
+		daily,
+		firstBuyAt: firstBuyRows[0]?.at ?? null,
+		closedTerms,
+		disclosureCutoff: book === "live" ? new Date(now.getTime() - DAY_MS) : null,
+	});
+	if (!report) {
+		logger.warn(
+			`Monthly report for ${book} ${monthKey} skipped: no daily closes for the month.`,
+		);
+		return;
+	}
+
+	broadcast({
+		kind: "monthly_report",
+		book,
+		title: `${book === "paper" ? "TEST " : ""}Monthly report — ${monthLabel}`,
+		body: `Attached is the ${monthLabel} report image, ready for the forum thread. Unit-price returns, drawdown, closed-trade outcomes and fees only; no AUM, position sizes or open positions.`,
+		fields: [
+			{
+				name: "Month",
+				value:
+					report.monthReturnPct !== null
+						? signedPct(report.monthReturnPct)
+						: "—",
+				inline: true,
+			},
+			{ name: "Unit price", value: `$${report.unitPriceClose}`, inline: true },
+			{
+				name: "Closed trades",
+				value: String(report.closedTradeCount),
+				inline: true,
+			},
+			{
+				name: "Since inception",
+				value:
+					report.sinceInception.returnPct !== null
+						? signedPct(report.sinceInception.returnPct)
+						: "—",
+				inline: true,
+			},
+		],
+		link:
+			book === "paper" ? PAPER_DESK_URL : "https://stocks.blasted-labs.tech/",
+		monthlyReport: report,
+	});
+}
+
+/** Sends the last complete month's report for the live book. */
+export async function runStockMonthlyReport(now = new Date()): Promise<void> {
+	try {
+		await sendMonthlyReport("live", now);
+	} catch (error) {
+		logger.error(
+			`Monthly report failed for live: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
 }
 
 export async function runStockDailyDigest(now = new Date()): Promise<void> {

@@ -38,6 +38,7 @@ export const WORKER_TIMEOUT_BUDGETS_MS: Readonly<Record<string, number>> = {
 	"stocks:accounting": 300_000,
 	"stocks:alerts": 300_000,
 	"stocks:daily_digest": 300_000,
+	"stocks:monthly_report": 300_000,
 	"stocks:reconcile": 300_000,
 	"subversive:stock_alerts": 300_000,
 	"subversive:shoplifting_alerts": 300_000,
