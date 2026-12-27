@@ -29,13 +29,13 @@ weight, the four research-only regime features, simple interactions, top-k).
 
 ## 1. Refreshed baseline (new data, current code)
 
-| Metric | Rule (top-5) | Model (top-5 by probability) |
-|---|---:|---:|
-| CAGR | 15.09% | 15.47% |
-| Sharpe | 4.51 | 4.23 |
-| Max drawdown | 1.05% | 1.51% |
-| Hit rate (blocks) | 79% | 79% |
-| 95% bootstrap CI CAGR | [8.0%, 22.0%] | [8.1%, 23.1%] |
+| Metric                |  Rule (top-5) | Model (top-5 by probability) |
+| --------------------- | ------------: | ---------------------------: |
+| CAGR                  |        15.09% |                       15.47% |
+| Sharpe                |          4.51 |                         4.23 |
+| Max drawdown          |         1.05% |                        1.51% |
+| Hit rate (blocks)     |           79% |                          79% |
+| 95% bootstrap CI CAGR | [8.0%, 22.0%] |                [8.1%, 23.1%] |
 
 Holdout quality: AUC 0.573 (folds 0.535–0.615), calibration error 0.026, Brier
 0.209, log loss 0.609, base hit rate 30.5%. Fold AUCs: 0.535, 0.537, 0.608, 0.584,
@@ -52,15 +52,15 @@ holdout. **The conclusion does not change: no demonstrated edge.**
 
 `ml_min_confidence` currently 0.25 (would reject only 3.8% of live predictions).
 
-| Floor | Candidates kept | Blocks | CAGR | Sharpe |
-|---:|---:|---:|---:|---:|
-| 0.00 | 1,853 | 19 | 15.5% | 4.23 |
-| 0.25 | 1,795 | 19 | 16.6% | 4.68 |
-| 0.29 | 1,389 | 19 | 15.7% | 4.29 |
-| 0.30 | 1,249 | 19 | 14.9% | 3.88 |
-| 0.35 | 534 | 15 | 13.4% | 2.66 |
-| 0.39 | 187 | 6 | 21.5% | 4.97 |
-| 0.40 | 155 | 4 | 12.8% | 3.27 |
+| Floor | Candidates kept | Blocks |  CAGR | Sharpe |
+| ----: | --------------: | -----: | ----: | -----: |
+|  0.00 |           1,853 |     19 | 15.5% |   4.23 |
+|  0.25 |           1,795 |     19 | 16.6% |   4.68 |
+|  0.29 |           1,389 |     19 | 15.7% |   4.29 |
+|  0.30 |           1,249 |     19 | 14.9% |   3.88 |
+|  0.35 |             534 |     15 | 13.4% |   2.66 |
+|  0.39 |             187 |      6 | 21.5% |   4.97 |
+|  0.40 |             155 |      4 | 12.8% |   3.27 |
 
 0.25 vs no floor: +0.072 pp/block, p 0.35. Above ~0.32 the sample collapses
 (15 → 6 blocks), so the “21.5%” at 0.39 is a handful of blocks and not evidence.
@@ -71,14 +71,14 @@ holdout. **The conclusion does not change: no demonstrated edge.**
 Within the top 5 by probability, weight each name by the model probability
 instead of equal weight (all 19 blocks):
 
-| Weighting | CAGR | Sharpe | MaxDD |
-|---|---:|---:|---:|
-| equal (model top-5) | 15.47% | 4.23 | 1.51% |
-| ∝ probability | 15.57% | 4.26 | 1.55% |
-| ∝ probability² | 15.64% | 4.26 | 1.59% |
-| ∝ probability⁴ | 15.71% | 4.15 | 1.68% |
-| ∝ edge (p − base-rate)⁺ | 15.15% | 3.34 | 2.31% |
-| rule top-5 weighted by model p | 15.30% | 4.52 | 1.17% |
+| Weighting                      |   CAGR | Sharpe | MaxDD |
+| ------------------------------ | -----: | -----: | ----: |
+| equal (model top-5)            | 15.47% |   4.23 | 1.51% |
+| ∝ probability                  | 15.57% |   4.26 | 1.55% |
+| ∝ probability²                 | 15.64% |   4.26 | 1.59% |
+| ∝ probability⁴                 | 15.71% |   4.15 | 1.68% |
+| ∝ edge (p − base-rate)⁺        | 15.15% |   3.34 | 2.31% |
+| rule top-5 weighted by model p | 15.30% |   4.52 | 1.17% |
 
 Every variant is inside noise; stronger tilts give lower Sharpe. Sizing by model
 confidence does not create an edge here.
@@ -87,14 +87,14 @@ confidence does not create an edge here.
 
 Engine blend: `ruleScore·(1−w) + 100·probability·w`, top 5.
 
-| w | CAGR | Sharpe |
-|---:|---:|---:|
-| 0 (pure rule) | 15.09% | 4.51 |
-| 0.10 | 14.58% | 4.15 |
-| 0.25 (current config) | 14.75% | 4.13 |
-| 0.50 | 15.62% | 4.24 |
-| 0.75 | 15.20% | 4.14 |
-| 1 (pure model) | 15.47% | 4.23 |
+|                     w |   CAGR | Sharpe |
+| --------------------: | -----: | -----: |
+|         0 (pure rule) | 15.09% |   4.51 |
+|                  0.10 | 14.58% |   4.15 |
+| 0.25 (current config) | 14.75% |   4.13 |
+|                  0.50 | 15.62% |   4.24 |
+|                  0.75 | 15.20% |   4.14 |
+|        1 (pure model) | 15.47% |   4.23 |
 
 All differences are noise (p 0.32–1.0). If ML were ever enabled, the current
 0.25 is not the best point, but nothing here justifies picking another.
@@ -103,11 +103,11 @@ All differences are noise (p 0.32–1.0). If ML were ever enabled, the current
 
 Trained with the same walk-forward protocol and L2 choice:
 
-| Features | Fold mean AUC | Holdout AUC | Top-5 CAGR |
-|---|---:|---:|---:|
-| 12 deployment features | 0.5756 | 0.5729 | 15.47% |
-| + 4 research regime features | 0.5654 | 0.5683 | 14.98% |
-| + 4 hand-made interactions | 0.5747 | 0.5712 | 15.47% |
+| Features                     | Fold mean AUC | Holdout AUC | Top-5 CAGR |
+| ---------------------------- | ------------: | ----------: | ---------: |
+| 12 deployment features       |        0.5756 |      0.5729 |     15.47% |
+| + 4 research regime features |        0.5654 |      0.5683 |     14.98% |
+| + 4 hand-made interactions   |        0.5747 |      0.5712 |     15.47% |
 
 None improves. The four “research-only” regime features were never wired in; this
 confirms that was the right call.
@@ -127,13 +127,13 @@ mean rank-IC (grid up to 50; results ~flat at 0.091).
 
 Scanning top-k (an unregistered diagnostic) produced the only nominal hit:
 
-| k (rule, equal weight) | Holdout CAGR | Holdout Sharpe | Fold CAGRs |
-|---:|---:|---:|---|
-| 1 | 15.31% | 2.74 | 15.5, 23.9, 19.6, 20.9, 22.3 |
-| 2 | 18.96% | 4.40 | 15.7, 17.6, 12.6, 9.3, 24.2 |
-| 3 | **19.03%** | **5.70** | 18.9, 5.9, 14.1, 7.2, 18.9 |
-| 5 (current harness) | 15.09% | 4.51 | 13.2, 6.1, 14.0, 6.1, 18.0 |
-| 10 | 15.43% | 4.67 | 15.2, 5.5, 13.4, 5.7, 16.5 |
+| k (rule, equal weight) | Holdout CAGR | Holdout Sharpe | Fold CAGRs                   |
+| ---------------------: | -----------: | -------------: | ---------------------------- |
+|                      1 |       15.31% |           2.74 | 15.5, 23.9, 19.6, 20.9, 22.3 |
+|                      2 |       18.96% |           4.40 | 15.7, 17.6, 12.6, 9.3, 24.2  |
+|                      3 |   **19.03%** |       **5.70** | 18.9, 5.9, 14.1, 7.2, 18.9   |
+|    5 (current harness) |       15.09% |           4.51 | 13.2, 6.1, 14.0, 6.1, 18.0   |
+|                     10 |       15.43% |           4.67 | 15.2, 5.5, 13.4, 5.7, 16.5   |
 
 Holdout paired top-3 − top-5: +0.186 pp/block, p 0.007 **uncorrected**; pooled
 across the 5 folds + holdout: +0.103 pp/block, t 1.98, positive in only 36/74
