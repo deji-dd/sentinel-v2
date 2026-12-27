@@ -1318,6 +1318,9 @@ function DeskBook({ book }: { book: Book }) {
 													<span className="tabular text-muted-foreground">
 														@ {money(position.averageCost)} ·{" "}
 														{compactMoney(position.marketValue)}
+														{position.holdingDays !== null
+															? ` · ${position.holdingDays}d held`
+															: ""}
 													</span>
 													<span
 														className={
@@ -1351,6 +1354,7 @@ function DeskBook({ book }: { book: Book }) {
 									<TableHeader>
 										<TableRow>
 											<TableHead>Stock</TableHead>
+											<TableHead>Days held</TableHead>
 											<TableHead>Avg cost</TableHead>
 											<TableHead>Price</TableHead>
 											<TableHead>Value</TableHead>
@@ -1388,6 +1392,11 @@ function DeskBook({ book }: { book: Book }) {
 															{position.stockName}
 														</TableCell>
 														<TableCell className="tabular text-xs">
+															{position.holdingDays !== null
+																? `${position.holdingDays}d`
+																: "—"}
+														</TableCell>
+														<TableCell className="tabular text-xs">
 															{money(position.averageCost)}
 														</TableCell>
 														<TableCell className="tabular text-xs">
@@ -1423,7 +1432,7 @@ function DeskBook({ book }: { book: Book }) {
 													</TableRow>
 													{expanded ? (
 														<TableRow>
-															<TableCell colSpan={7}>
+															<TableCell colSpan={8}>
 																<PositionPnlDetail
 																	book={book}
 																	position={position}

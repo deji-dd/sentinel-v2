@@ -570,6 +570,8 @@ export interface CapitalPositionView {
 	zExitPrice: CapitalDecimal | null;
 	zExitSigma: number | null;
 	openedAtIso: string | null;
+	/** Whole days since the position opened; null when the open time is unknown. */
+	holdingDays: number | null;
 }
 
 export interface CapitalInvestorAdminRow {

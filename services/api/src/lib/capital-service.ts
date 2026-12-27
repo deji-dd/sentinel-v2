@@ -681,6 +681,7 @@ async function loadPositions(
 	showDollars = true,
 ): Promise<CapitalPositionView[]> {
 	const latestFills = cutoff ? await loadLatestFillTimes(book) : null;
+	const now = new Date();
 	const rows = await db
 		.select({
 			stockId: capitalPositions.stockId,
@@ -742,6 +743,7 @@ async function loadPositions(
 				zExitPrice: null as string | null,
 				zExitSigma: null as number | null,
 				openedAtIso: iso(row.openedAt),
+				holdingDays: row.openedAt ? daysBetween(row.openedAt, now) : null,
 			};
 		});
 	const zExits = showDollars

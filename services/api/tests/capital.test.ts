@@ -1008,6 +1008,39 @@ describe("capital API", () => {
 		expect(Array.isArray(body.positions)).toBe(true);
 	});
 
+	test("admin overview reports whole days held for open positions", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const stockId = 9_000_399;
+		try {
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.insert(capitalPositions).values({
+				book: "paper",
+				stockId,
+				shares: 10,
+				costBasis: "100.000000",
+				openedAt: new Date(Date.now() - 3 * 86_400_000 - 60_000),
+			});
+
+			const response = await app.handle(
+				new Request("http://localhost/v2/capital/admin/paper/overview", {
+					headers: cookieFor(sessionId),
+				}),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				positions: Array<{ stockId: number; holdingDays: number | null }>;
+			};
+			const position = body.positions.find((row) => row.stockId === stockId);
+			expect(position?.holdingDays).toBe(3);
+		} finally {
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+		}
+	});
+
 	test("payment intents carry no deposit cadence or payout-mode override", async () => {
 		if (!sessionId) throw new Error("No session fixture.");
 		const investors = await app.handle(
