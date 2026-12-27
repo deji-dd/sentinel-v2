@@ -111,7 +111,6 @@ function PortfolioHero({
 					<LiveStatus
 						asOfIso={latestPerf?.capturedAtIso}
 						lastUpdatedAt={lastUpdatedAt}
-						connected={connected}
 					/>
 				</div>
 				<h1 className="mt-3 font-serif text-[clamp(62px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">

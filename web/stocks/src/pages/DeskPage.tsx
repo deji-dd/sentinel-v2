@@ -289,17 +289,16 @@ function DeskBook({ book }: { book: Book }) {
 		withdrawQuote !== null && withdrawQuoteRemaining <= 0;
 	const withdrawDraftStorageKey = withdrawalDraftKey("desk", book);
 
-	const { connected, lastUpdatedAt, markUpdated } =
-		useCapitalLive<CapitalAdminOverview>({
-			view: "admin",
-			book,
-			enabled: authenticated && !authLoading,
-			onSnapshot: (overview, stamp) => {
-				setData(overview);
-				mergeLivePerformance(overview.summary.navPerUnit, stamp);
-				setLoading(false);
-			},
-		});
+	const { lastUpdatedAt, markUpdated } = useCapitalLive<CapitalAdminOverview>({
+		view: "admin",
+		book,
+		enabled: authenticated && !authLoading,
+		onSnapshot: (overview, stamp) => {
+			setData(overview);
+			mergeLivePerformance(overview.summary.navPerUnit, stamp);
+			setLoading(false);
+		},
+	});
 
 	const load = useCallback(async () => {
 		setError(null);
@@ -675,7 +674,6 @@ function DeskBook({ book }: { book: Book }) {
 								<LiveStatus
 									asOfIso={summary.asOfIso}
 									lastUpdatedAt={lastUpdatedAt}
-									connected={connected}
 								/>
 							</div>
 							<p className="mt-3 font-serif text-[clamp(64px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">

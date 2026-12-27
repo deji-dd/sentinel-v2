@@ -137,17 +137,16 @@ function BookOverview({ book }: { book: Book }) {
 			return !value;
 		});
 	};
-	const { connected, lastUpdatedAt, markUpdated } =
-		useCapitalLive<CapitalPublicOverview>({
-			view: "public",
-			book,
-			granularity,
-			onSnapshot: (overview) => {
-				setData(overview);
-				setError(null);
-				setLoading(false);
-			},
-		});
+	const { lastUpdatedAt, markUpdated } = useCapitalLive<CapitalPublicOverview>({
+		view: "public",
+		book,
+		granularity,
+		onSnapshot: (overview) => {
+			setData(overview);
+			setError(null);
+			setLoading(false);
+		},
+	});
 
 	useEffect(() => {
 		let cancelled = false;
@@ -223,7 +222,6 @@ function BookOverview({ book }: { book: Book }) {
 								<LiveStatus
 									asOfIso={summary.asOfIso}
 									lastUpdatedAt={lastUpdatedAt}
-									connected={connected}
 								/>
 							</div>
 							<p className="mt-3 font-serif text-[clamp(64px,8vw,112px)] font-normal leading-[0.92] tracking-[-0.055em] tabular-nums">
