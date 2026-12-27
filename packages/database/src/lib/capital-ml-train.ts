@@ -164,11 +164,24 @@ export interface VolatilityReport {
 	avgWeightSpread: number;
 }
 
+/** One holdout replay at an `ml_min_confidence` floor. */
+export interface MinConfidenceSweepPoint {
+	threshold: number;
+	candidates: number;
+	blocks: number;
+	cagr: number;
+	sharpe: number;
+	maxDrawdown: number;
+	hitRate: number;
+}
+
 export interface DiagnosticsReport {
 	featureIc: FeatureIcReport[];
 	foldBacktests: FoldBacktestReport[];
 	overlap: OverlapReport;
 	volatility: VolatilityReport;
+	/** Research-only: the model arm replayed at several probability floors. */
+	minConfidenceSweep: MinConfidenceSweepPoint[];
 }
 
 export interface CapitalMlTrainResult {
@@ -974,6 +987,33 @@ function blockReturns(
 	return returns;
 }
 
+/**
+ * Research-only replay of the model arm at several `ml_min_confidence` floors.
+ * The production floor is an enable-time veto; the trainer's model-vs-rule arm
+ * has never applied it. This reports what each candidate floor would have done
+ * on the same holdout blocks, so a floor can be chosen with evidence rather
+ * than by changing the config value blindly.
+ */
+export function confidenceThresholdSweep(
+	rows: UniverseRow[],
+	score: (row: UniverseRow) => number,
+	thresholds: readonly number[],
+): MinConfidenceSweepPoint[] {
+	return thresholds.map((threshold) => {
+		const returns = blockReturns(rows, score, 5, threshold);
+		const summary = backtestMetrics(returns);
+		return {
+			threshold,
+			candidates: rows.filter((row) => score(row) >= threshold).length,
+			blocks: summary.blocks,
+			cagr: summary.cagr,
+			sharpe: summary.sharpe,
+			maxDrawdown: summary.maxDrawdown,
+			hitRate: summary.hitRate,
+		};
+	});
+}
+
 function buyAndHoldReturn(
 	universe: UniverseRow[],
 	priceSeries: Map<number, { date: number; close: number }[]>,
@@ -1181,6 +1221,7 @@ export async function trainCapitalMlModel(
 			split.folds,
 			config.minEntryScore,
 		),
+		minConfidenceSweep: [],
 	};
 	const vol = diagnostics.volatility;
 	log(
@@ -1205,6 +1246,45 @@ export async function trainCapitalMlModel(
 	let buyHoldReturns: number[];
 	{
 		const ruleCandidates = holdoutUniverse.filter((row) => row.eligible);
+		const candidateProbabilities = ruleCandidates
+			.map(scoreProbability)
+			.filter(Number.isFinite)
+			.sort((a, b) => a - b);
+		const quantile = (q: number): number => {
+			if (candidateProbabilities.length === 0) return Number.NaN;
+			const index = Math.min(
+				candidateProbabilities.length - 1,
+				Math.max(0, Math.floor((candidateProbabilities.length - 1) * q)),
+			);
+			return candidateProbabilities[index] ?? Number.NaN;
+		};
+		const confidenceThresholds = [
+			...new Set(
+				[
+					0,
+					0.2,
+					0.25,
+					0.3,
+					0.35,
+					0.4,
+					0.45,
+					0.5,
+					quantile(0.25),
+					quantile(0.5),
+					quantile(0.75),
+					quantile(0.9),
+				]
+					.filter(Number.isFinite)
+					.map((value) => Math.round(value * 10_000) / 10_000),
+			),
+		].sort((a, b) => a - b);
+		// Research-only: shows what a confidence floor would have done on the
+		// untouched holdout. The live threshold is still an enable-time setting.
+		diagnostics.minConfidenceSweep = confidenceThresholdSweep(
+			ruleCandidates,
+			scoreProbability,
+			confidenceThresholds,
+		);
 		ruleReturns = blockReturns(
 			ruleCandidates,
 			(row) => row.ruleScore,
@@ -1227,6 +1307,14 @@ export async function trainCapitalMlModel(
 			5,
 		);
 	}
+	log(
+		`Min-confidence sweep (holdout top-5): ${diagnostics.minConfidenceSweep
+			.map(
+				(point) =>
+					`${point.threshold.toFixed(2)} → ${point.candidates} rows / ${(point.cagr * 100).toFixed(1)}% CAGR`,
+			)
+			.join("; ")}`,
+	);
 	const holdoutDays =
 		holdoutUniverse.length > 0
 			? (Math.max(...holdoutUniverse.map((row) => row.date)) -

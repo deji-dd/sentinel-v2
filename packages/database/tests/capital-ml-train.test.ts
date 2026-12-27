@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+	confidenceThresholdSweep,
 	type DatasetRow,
 	EMBARGO_DAYS,
+	type UniverseRow,
 	walkForwardSplit,
 } from "@sentinel/database";
 
@@ -60,5 +62,43 @@ describe("capital ML walk-forward split", () => {
 		expect(split.holdout.length).toBeGreaterThan(
 			Math.max(...split.folds.map((fold) => fold.test.length)),
 		);
+	});
+});
+
+describe("capital ML confidence threshold sweep", () => {
+	const day = 86_400_000;
+	const candidate = (
+		stockId: number,
+		date: number,
+		probability: number,
+		forwardReturnPct: number,
+	): UniverseRow & { probability: number } => ({
+		stockId,
+		date,
+		probability,
+		forwardReturnPct,
+		zscore20: 0,
+		ruleScore: 70,
+		eligible: true,
+	});
+	const rows = [
+		candidate(1, 0, 0.9, 2),
+		candidate(2, 0, 0.6, 1),
+		candidate(1, 20 * day, 0.4, 2),
+		candidate(2, 20 * day, 0.8, -1),
+	];
+	const score = (row: UniverseRow) =>
+		(row as UniverseRow & { probability: number }).probability;
+
+	test("reports the candidates and top-5 blocks each floor would keep", () => {
+		const sweep = confidenceThresholdSweep(rows, score, [0.5, 0.85]);
+		expect(sweep.map((point) => point.threshold)).toEqual([0.5, 0.85]);
+		expect(sweep.map((point) => point.candidates)).toEqual([3, 1]);
+		expect(sweep.map((point) => point.blocks)).toEqual([1, 1]);
+		// With two dates this fixture has one 20-day block; the 0.5 floor keeps
+		// both high-probability names from day 0.
+		expect(sweep[0]?.cagr).toBeGreaterThan(0);
+		// 0.85 leaves only the 0.9 candidate on day 0.
+		expect(sweep[1]?.cagr).toBeCloseTo((1.02 ** (365 / 20) - 1) * 1, 6);
 	});
 });

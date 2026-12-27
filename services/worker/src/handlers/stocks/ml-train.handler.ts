@@ -4,7 +4,10 @@
  * The model is retrained on a fixed cadence, not online. Daily, this worker
  * checks whether an active model exists and is younger than 30 days; if not,
  * and the history store is ready, it trains and activates the result for shadow
- * logging. No operator command is required after a deploy.
+ * logging. Before rotating, the outgoing model must also have accumulated the
+ * same evaluated sample the health guard requires, otherwise a 20-day-label
+ * model would be replaced before 200 outcomes could ever accrue.
+ * No operator command is required after a deploy.
  *
  * Training is CPU-bound for ~10 seconds, so the recurring run is at 03:17 UTC;
  * on boot it also runs once after the history seed has had time to finish.
@@ -12,13 +15,34 @@
  */
 import {
 	capitalHistoryReadiness,
+	capitalOperatingBooks,
 	getActiveCapitalMlModel,
+	getEvaluatedCapitalMlPredictions,
 	trainCapitalMlModel,
 } from "@sentinel/database";
 import { Logger } from "@sentinel/utils";
 
+import { MIN_EVALUATIONS, WINDOW_DAYS } from "./ml-health.handler";
+
 const logger = new Logger("Worker", "StockMlTrain");
-const RETRAIN_AFTER_DAYS = 30;
+export const RETRAIN_AFTER_DAYS = 30;
+
+/**
+ * A model may be rotated only once it is old enough AND its own shadow record
+ * is large enough to judge. Without the sample gate the 20-day label horizon
+ * and the 30-day retrain clock keep the health guard permanently under 200
+ * evaluated predictions (the guard counts only the current active model).
+ */
+export function canRotateActiveMlModel(input: {
+	ageMs: number | null;
+	evaluatedCount: number;
+}): boolean {
+	if (input.ageMs === null) return true;
+	return (
+		input.ageMs >= RETRAIN_AFTER_DAYS * 86_400_000 &&
+		input.evaluatedCount >= MIN_EVALUATIONS
+	);
+}
 
 let training = false;
 
@@ -35,6 +59,31 @@ export async function runStockMlTraining(): Promise<void> {
 		Date.now() - active.trainedAt.getTime() < RETRAIN_AFTER_DAYS * 86_400_000
 	) {
 		return;
+	}
+	if (active) {
+		const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000);
+		const evaluatedCounts = await Promise.all(
+			capitalOperatingBooks().map(async (book) => {
+				const predictions = await getEvaluatedCapitalMlPredictions(
+					book,
+					since,
+					{ modelId: active.id },
+				);
+				return predictions.length;
+			}),
+		);
+		const evaluatedCount = Math.max(0, ...evaluatedCounts);
+		if (
+			!canRotateActiveMlModel({
+				ageMs: Date.now() - active.trainedAt.getTime(),
+				evaluatedCount,
+			})
+		) {
+			logger.info(
+				`Holding active ML model ${active.id}: ${evaluatedCount}/${MIN_EVALUATIONS} evaluated in the last ${WINDOW_DAYS} days; not retraining yet.`,
+			);
+			return;
+		}
 	}
 
 	training = true;

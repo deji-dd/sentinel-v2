@@ -231,7 +231,11 @@ once for the gates. Features, label, model family and the l2 grid are
 pre-registered before the holdout is evaluated; selection uses the mean of
 per-fold AUCs, not a pooled AUC that mixes calibration scales. It runs
 on boot once history is ready (checked 10 minutes after start) and retrains when
-the active model is older than 30 days — no command needed. `bun run capital:ml:train` remains for an immediate
+the active model is older than 30 days and has at least 200 evaluated predictions
+in the trailing 90 days — the same sample the health guard requires. A model with
+too short a scored shadow record is held (logged, not rotated), because the
+20-day label horizon means a 30-day retrain clock would otherwise replace it
+before the guard could ever arm. `bun run capital:ml:train` remains for an immediate
 run or an experiment (`--activate` to store it). Disable with
 `CAPITAL_AUTO_ML_TRAIN=false`.
 
@@ -251,6 +255,13 @@ not part of the deployed feature spec, so the active model and shadow logging
 are unaffected. Current finding: the model and rule pick almost the same names
 (4.1/5 overlap) and the regime features show no usable IC, so further ranking
 complexity is not the next move.
+
+The report also contains a **`minConfidenceSweep`**: the holdout model arm
+replayed at a grid of `ml_min_confidence` floors (plus holdout probability
+quantiles), reporting candidates retained, blocks, CAGR, Sharpe and max drawdown
+for each. It is research-only and never changes the live setting; it exists so a
+floor can be chosen from evidence instead of picked in the config. The trainer's
+model-vs-rule arm itself does not apply the floor.
 
 A research-only HAR model on log realised volatility (5/20/60-day components)
 and inverse-vol position sizing are also reported from the same run. Neither is
