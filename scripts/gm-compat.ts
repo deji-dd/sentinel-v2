@@ -9,7 +9,8 @@
  * use the newer API) work fine.
  *
  * When the legacy API is missing we install synchronous equivalents backed by
- * localStorage and mirror writes to GM.setValue when the manager offers it.
+ * localStorage and mirror writes/deletes to the manager's GM.setValue /
+ * GM.deleteValue when it offers them.
  */
 declare const GM_getValue: unknown;
 
@@ -49,6 +50,18 @@ type UnknownRecord = Record<string, unknown>;
 
 	root.GM_getValue = read;
 	root.GM_setValue = write;
+	root.GM_deleteValue = (key: string) => {
+		try {
+			localStorage.removeItem(key);
+		} catch {}
+		const gm = managerApi();
+		const deleteValue = gm?.deleteValue;
+		if (typeof deleteValue === "function") {
+			try {
+				Promise.resolve(deleteValue.call(gm, key)).catch(() => {});
+			} catch {}
+		}
+	};
 	root.GM_registerMenuCommand ??= () => {};
 	root.GM_openInTab ??= (url: string) => {
 		const gm = managerApi();

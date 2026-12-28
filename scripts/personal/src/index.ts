@@ -7,6 +7,10 @@ import {
 	POLLING_CONFIG,
 	STORAGE_KEYS,
 } from "./config";
+import {
+	initAuctionPriceChecker,
+	openAuctionPriceChecker,
+} from "./modules/auction-price-checker";
 import { CrimesDomObserver } from "./modules/crimes-observer";
 import { GymDomObserver } from "./modules/gym-observer";
 import { IN_PAGE_BADGE_STYLES, SHADOW_STYLES } from "./styles";
@@ -92,6 +96,18 @@ declare function GM_registerMenuCommand(name: string, fn: () => void): void;
 	shadowRoot.appendChild(drawerEl);
 	shadowRoot.appendChild(launcher.getElement());
 
+	// The auction checker predates Blasted's shadow-root UI. It keeps its own
+	// light-DOM modal and page buttons, while using the same shared GM compat
+	// and userscript bundle so Safari no longer needs the legacy GM_* grants.
+	try {
+		initAuctionPriceChecker();
+	} catch (err) {
+		console.error(
+			"[Blasted's Script] Failed to initialise the Auction Price Checker:",
+			err,
+		);
+	}
+
 	// 4. Initialize In-Page DOM Observers
 	const showBadges = GM_getValue<boolean>(
 		STORAGE_KEYS.showBadges,
@@ -155,6 +171,9 @@ declare function GM_registerMenuCommand(name: string, fn: () => void): void;
 		GM_registerMenuCommand("Open Settings", () => {
 			drawer.open();
 			drawer.openSettings();
+		});
+		GM_registerMenuCommand("Open Auction Price Checker", () => {
+			openAuctionPriceChecker();
 		});
 	}
 

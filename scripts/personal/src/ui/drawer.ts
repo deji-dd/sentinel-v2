@@ -5,6 +5,7 @@ import {
 	POLLING_CONFIG,
 	STORAGE_KEYS,
 } from "../config";
+import { openAuctionPriceChecker } from "../modules/auction-price-checker";
 import { BattlestatsTab } from "../modules/battlestats-tab";
 import { CrimesTab } from "../modules/crimes-tab";
 import { StocksTab } from "../modules/stocks-tab";
@@ -340,6 +341,12 @@ export class DrawerPanel {
 					${tabButtons}
 				</div>
 				<div class="drawer-actions">
+					<button id="btn-auction" class="btn-icon" title="Auction Price Checker" aria-label="Open Auction Price Checker">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+							<circle cx="11" cy="11" r="7"></circle>
+							<line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+						</svg>
+					</button>
 					<button id="btn-refresh" class="btn-icon" title="Refresh Data">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
 							<path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />
@@ -372,6 +379,9 @@ export class DrawerPanel {
 			this.refreshActiveTab()
 				.then(() => this.setStatus("Connected", "ok"))
 				.catch(() => this.setStatus("Error", "error"));
+		});
+		this.drawer.querySelector("#btn-auction")?.addEventListener("click", () => {
+			openAuctionPriceChecker();
 		});
 
 		this.drawer

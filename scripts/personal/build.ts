@@ -40,7 +40,7 @@ function getMetadataBanner(version: string): string {
 // @name         Blasted's Script
 // @namespace    blasted.torn
 // @version      ${version}
-// @description  Personal Torn analytics and intelligence hub: Crimes ROI, Battlestats, Stocks, and more
+// @description  Personal Torn analytics and intelligence hub: Crimes ROI, Battlestats, Stocks, Auction Price Checker, and more
 // @author       Blasted [1934909]
 // @match        https://www.torn.com/*
 // @grant        GM_xmlhttpRequest
@@ -52,6 +52,9 @@ function getMetadataBanner(version: string): string {
 // @grant        GM.openInTab
 // @connect      api.blasted-labs.tech
 // @connect      sentinel.blasted-labs.tech
+// @connect      api.torn.com
+// @connect      torn-auction-search.cfeternal.workers.dev
+// @connect      weav3r.dev
 // @connect      localhost
 // @connect      127.0.0.1
 // @downloadURL  https://api.blasted-labs.tech/v2/personal/script.user.js
