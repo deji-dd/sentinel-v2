@@ -10,13 +10,13 @@
 
 Expected value is after the 5% Item Market sales tax, and includes the value of scrapping low rolls for Bunker Bucks (single-bonus floor only, so double-bonus rolls are upside I did not count). "Ask" is the cheapest current listing for the sealed cache.
 
-| Cache            | Cheapest ask | Expected net value | Expected P/L if bought at ask | Expected ROI | Chance the result covers the ask | Median net result |
-| ---------------- | -----------: | -----------------: | ----------------------------: | -----------: | -------------------------------: | ----------------: |
-| Armor Cache      |     $336.8M |            $304.6M |                       −$32.3M |       −9.6% |                             8.7% |            $77.0M |
-| Melee Cache      |     $154.0M |             $84.1M |                       −$69.8M |      −45.4% |                             7.5% |            $36.8M |
-| Small Arms Cache |     $129.1M |             $50.8M |                       −$78.3M |      −60.7% |                             2.7% |            $26.6M |
-| Medium Arms Cache|     $240.0M |            $110.9M |                      −$129.1M |      −53.8% |                             3.4% |            $61.3M |
-| Heavy Arms Cache |     $450.0M |            $147.3M |                      −$302.7M |      −67.3% |                             2.8% |            $85.9M |
+| Cache             | Cheapest ask | Expected net value | Expected P/L if bought at ask | Expected ROI | Chance the result covers the ask | Median net result |
+| ----------------- | -----------: | -----------------: | ----------------------------: | -----------: | -------------------------------: | ----------------: |
+| Armor Cache       |      $336.8M |            $304.6M |                       −$32.3M |        −9.6% |                             8.7% |            $77.0M |
+| Melee Cache       |      $154.0M |             $84.1M |                       −$69.8M |       −45.4% |                             7.5% |            $36.8M |
+| Small Arms Cache  |      $129.1M |             $50.8M |                       −$78.3M |       −60.7% |                             2.7% |            $26.6M |
+| Medium Arms Cache |      $240.0M |            $110.9M |                      −$129.1M |       −53.8% |                             3.4% |            $61.3M |
+| Heavy Arms Cache  |      $450.0M |            $147.3M |                      −$302.7M |       −67.3% |                             2.8% |            $85.9M |
 
 - **Armor is the least bad, and it is still marginal to negative.** At current asks it is about a 10% expected loss. The valuation is also sensitive: valuing every armor outcome at the cheapest current asking prices for that exact piece (rather than at recent completed-sale prices) gives about $335.3M after tax — essentially break-even vs. the $336.8M ask. There is no safe margin in either reading.
 - **Weapon caches are clearly negative.** Even crediting a Bunker Bucks floor, expected value is 45–67% below the ask. If you used the (more generous) color mix seen in recent weapon sales instead of the 90/9/1 base case below, they would still lose 36–64% of the ask.
