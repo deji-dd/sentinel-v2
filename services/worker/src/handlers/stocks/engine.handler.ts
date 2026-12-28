@@ -19,6 +19,7 @@ import {
 	getCapitalOrders,
 	getCapitalRiskContext,
 	getCapitalState,
+	getEvaluatedCapitalMlPredictions,
 	getWorkerState,
 	gte,
 	inArray,
@@ -100,6 +101,7 @@ import {
 } from "@sentinel/utils";
 
 import { mapWithPool, requestWithPool } from "../../lib/pool-key-request";
+import { MIN_EVALUATIONS, WINDOW_DAYS } from "./ml-health.handler";
 
 const logger = new Logger("Worker", "StockEngine");
 
@@ -630,6 +632,21 @@ function scoringConfigFor(config: BookConfig): CapitalScoringConfig {
 		reversalExitSigma: config.reversalExitSigma,
 		maxVolatilityPct: config.maxVolatilityPct,
 	};
+}
+
+/**
+ * The ML blend may only change orders once the health guard can actually arm
+ * on this model (same 200-evaluation / 90-day sample). Enabling ML early, or
+ * after a rotation, would otherwise leave a live model with no kill switch.
+ */
+export function canApplyCapitalMlModel(input: {
+	ageDays: number;
+	maxAgeDays: number;
+	evaluatedCount: number;
+}): boolean {
+	return (
+		input.ageDays <= input.maxAgeDays && input.evaluatedCount >= MIN_EVALUATIONS
+	);
 }
 
 interface LoadedMlModel {
@@ -2595,11 +2612,29 @@ async function runBook(
 		? (now.getTime() - ml.trainedAt.getTime()) / 86_400_000
 		: Number.POSITIVE_INFINITY;
 	const mlActive = mode === "reversal" && ml !== null;
+	const mlEvaluatedCount =
+		mlActive && config.mlEnabled
+			? (
+					await getEvaluatedCapitalMlPredictions(
+						book,
+						new Date(now.getTime() - WINDOW_DAYS * 86_400_000),
+						{ modelId: ml.id, limit: MIN_EVALUATIONS },
+					)
+				).length
+			: null;
 	const mlApplied =
-		mlActive && config.mlEnabled && mlAgeDays <= config.mlMaxModelAgeDays;
+		mlActive &&
+		config.mlEnabled &&
+		canApplyCapitalMlModel({
+			ageDays: mlAgeDays,
+			maxAgeDays: config.mlMaxModelAgeDays,
+			evaluatedCount: mlEvaluatedCount ?? 0,
+		});
 	if (mlActive && config.mlEnabled && !mlApplied) {
 		errors.push(
-			`ML model is older than ${config.mlMaxModelAgeDays} days; ignoring it.`,
+			mlAgeDays > config.mlMaxModelAgeDays
+				? `ML model is older than ${config.mlMaxModelAgeDays} days; ignoring it.`
+				: `ML is enabled but the active model has ${mlEvaluatedCount ?? 0}/${MIN_EVALUATIONS} evaluated predictions in the last ${WINDOW_DAYS} days; keeping ML shadow-only until the health guard can arm.`,
 		);
 	}
 

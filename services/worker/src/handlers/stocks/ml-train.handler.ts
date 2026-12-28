@@ -17,6 +17,7 @@ import {
 	capitalHistoryReadiness,
 	capitalOperatingBooks,
 	getActiveCapitalMlModel,
+	getCapitalConfig,
 	getEvaluatedCapitalMlPredictions,
 	trainCapitalMlModel,
 } from "@sentinel/database";
@@ -32,12 +33,19 @@ export const RETRAIN_AFTER_DAYS = 30;
  * is large enough to judge. Without the sample gate the 20-day label horizon
  * and the 30-day retrain clock keep the health guard permanently under 200
  * evaluated predictions (the guard counts only the current active model).
+ *
+ * Never rotate while ML is enabled: the health guard only counts the active
+ * model's own evaluated predictions, so a new model would start at 0/200 and
+ * the kill switch would be unable to arm until it had accumulated a fresh
+ * sample. Disable ML first; the new model can then earn its sample in shadow.
  */
 export function canRotateActiveMlModel(input: {
 	ageMs: number | null;
 	evaluatedCount: number;
+	mlEnabled?: boolean;
 }): boolean {
 	if (input.ageMs === null) return true;
+	if (input.mlEnabled === true) return false;
 	return (
 		input.ageMs >= RETRAIN_AFTER_DAYS * 86_400_000 &&
 		input.evaluatedCount >= MIN_EVALUATIONS
@@ -62,25 +70,33 @@ export async function runStockMlTraining(): Promise<void> {
 	}
 	if (active) {
 		const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000);
-		const evaluatedCounts = await Promise.all(
-			capitalOperatingBooks().map(async (book) => {
-				const predictions = await getEvaluatedCapitalMlPredictions(
-					book,
-					since,
-					{ modelId: active.id },
-				);
-				return predictions.length;
-			}),
-		);
+		const books = capitalOperatingBooks();
+		const [configs, evaluatedCounts] = await Promise.all([
+			Promise.all(books.map((book) => getCapitalConfig(book))),
+			Promise.all(
+				books.map(async (book) => {
+					const predictions = await getEvaluatedCapitalMlPredictions(
+						book,
+						since,
+						{ modelId: active.id },
+					);
+					return predictions.length;
+				}),
+			),
+		]);
 		const evaluatedCount = Math.max(0, ...evaluatedCounts);
+		const mlEnabled = configs.some((config) => config.mlEnabled);
 		if (
 			!canRotateActiveMlModel({
 				ageMs: Date.now() - active.trainedAt.getTime(),
 				evaluatedCount,
+				mlEnabled,
 			})
 		) {
 			logger.info(
-				`Holding active ML model ${active.id}: ${evaluatedCount}/${MIN_EVALUATIONS} evaluated in the last ${WINDOW_DAYS} days; not retraining yet.`,
+				mlEnabled
+					? `Holding active ML model ${active.id}: ML is enabled, and rotating would reset its ${MIN_EVALUATIONS}-evaluation health-guard sample. Disable ML to rotate.`
+					: `Holding active ML model ${active.id}: ${evaluatedCount}/${MIN_EVALUATIONS} evaluated in the last ${WINDOW_DAYS} days; not retraining yet.`,
 			);
 			return;
 		}

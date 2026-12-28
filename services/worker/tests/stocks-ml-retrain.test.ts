@@ -39,4 +39,14 @@ describe("capital ML retrain sample gate", () => {
 			true,
 		);
 	});
+
+	test("never rotates while ML is enabled, even with a full sample", () => {
+		expect(
+			canRotateActiveMlModel({
+				ageMs: oldEnough,
+				evaluatedCount: MIN_EVALUATIONS,
+				mlEnabled: true,
+			}),
+		).toBe(false);
+	});
 });

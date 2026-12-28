@@ -9,8 +9,10 @@
  * - Money: 12 decimal places, matching the `numeric(38, 12)` columns. NAV needs
  *   the full precision: at a $19B book, 4 decimals rounded the unit price by
  *   enough to shift investor values by hundreds of thousands of dollars, and
- *   6 decimals would still leave a ~$10k rounding step at that scale. 12
- *   decimals keeps NAV tick error below a cent even at a trillion-dollar book.
+ *   6 decimals would still leave a ~$10k rounding step at that scale. At the
+ *   ~$57B book one 1e-12 NAV step is about $0.06; at a $1T book it is about
+ *   $1 (still 1e-12 relative). The ledger derives NAV fresh rather than
+ *   chaining rounded values, so the rounding does not accumulate.
  * - Units: 6 decimal places. Unit balances are ownership fractions, not cash.
  *
  * The scale is part of the contract: a `Money` is always scaled by

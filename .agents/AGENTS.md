@@ -6,6 +6,10 @@
 - **Never run a bare stdin-reading command through `docker exec`.** `docker exec … cat` with no path reads stdin; when the exec's stdin and stdout share one pipe it echoes its own output in a tight loop (~90% CPU per process, hundreds of millions of syscalls) and survives as an orphan reparented to container PID 1. Always pass an explicit path (`docker exec … cat /app/some/file`) or use a command that reads from a file, not stdin.
 - **Clean up every process you start on prod.** Bound remote work with `timeout`, and after any debugging session check `ps --ppid <container-pid> -o pid,stat,pcpu,etime,comm` and kill/reap leftover children instead of leaving them for the next deploy.
 
+## Blasted Stocks ML safety
+
+- Before enabling or changing Blasted Stocks ML, read the guard-sample precondition in `docs/stocks.md`. The health guard only counts the **active model's own 200 evaluated predictions** in the trailing 90 days. Auto-rotation is blocked while `ml_enabled = true`, and the engine keeps ML shadow-only until that sample exists. Do not remove those gates without replacing them with a challenger-shadow promotion flow. Context: `reports/2026-12-28-prod-stocks-check.md`.
+
 ## Technical Stack & Runtime
 
 - **Runtime & Package Manager**: Bun (ESM native, `bun test`, `bun run`)

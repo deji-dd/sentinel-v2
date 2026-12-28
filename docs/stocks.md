@@ -239,6 +239,26 @@ before the guard could ever arm. `bun run capital:ml:train` remains for an immed
 run or an experiment (`--activate` to store it). Disable with
 `CAPITAL_AUTO_ML_TRAIN=false`.
 
+**Guard-sample precondition — do not remove this without a challenger flow.**
+The health guard counts only the _currently active_ model's evaluated
+predictions. A fresh model therefore starts at 0/200 and cannot be disabled
+until it has earned a full sample. Two guards now make that safe:
+
+- The trainer never rotates the active model while any operating book has
+  `ml_enabled = true`; the worker log records the hold. To rotate, disable ML
+  first and let the new active model accumulate its own 200 evaluated
+  predictions in shadow.
+- The engine only applies the ML blend/confidence veto once the active model
+  has 200 evaluated predictions in the trailing 90 days. Enabling ML early
+  leaves it shadow-only (and records an engine error) instead of creating a
+  live model with an unarmed kill switch.
+
+This is deliberately conservative. The planned replacement is a
+champion/challenger path: log a challenger's shadow predictions alongside the
+incumbent and promote only after the challenger's own 200-evaluation record
+passes the guard gates. Tests: `services/worker/tests/stocks-ml-retrain.test.ts`
+and `services/worker/tests/stocks-ml-apply-gate.test.ts`.
+
 Baselines are replayed on the same holdout dates and costs: rule, model, simple
 reversal, equal-weight and buy-and-hold. Every run reports net Sharpe, Sortino,
 MaxDD, Calmar, hit rate, payoff, turnover, exposure, Brier/log loss, a bootstrap
