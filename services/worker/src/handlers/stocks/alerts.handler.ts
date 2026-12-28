@@ -64,15 +64,16 @@ const PAPER_DESK_URL = "https://stocks.blasted-labs.tech/desk/paper";
  * Thresholds are code-level policy (like the rest of the capital risk rules),
  * so changing one is a deliberate edit rather than a dashboard tweak.
  *
- * Calibrated against production NAV data: the live book sits at par with no
- * positions and the paper book moves about 0.02% an hour, 0.09% a day and 0.03%
- * over three hours. Percent-level thresholds could never fire on that series,
- * which left the whole insight stream permanently silent. The edge gate below
- * keeps a sustained condition to one alert; cooldowns are only the backstop.
+ * Calibrated against the production unit-price series: moves are typically a
+ * few hundredths of a percent an hour and around a tenth of a percent a day.
+ * Percent-level thresholds could never fire on that series, which left the
+ * whole insight stream permanently silent. A ±0.09% hour or ±0.2% day is an
+ * uncommon, meaningful move rather than noise. The edge gate below keeps a
+ * sustained condition to one alert; cooldowns are only the backstop.
  */
 const THRESHOLDS = {
-	navMove1hPct: 0.05,
-	navMove1dPct: 0.15,
+	navMove1hPct: 0.09,
+	navMove1dPct: 0.2,
 	/**
 	 * An edge alert re-arms only once the condition falls to this fraction of
 	 * its trigger, so a book parked around a threshold cannot fire again on
