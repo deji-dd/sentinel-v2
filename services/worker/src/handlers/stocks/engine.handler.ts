@@ -3328,6 +3328,7 @@ async function runCapitalEngineCycleLocked(options?: {
 	let paperFills = 0;
 	const bookResults: Array<{
 		book: CapitalBook;
+		runRowId?: string;
 		recommendations: number;
 		paperFills: number;
 		errors: string[];
@@ -3364,7 +3365,22 @@ async function runCapitalEngineCycleLocked(options?: {
 		);
 	};
 	for (const book of books) {
+		let runRowId: string | undefined;
 		try {
+			// Create the run row before any orders. The order ledger references
+			// (run_id, book), so the cycle's run row must exist first; it is
+			// updated with the final outcome after runBook returns.
+			const [runRow] = await db
+				.insert(capitalEngineRuns)
+				.values({
+					book,
+					trigger: options?.trigger ?? "schedule",
+					status: "running",
+					startedAt,
+					details: { runId },
+				})
+				.returning({ id: capitalEngineRuns.id });
+			runRowId = runRow?.id;
 			const config = await getCapitalConfig(book);
 			const result = await runBook(
 				book,
@@ -3393,6 +3409,7 @@ async function runCapitalEngineCycleLocked(options?: {
 			}
 			bookResults.push({
 				book,
+				runRowId,
 				recommendations: result.recommendations,
 				paperFills: result.paperFills,
 				errors: result.errors,
@@ -3404,6 +3421,7 @@ async function runCapitalEngineCycleLocked(options?: {
 			errors.push(`${book}: ${message}`);
 			bookResults.push({
 				book,
+				runRowId,
 				recommendations: 0,
 				paperFills: 0,
 				errors: [message],
@@ -3421,27 +3439,28 @@ async function runCapitalEngineCycleLocked(options?: {
 
 	const finishedAt = new Date();
 	for (const result of bookResults) {
-		await db.insert(capitalEngineRuns).values({
-			book: result.book,
-			trigger: options?.trigger ?? "schedule",
-			status: result.errors.length > 0 ? "error" : "completed",
-			startedAt,
-			finishedAt,
-			durationMs: finishedAt.getTime() - startedAt.getTime(),
-			dataAgeSeconds,
-			stocksScored,
-			recommendations: result.recommendations,
-			paperFills: result.paperFills,
-			errors: result.errors,
-			details: {
-				runId,
-				risk: result.risk,
-				entriesAllowed: result.details.entriesAllowed,
-				entryPauseReasons: result.details.entryPauseReasons,
-				cooldownSkips: result.details.cooldownSkips,
-				exposurePolicy: result.details.exposurePolicy,
-			},
-		});
+		if (!result.runRowId) continue;
+		await db
+			.update(capitalEngineRuns)
+			.set({
+				status: result.errors.length > 0 ? "error" : "completed",
+				finishedAt,
+				durationMs: finishedAt.getTime() - startedAt.getTime(),
+				dataAgeSeconds,
+				stocksScored,
+				recommendations: result.recommendations,
+				paperFills: result.paperFills,
+				errors: result.errors,
+				details: {
+					runId,
+					risk: result.risk,
+					entriesAllowed: result.details.entriesAllowed,
+					entryPauseReasons: result.details.entryPauseReasons,
+					cooldownSkips: result.details.cooldownSkips,
+					exposurePolicy: result.details.exposurePolicy,
+				},
+			})
+			.where(eq(capitalEngineRuns.id, result.runRowId));
 	}
 
 	await upsertWorkerState({
