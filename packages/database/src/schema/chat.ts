@@ -1,4 +1,5 @@
 import {
+	type AnyPgColumn,
 	bigint,
 	bigserial,
 	boolean,
@@ -67,10 +68,11 @@ export const chatRooms = pgTable(
 		postPolicy: text("post_policy").default("everyone").notNull(),
 		showFactionTags: boolean("show_faction_tags").default(false).notNull(),
 		ownerId: integer("owner_id").notNull(),
-		/** Denormalised newest message id; 0 when the room is empty. */
-		lastMessageId: bigint("last_message_id", { mode: "number" })
-			.default(0)
-			.notNull(),
+		/** Denormalised newest message id; null when the room is empty. */
+		lastMessageId: bigint("last_message_id", { mode: "number" }).references(
+			(): AnyPgColumn => chatMessages.id,
+			{ onDelete: "set null" },
+		),
 		createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
 			.defaultNow()
 			.notNull(),
@@ -81,6 +83,7 @@ export const chatRooms = pgTable(
 	(table) => [
 		index("idx_chat_rooms_visibility").on(table.visibility),
 		index("idx_chat_rooms_owner").on(table.ownerId),
+		index("idx_chat_rooms_last_message").on(table.lastMessageId),
 	],
 );
 
@@ -156,7 +159,10 @@ export const chatRoomMemberships = pgTable(
 		tornId: integer("torn_id").notNull(),
 		/** "joined" or "left": a left room stays hidden until invited again. */
 		state: text("state").default("joined").notNull(),
-		lastReadId: bigint("last_read_id", { mode: "number" }).default(0).notNull(),
+		lastReadId: bigint("last_read_id", { mode: "number" }).references(
+			(): AnyPgColumn => chatMessages.id,
+			{ onDelete: "set null" },
+		),
 		joinedAt: timestamp("joined_at", { withTimezone: true, mode: "date" })
 			.defaultNow()
 			.notNull(),
@@ -167,6 +173,7 @@ export const chatRoomMemberships = pgTable(
 	(table) => [
 		primaryKey({ columns: [table.roomId, table.tornId] }),
 		index("idx_chat_memberships_user").on(table.tornId, table.state),
+		index("idx_chat_memberships_last_read").on(table.lastReadId),
 	],
 );
 
@@ -249,5 +256,6 @@ export const chatMessageMentions = pgTable(
 	(table) => [
 		primaryKey({ columns: [table.messageId, table.userId] }),
 		index("idx_chat_mentions_inbox").on(table.userId, table.roomId, table.seen),
+		index("idx_chat_mentions_room").on(table.roomId),
 	],
 );

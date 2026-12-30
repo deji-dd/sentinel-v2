@@ -454,7 +454,11 @@ async function lastMessages(
 	rooms: ChatRoomRow[],
 ): Promise<Map<number, ChatMessageRow>> {
 	const ids = [
-		...new Set(rooms.map((r) => r.lastMessageId).filter((id) => id > 0)),
+		...new Set(
+			rooms
+				.map((r) => r.lastMessageId)
+				.filter((id): id is number => id !== null && id > 0),
+		),
 	];
 	const out = new Map<number, ChatMessageRow>();
 	if (!ids.length) return out;
@@ -491,7 +495,7 @@ async function unreadCounts(
 		.where(
 			and(
 				inArray(chatMessages.roomId, roomIds),
-				sql`${chatMessages.id} > ${chatRoomMemberships.lastReadId}`,
+				sql`${chatMessages.id} > coalesce(${chatRoomMemberships.lastReadId}, 0)`,
 				ne(chatMessages.userId, caller.id),
 				eq(chatMessages.isDeleted, false),
 			),
@@ -656,7 +660,7 @@ export async function listRooms(caller: ChatCaller): Promise<ChatRoomView[]> {
 
 	return listed.map((row) =>
 		makeRoomView(row, contexts.get(row.id)!, caller, {
-			last: lasts.get(row.lastMessageId),
+			last: lasts.get(row.lastMessageId ?? 0),
 			lastReadId: lastReadByRoom.get(row.id) ?? 0,
 			unread: unread.get(row.id) ?? 0,
 			mentions: mentions.get(row.id) ?? [],

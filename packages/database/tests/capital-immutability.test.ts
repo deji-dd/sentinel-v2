@@ -19,7 +19,7 @@ function errorText(error: unknown): string {
  */
 const liveTransaction = {
 	book: "live",
-	type: "test_immutability",
+	type: "adjustment",
 	amount: "0",
 	source: "test:immutability",
 	occurredAt: new Date(),

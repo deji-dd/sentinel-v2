@@ -40,21 +40,17 @@ describe("capital invariants", () => {
 		);
 	});
 
-	test("flags a transaction that points at a missing investment", async () => {
+	test("rejects a transaction that points at a missing investment", async () => {
 		await resetBook();
-		await db.insert(capitalTransactions).values({
+		const attempt = db.insert(capitalTransactions).values({
 			book: "paper",
-			type: "test_orphan",
+			type: "adjustment",
 			investmentId: "missing-investment",
 			amount: "0",
 			source: "test:invariants",
 			occurredAt: new Date(),
 		});
-
-		const breaches = await collectCapitalInvariantBreaches("paper");
-		expect(breaches.map((breach) => breach.kind)).toContain(
-			"capital_links_invariant",
-		);
+		await expect(attempt).rejects.toThrow();
 	});
 
 	test("flags a payout obligation whose amounts do not add up", async () => {

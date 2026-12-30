@@ -4,6 +4,7 @@ import {
 	boolean,
 	check,
 	doublePrecision,
+	foreignKey,
 	index,
 	integer,
 	jsonb,
@@ -47,141 +48,178 @@ const updatedAt = timestamp("updated_at", {
 	.defaultNow()
 	.notNull();
 
-export const capitalBooks = pgTable("capital_books", {
-	/** `live` or `paper`. */
-	book: text("book").primaryKey(),
-	displayName: text("display_name").notNull(),
-	status: text("status").default("active").notNull(),
-	/** Epoch seconds the book started accepting rows, for log-relevance checks. */
-	startedAt: timestamp("started_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-	createdBy: text("created_by"),
-	createdAt,
-	updatedAt,
-});
+export const capitalBooks = pgTable(
+	"capital_books",
+	{
+		/** `live` or `paper`. */
+		book: text("book").primaryKey(),
+		displayName: text("display_name").notNull(),
+		status: text("status").default("active").notNull(),
+		/** Epoch seconds the book started accepting rows, for log-relevance checks. */
+		startedAt: timestamp("started_at", { withTimezone: true, mode: "date" })
+			.defaultNow()
+			.notNull(),
+		createdBy: text("created_by"),
+		createdAt,
+		updatedAt,
+	},
+	(table) => [
+		check("capital_books_book_check", sql`${table.book} IN ('live', 'paper')`),
+	],
+);
 
 export type CapitalBookRow = typeof capitalBooks.$inferSelect;
 export type NewCapitalBookRow = typeof capitalBooks.$inferInsert;
 
-export const capitalBookConfigs = pgTable("capital_book_configs", {
-	book: text("book")
-		.primaryKey()
-		.references(() => capitalBooks.book, { onDelete: "cascade" }),
+export const capitalBookConfigs = pgTable(
+	"capital_book_configs",
+	{
+		book: text("book")
+			.primaryKey()
+			.references(() => capitalBooks.book, { onDelete: "cascade" }),
 
-	feeRateDailyBps: integer("fee_rate_daily_bps").default(2500).notNull(),
-	feeRateWeeklyBps: integer("fee_rate_weekly_bps").default(1500).notNull(),
-	feeRateMonthlyBps: integer("fee_rate_monthly_bps").default(500).notNull(),
+		feeRateDailyBps: integer("fee_rate_daily_bps").default(2500).notNull(),
+		feeRateWeeklyBps: integer("fee_rate_weekly_bps").default(1500).notNull(),
+		feeRateMonthlyBps: integer("fee_rate_monthly_bps").default(500).notNull(),
 
-	minCashReservePct: doublePrecision("min_cash_reserve_pct")
-		.default(15)
-		.notNull(),
-	maxEquityPct: doublePrecision("max_equity_pct").default(85).notNull(),
-	maxStockWeightPct: doublePrecision("max_stock_weight_pct")
-		.default(12)
-		.notNull(),
-	/** Legacy column; position count is no longer capped (the equity budget is). */
-	maxPositions: integer("max_positions").default(7).notNull(),
+		minCashReservePct: doublePrecision("min_cash_reserve_pct")
+			.default(15)
+			.notNull(),
+		maxEquityPct: doublePrecision("max_equity_pct").default(85).notNull(),
+		maxStockWeightPct: doublePrecision("max_stock_weight_pct")
+			.default(12)
+			.notNull(),
+		/** Legacy column; position count is no longer capped (the equity budget is). */
+		maxPositions: integer("max_positions").default(7).notNull(),
 
-	riskPerTradePct: doublePrecision("risk_per_trade_pct").default(0.5).notNull(),
-	stopAtrMultiplier: doublePrecision("stop_atr_multiplier")
-		.default(2.5)
-		.notNull(),
-	stopMinPct: doublePrecision("stop_min_pct").default(2).notNull(),
-	trailingTriggerR: doublePrecision("trailing_trigger_r").default(1).notNull(),
-	trailingAtrMultiplier: doublePrecision("trailing_atr_multiplier")
-		.default(2)
-		.notNull(),
-	trailingPct: doublePrecision("trailing_pct").default(2).notNull(),
-	tightenTrailPct: doublePrecision("tighten_trail_pct").default(1.5).notNull(),
-	scaleOutR: doublePrecision("scale_out_r").default(1).notNull(),
-	scaleOutFraction: doublePrecision("scale_out_fraction")
-		.default(0.3333)
-		.notNull(),
-	timeStopDays: integer("time_stop_days").default(20).notNull(),
+		riskPerTradePct: doublePrecision("risk_per_trade_pct")
+			.default(0.5)
+			.notNull(),
+		stopAtrMultiplier: doublePrecision("stop_atr_multiplier")
+			.default(2.5)
+			.notNull(),
+		stopMinPct: doublePrecision("stop_min_pct").default(2).notNull(),
+		trailingTriggerR: doublePrecision("trailing_trigger_r")
+			.default(1)
+			.notNull(),
+		trailingAtrMultiplier: doublePrecision("trailing_atr_multiplier")
+			.default(2)
+			.notNull(),
+		trailingPct: doublePrecision("trailing_pct").default(2).notNull(),
+		tightenTrailPct: doublePrecision("tighten_trail_pct")
+			.default(1.5)
+			.notNull(),
+		scaleOutR: doublePrecision("scale_out_r").default(1).notNull(),
+		scaleOutFraction: doublePrecision("scale_out_fraction")
+			.default(0.3333)
+			.notNull(),
+		timeStopDays: integer("time_stop_days").default(20).notNull(),
 
-	minEntryScore: doublePrecision("min_entry_score").default(65).notNull(),
-	maxRsi: doublePrecision("max_rsi").default(75).notNull(),
-	overboughtSigma: doublePrecision("overbought_sigma").default(2).notNull(),
-	/**
-	 * Which alpha the desk trades. `reversal` buys oversold names and sells the
-	 * reversion; `momentum` is the original trend-following score. Kept as a
-	 * setting so the two can be compared on the paper book without a deploy.
-	 */
-	signalMode: text("signal_mode").default("reversal").notNull(),
-	/** Enter when the 20-period z-score is at or below -entrySigma. */
-	reversalEntrySigma: doublePrecision("reversal_entry_sigma")
-		.default(1)
-		.notNull(),
-	/** Exit once the 20-period z-score is at or above this level. */
-	reversalExitSigma: doublePrecision("reversal_exit_sigma")
-		.default(1)
-		.notNull(),
-	/** Reject a reversal candidate whose annualised volatility exceeds this. */
-	maxVolatilityPct: doublePrecision("max_volatility_pct").default(40).notNull(),
+		minEntryScore: doublePrecision("min_entry_score").default(65).notNull(),
+		maxRsi: doublePrecision("max_rsi").default(75).notNull(),
+		overboughtSigma: doublePrecision("overbought_sigma").default(2).notNull(),
+		/**
+		 * Which alpha the desk trades. `reversal` buys oversold names and sells the
+		 * reversion; `momentum` is the original trend-following score. Kept as a
+		 * setting so the two can be compared on the paper book without a deploy.
+		 */
+		signalMode: text("signal_mode").default("reversal").notNull(),
+		/** Enter when the 20-period z-score is at or below -entrySigma. */
+		reversalEntrySigma: doublePrecision("reversal_entry_sigma")
+			.default(1)
+			.notNull(),
+		/** Exit once the 20-period z-score is at or above this level. */
+		reversalExitSigma: doublePrecision("reversal_exit_sigma")
+			.default(1)
+			.notNull(),
+		/** Reject a reversal candidate whose annualised volatility exceeds this. */
+		maxVolatilityPct: doublePrecision("max_volatility_pct")
+			.default(40)
+			.notNull(),
 
-	/** ML meta-label overlay. Shadow logs predictions; enabled changes ranking. */
-	mlEnabled: boolean("ml_enabled").default(false).notNull(),
-	mlWeight: doublePrecision("ml_weight").default(0.25).notNull(),
-	mlMinConfidence: doublePrecision("ml_min_confidence").default(0.5).notNull(),
-	mlMaxModelAgeDays: integer("ml_max_model_age_days").default(120).notNull(),
-	/** Health worker may switch ML off when live shadow metrics drift. */
-	mlKillSwitchEnabled: boolean("ml_kill_switch_enabled")
-		.default(true)
-		.notNull(),
-	mlDisabledAt: timestamp("ml_disabled_at", {
-		withTimezone: true,
-		mode: "date",
-	}),
-	mlDisabledReason: text("ml_disabled_reason"),
+		/** ML meta-label overlay. Shadow logs predictions; enabled changes ranking. */
+		mlEnabled: boolean("ml_enabled").default(false).notNull(),
+		mlWeight: doublePrecision("ml_weight").default(0.25).notNull(),
+		mlMinConfidence: doublePrecision("ml_min_confidence")
+			.default(0.5)
+			.notNull(),
+		mlMaxModelAgeDays: integer("ml_max_model_age_days").default(120).notNull(),
+		/** Health worker may switch ML off when live shadow metrics drift. */
+		mlKillSwitchEnabled: boolean("ml_kill_switch_enabled")
+			.default(true)
+			.notNull(),
+		mlDisabledAt: timestamp("ml_disabled_at", {
+			withTimezone: true,
+			mode: "date",
+		}),
+		mlDisabledReason: text("ml_disabled_reason"),
 
-	regimeSmaDays: integer("regime_sma_days").default(50).notNull(),
+		regimeSmaDays: integer("regime_sma_days").default(50).notNull(),
 
-	drawdownHaltPct: doublePrecision("drawdown_halt_pct").default(20).notNull(),
-	drawdownDeriskPct: doublePrecision("drawdown_derisk_pct")
-		.default(10)
-		.notNull(),
-	dailyLossHaltPct: doublePrecision("daily_loss_halt_pct").default(5).notNull(),
-	stopCooldownDays: integer("stop_cooldown_days").default(3).notNull(),
+		drawdownHaltPct: doublePrecision("drawdown_halt_pct").default(20).notNull(),
+		drawdownDeriskPct: doublePrecision("drawdown_derisk_pct")
+			.default(10)
+			.notNull(),
+		dailyLossHaltPct: doublePrecision("daily_loss_halt_pct")
+			.default(5)
+			.notNull(),
+		stopCooldownDays: integer("stop_cooldown_days").default(3).notNull(),
 
-	orderValidityMinutes: integer("order_validity_minutes").default(60).notNull(),
-	staleDataSeconds: integer("stale_data_seconds").default(180).notNull(),
-	saleFeeBps: integer("sale_fee_bps").default(10).notNull(),
+		orderValidityMinutes: integer("order_validity_minutes")
+			.default(60)
+			.notNull(),
+		staleDataSeconds: integer("stale_data_seconds").default(180).notNull(),
+		saleFeeBps: integer("sale_fee_bps").default(10).notNull(),
 
-	withdrawalPerformanceFeeEnabled: boolean("withdrawal_performance_fee_enabled")
-		.default(true)
-		.notNull(),
-	/** Flat performance fee bps on the profit portion of any withdrawal. */
-	withdrawalPerformanceFeeBps: integer("withdrawal_performance_fee_bps")
-		.default(1000)
-		.notNull(),
-	withdrawalExitFeeBps: integer("withdrawal_exit_fee_bps").default(0).notNull(),
-	withdrawalMinAmount: money("withdrawal_min_amount")
-		.default("1000000")
-		.notNull(),
-	withdrawalNoticeDays: integer("withdrawal_notice_days").default(0).notNull(),
+		withdrawalPerformanceFeeEnabled: boolean(
+			"withdrawal_performance_fee_enabled",
+		)
+			.default(true)
+			.notNull(),
+		/** Flat performance fee bps on the profit portion of any withdrawal. */
+		withdrawalPerformanceFeeBps: integer("withdrawal_performance_fee_bps")
+			.default(1000)
+			.notNull(),
+		withdrawalExitFeeBps: integer("withdrawal_exit_fee_bps")
+			.default(0)
+			.notNull(),
+		withdrawalMinAmount: money("withdrawal_min_amount")
+			.default("1000000")
+			.notNull(),
+		withdrawalNoticeDays: integer("withdrawal_notice_days")
+			.default(0)
+			.notNull(),
 
-	paymentMatchTolerancePct: doublePrecision("payment_match_tolerance_pct")
-		.default(1)
-		.notNull(),
-	notifyUnmatchedBuys: boolean("notify_unmatched_buys").default(true).notNull(),
+		paymentMatchTolerancePct: doublePrecision("payment_match_tolerance_pct")
+			.default(1)
+			.notNull(),
+		notifyUnmatchedBuys: boolean("notify_unmatched_buys")
+			.default(true)
+			.notNull(),
 
-	/** Silence Discord alerts for this book without stopping its engine. */
-	alertsEnabled: boolean("alerts_enabled").default(true).notNull(),
+		/** Silence Discord alerts for this book without stopping its engine. */
+		alertsEnabled: boolean("alerts_enabled").default(true).notNull(),
 
-	paperStartingCash: money("paper_starting_cash")
-		.default("150000000000")
-		.notNull(),
-	paperSlippageBps: integer("paper_slippage_bps").default(5).notNull(),
-	paperAutoFill: boolean("paper_auto_fill").default(true).notNull(),
+		paperStartingCash: money("paper_starting_cash")
+			.default("150000000000")
+			.notNull(),
+		paperSlippageBps: integer("paper_slippage_bps").default(5).notNull(),
+		paperAutoFill: boolean("paper_auto_fill").default(true).notNull(),
 
-	engineEnabled: boolean("engine_enabled").default(true).notNull(),
-	liveEnabled: boolean("live_enabled").default(false).notNull(),
+		engineEnabled: boolean("engine_enabled").default(true).notNull(),
+		liveEnabled: boolean("live_enabled").default(false).notNull(),
 
-	updatedBy: text("updated_by"),
-	createdAt,
-	updatedAt,
-});
+		updatedBy: text("updated_by"),
+		createdAt,
+		updatedAt,
+	},
+	(table) => [
+		check(
+			"capital_book_configs_signal_mode_check",
+			sql`${table.signalMode} IN ('reversal', 'momentum')`,
+		),
+	],
+);
 
 export type CapitalBookConfigRow = typeof capitalBookConfigs.$inferSelect;
 export type NewCapitalBookConfigRow = typeof capitalBookConfigs.$inferInsert;
@@ -192,7 +230,9 @@ export const capitalInvestors = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		/** `user`, `faction`, `operator`, or `test`. */
 		kind: text("kind").notNull(),
 		/**
@@ -230,6 +270,10 @@ export const capitalInvestors = pgTable(
 			"capital_investors_payout_mode_check",
 			sql`${table.payoutMode} IN ('cash', 'reinvest')`,
 		),
+		check(
+			"capital_investors_kind_check",
+			sql`${table.kind} IN ('user', 'faction', 'operator', 'test')`,
+		),
 	],
 );
 
@@ -242,7 +286,9 @@ export const capitalInvestorContacts = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		investorId: text("investor_id")
 			.references(() => capitalInvestors.id, { onDelete: "cascade" })
 			.notNull(),
@@ -254,6 +300,7 @@ export const capitalInvestorContacts = pgTable(
 	(table) => [
 		index("capital_contacts_investor_idx").on(table.investorId),
 		index("capital_contacts_discord_idx").on(table.discordId),
+		index("capital_contacts_book_idx").on(table.book),
 	],
 );
 
@@ -286,10 +333,7 @@ export const capitalAlertPreferences = pgTable(
 		createdAt,
 		updatedAt,
 	},
-	(table) => [
-		primaryKey({ columns: [table.investorId, table.discordId] }),
-		index("capital_alert_subscriptions_investor_idx").on(table.investorId),
-	],
+	(table) => [primaryKey({ columns: [table.investorId, table.discordId] })],
 );
 
 export type CapitalAlertPreferencesRow =
@@ -316,9 +360,11 @@ export const capitalInvestments = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		investorId: text("investor_id")
-			.references(() => capitalInvestors.id, { onDelete: "cascade" })
+			.references(() => capitalInvestors.id, { onDelete: "restrict" })
 			.notNull(),
 		/** One lot per deposit; a lot never receives a second deposit. */
 		status: text("status").default("active").notNull(),
@@ -359,10 +405,23 @@ export const capitalInvestments = pgTable(
 			table.book,
 			table.investorId,
 		),
+		index("capital_investments_investor_idx").on(table.investorId),
 		index("capital_investments_book_status_idx").on(table.book, table.status),
 		index("capital_investments_next_payout_idx").on(
 			table.book,
 			table.nextPayoutAt,
+		),
+		check(
+			"capital_investments_frequency_check",
+			sql`${table.frequency} IN ('daily', 'weekly', 'monthly')`,
+		),
+		check(
+			"capital_investments_payout_mode_check",
+			sql`${table.payoutMode} IN ('cash', 'reinvest')`,
+		),
+		check(
+			"capital_investments_status_check",
+			sql`${table.status} IN ('active', 'closed')`,
 		),
 	],
 );
@@ -376,10 +435,17 @@ export const capitalTransactions = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		type: text("type").notNull(),
-		investorId: text("investor_id"),
-		investmentId: text("investment_id"),
+		investorId: text("investor_id").references(() => capitalInvestors.id, {
+			onDelete: "restrict",
+		}),
+		investmentId: text("investment_id").references(
+			() => capitalInvestments.id,
+			{ onDelete: "restrict" },
+		),
 		stockId: integer("stock_id"),
 		/** Signed cash impact: positive into the fund, negative out of it. */
 		amount: money("amount").default("0").notNull(),
@@ -391,10 +457,19 @@ export const capitalTransactions = pgTable(
 		source: text("source").notNull(),
 		/** Torn log id for idempotent log-driven bookings. */
 		sourceLogId: text("source_log_id"),
-		orderId: text("order_id"),
-		fillId: text("fill_id"),
-		payoutId: text("payout_id"),
-		withdrawalId: text("withdrawal_id"),
+		orderId: text("order_id").references(() => capitalOrders.id, {
+			onDelete: "restrict",
+		}),
+		fillId: text("fill_id").references(() => capitalFills.id, {
+			onDelete: "restrict",
+		}),
+		payoutId: text("payout_id").references(() => capitalPayoutObligations.id, {
+			onDelete: "restrict",
+		}),
+		withdrawalId: text("withdrawal_id").references(
+			() => capitalWithdrawalRequests.id,
+			{ onDelete: "restrict" },
+		),
 		status: text("status").default("confirmed").notNull(),
 		occurredAt: timestamp("occurred_at", {
 			withTimezone: true,
@@ -425,9 +500,18 @@ export const capitalTransactions = pgTable(
 		),
 		index("capital_transactions_book_type_idx").on(table.book, table.type),
 		index("capital_transactions_investment_idx").on(table.investmentId),
+		index("capital_transactions_investor_idx").on(table.investorId),
+		index("capital_transactions_order_idx").on(table.orderId),
+		index("capital_transactions_fill_idx").on(table.fillId),
+		index("capital_transactions_payout_idx").on(table.payoutId),
+		index("capital_transactions_withdrawal_idx").on(table.withdrawalId),
 		check(
 			"capital_transactions_metadata_is_object",
 			sql`jsonb_typeof(${table.metadata}) = 'object'`,
+		),
+		check(
+			"capital_transactions_type_check",
+			sql`${table.type} IN ('deposit', 'withdrawal', 'buy', 'sell', 'dividend', 'fee', 'payout', 'exit_fee', 'reinvest', 'adjustment', 'seed')`,
 		),
 	],
 );
@@ -438,7 +522,9 @@ export type NewCapitalTransactionRow = typeof capitalTransactions.$inferInsert;
 export const capitalPositions = pgTable(
 	"capital_positions",
 	{
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		stockId: integer("stock_id").notNull(),
 		shares: bigint("shares", { mode: "number" }).default(0).notNull(),
 		costBasis: money("cost_basis").default("0").notNull(),
@@ -485,15 +571,70 @@ export const capitalPositions = pgTable(
 		updatedAt,
 	},
 	(table) => [
-		uniqueIndex("capital_positions_book_stock_idx").on(
-			table.book,
-			table.stockId,
-		),
+		primaryKey({
+			name: "capital_positions_pkey",
+			columns: [table.book, table.stockId],
+		}),
 	],
 );
 
 export type CapitalPositionRow = typeof capitalPositions.$inferSelect;
 export type NewCapitalPositionRow = typeof capitalPositions.$inferInsert;
+
+export const capitalEngineRuns = pgTable(
+	"capital_engine_runs",
+	{
+		id: text("id")
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
+		trigger: text("trigger").notNull(),
+		status: text("status").default("running").notNull(),
+		startedAt: timestamp("started_at", {
+			withTimezone: true,
+			mode: "date",
+		})
+			.defaultNow()
+			.notNull(),
+		finishedAt: timestamp("finished_at", {
+			withTimezone: true,
+			mode: "date",
+		}),
+		durationMs: integer("duration_ms"),
+		dataAgeSeconds: integer("data_age_seconds"),
+		stocksScored: integer("stocks_scored").default(0).notNull(),
+		recommendations: integer("recommendations").default(0).notNull(),
+		paperFills: integer("paper_fills").default(0).notNull(),
+		errors: jsonb("errors").$type<string[]>().default([]).notNull(),
+		details: jsonb("details")
+			.$type<Record<string, unknown>>()
+			.default({})
+			.notNull(),
+		runId: text("run_id").generatedAlwaysAs(sql`"details"->>'runId'`),
+		createdAt,
+	},
+	(table) => [
+		index("capital_engine_runs_book_time_idx").on(table.book, table.startedAt),
+		uniqueIndex("capital_engine_runs_run_book_idx").on(table.runId, table.book),
+		check(
+			"capital_engine_runs_details_is_object",
+			sql`jsonb_typeof(${table.details}) = 'object'`,
+		),
+		check(
+			"capital_engine_runs_status_check",
+			sql`${table.status} IN ('running', 'completed', 'error')`,
+		),
+		check(
+			"capital_engine_runs_trigger_check",
+			sql`${table.trigger} IN ('schedule', 'manual')`,
+		),
+	],
+);
+
+export type CapitalEngineRunRow = typeof capitalEngineRuns.$inferSelect;
+export type NewCapitalEngineRunRow = typeof capitalEngineRuns.$inferInsert;
 
 export const capitalOrders = pgTable(
 	"capital_orders",
@@ -501,7 +642,9 @@ export const capitalOrders = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		stockId: integer("stock_id").notNull(),
 		side: text("side").notNull(),
 		status: text("status").default("recommended").notNull(),
@@ -561,9 +704,20 @@ export const capitalOrders = pgTable(
 			table.stockId,
 			table.generatedAt,
 		),
+		index("capital_orders_run_idx").on(table.runId, table.book),
+		foreignKey({
+			name: "capital_orders_run_id_book_fk",
+			columns: [table.runId, table.book],
+			foreignColumns: [capitalEngineRuns.runId, capitalEngineRuns.book],
+		}).onDelete("restrict"),
 		check(
 			"capital_orders_factors_is_object",
 			sql`jsonb_typeof(${table.factorSnapshot}) = 'object'`,
+		),
+		check("capital_orders_side_check", sql`${table.side} IN ('buy', 'sell')`),
+		check(
+			"capital_orders_status_check",
+			sql`${table.status} IN ('recommended', 'accepted', 'partially_filled', 'filled', 'expired', 'cancelled')`,
 		),
 	],
 );
@@ -577,8 +731,12 @@ export const capitalFills = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
-		orderId: text("order_id"),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
+		orderId: text("order_id").references(() => capitalOrders.id, {
+			onDelete: "restrict",
+		}),
 		stockId: integer("stock_id").notNull(),
 		side: text("side").notNull(),
 		shares: bigint("shares", { mode: "number" }).notNull(),
@@ -602,7 +760,10 @@ export const capitalFills = pgTable(
 		slippageBps: doublePrecision("slippage_bps"),
 		delaySeconds: integer("delay_seconds"),
 		notionalDelta: money("notional_delta"),
-		decisionIssueId: text("decision_issue_id"),
+		decisionIssueId: text("decision_issue_id").references(
+			() => capitalReconciliationIssues.id,
+			{ onDelete: "restrict" },
+		),
 		/** Why the sell happened (`stop`, `target`, `reversal`, ...). */
 		exitReason: text("exit_reason"),
 		note: text("note"),
@@ -618,9 +779,15 @@ export const capitalFills = pgTable(
 			.where(sql`${table.sourceLogId} IS NOT NULL`),
 		index("capital_fills_book_time_idx").on(table.book, table.occurredAt),
 		index("capital_fills_order_idx").on(table.orderId),
+		index("capital_fills_decision_issue_idx").on(table.decisionIssueId),
 		check(
 			"capital_fills_metadata_is_object",
 			sql`jsonb_typeof(${table.metadata}) = 'object'`,
+		),
+		check("capital_fills_side_check", sql`${table.side} IN ('buy', 'sell')`),
+		check(
+			"capital_fills_source_check",
+			sql`${table.source} IN ('torn_log', 'manual', 'paper', 'decision')`,
 		),
 	],
 );
@@ -637,7 +804,9 @@ export const capitalOrderOutcomes = pgTable(
 		orderId: text("order_id")
 			.references(() => capitalOrders.id, { onDelete: "cascade" })
 			.notNull(),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		horizon: text("horizon").notNull(),
 		price: price("price"),
 		returnPct: doublePrecision("return_pct"),
@@ -656,6 +825,11 @@ export const capitalOrderOutcomes = pgTable(
 			table.orderId,
 			table.horizon,
 		),
+		index("capital_order_outcomes_book_idx").on(table.book),
+		check(
+			"capital_order_outcomes_horizon_check",
+			sql`${table.horizon} IN ('1d', '5d', '20d')`,
+		),
 	],
 );
 
@@ -669,12 +843,14 @@ export const capitalPayoutObligations = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		investmentId: text("investment_id")
-			.references(() => capitalInvestments.id, { onDelete: "cascade" })
+			.references(() => capitalInvestments.id, { onDelete: "restrict" })
 			.notNull(),
 		investorId: text("investor_id")
-			.references(() => capitalInvestors.id, { onDelete: "cascade" })
+			.references(() => capitalInvestors.id, { onDelete: "restrict" })
 			.notNull(),
 		frequency: text("frequency").notNull(),
 		periodStart: timestamp("period_start", {
@@ -718,6 +894,15 @@ export const capitalPayoutObligations = pgTable(
 			table.dueAt,
 		),
 		index("capital_payouts_investment_idx").on(table.investmentId),
+		index("capital_payouts_investor_idx").on(table.investorId),
+		check(
+			"capital_payout_obligations_frequency_check",
+			sql`${table.frequency} IN ('daily', 'weekly', 'monthly')`,
+		),
+		check(
+			"capital_payout_obligations_status_check",
+			sql`${table.status} IN ('scheduled', 'due', 'unfunded', 'partially_paid', 'paid', 'skipped_no_profit', 'cancelled')`,
+		),
 	],
 );
 
@@ -732,12 +917,14 @@ export const capitalWithdrawalRequests = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		investmentId: text("investment_id")
-			.references(() => capitalInvestments.id, { onDelete: "cascade" })
+			.references(() => capitalInvestments.id, { onDelete: "restrict" })
 			.notNull(),
 		investorId: text("investor_id")
-			.references(() => capitalInvestors.id, { onDelete: "cascade" })
+			.references(() => capitalInvestors.id, { onDelete: "restrict" })
 			.notNull(),
 		requestedAmount: money("requested_amount").notNull(),
 		requestedUnits: unit("requested_units"),
@@ -789,6 +976,11 @@ export const capitalWithdrawalRequests = pgTable(
 			.where(sql`${table.referenceCode} IS NOT NULL`),
 		index("capital_withdrawals_book_status_idx").on(table.book, table.status),
 		index("capital_withdrawals_investment_idx").on(table.investmentId),
+		index("capital_withdrawals_investor_idx").on(table.investorId),
+		check(
+			"capital_withdrawal_requests_status_check",
+			sql`${table.status} IN ('requested', 'quoted', 'approved', 'queued_liquidity', 'paid', 'rejected', 'cancelled')`,
+		),
 	],
 );
 
@@ -808,12 +1000,14 @@ export const capitalWithdrawalQuotes = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		investmentId: text("investment_id")
-			.references(() => capitalInvestments.id, { onDelete: "cascade" })
+			.references(() => capitalInvestments.id, { onDelete: "restrict" })
 			.notNull(),
 		investorId: text("investor_id")
-			.references(() => capitalInvestors.id, { onDelete: "cascade" })
+			.references(() => capitalInvestors.id, { onDelete: "restrict" })
 			.notNull(),
 		requestedAmount: money("requested_amount").notNull(),
 		unitsToRedeem: unit("units_to_redeem").notNull(),
@@ -836,6 +1030,7 @@ export const capitalWithdrawalQuotes = pgTable(
 	(table) => [
 		index("capital_withdrawal_quotes_investment_idx").on(table.investmentId),
 		index("capital_withdrawal_quotes_book_idx").on(table.book),
+		index("capital_withdrawal_quotes_investor_idx").on(table.investorId),
 	],
 );
 
@@ -850,12 +1045,19 @@ export const capitalPaymentIntents = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		/** `deposit`, `payout`, or `withdrawal`. */
 		kind: text("kind").notNull(),
 		status: text("status").default("pending").notNull(),
-		investorId: text("investor_id"),
-		investmentId: text("investment_id"),
+		investorId: text("investor_id").references(() => capitalInvestors.id, {
+			onDelete: "restrict",
+		}),
+		investmentId: text("investment_id").references(
+			() => capitalInvestments.id,
+			{ onDelete: "restrict" },
+		),
 		/** Deprecated: deposits inherit the investor's current cadence. */
 		frequency: text("frequency"),
 		/** Deprecated: deposits inherit the investor's current payout mode. */
@@ -894,6 +1096,24 @@ export const capitalPaymentIntents = pgTable(
 		index("capital_payment_intents_counterparty_idx").on(
 			table.counterpartyTornId,
 		),
+		index("capital_payment_intents_investor_idx").on(table.investorId),
+		index("capital_payment_intents_investment_idx").on(table.investmentId),
+		check(
+			"capital_payment_intents_kind_check",
+			sql`${table.kind} IN ('deposit', 'payout', 'withdrawal')`,
+		),
+		check(
+			"capital_payment_intents_status_check",
+			sql`${table.status} IN ('pending', 'matched', 'paid', 'ignored', 'expired', 'variance')`,
+		),
+		check(
+			"capital_payment_intents_frequency_check",
+			sql`${table.frequency} IN ('daily', 'weekly', 'monthly')`,
+		),
+		check(
+			"capital_payment_intents_payout_mode_check",
+			sql`${table.payoutMode} IN ('cash', 'reinvest')`,
+		),
 	],
 );
 
@@ -907,7 +1127,9 @@ export const capitalNavSnapshots = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		capturedAt: timestamp("captured_at", {
 			withTimezone: true,
 			mode: "date",
@@ -934,6 +1156,10 @@ export const capitalNavSnapshots = pgTable(
 		index("capital_nav_snapshots_book_time_idx").on(
 			table.book,
 			table.capturedAt,
+		),
+		check(
+			"capital_nav_snapshots_granularity_check",
+			sql`${table.granularity} IN ('minute', 'hourly', 'daily')`,
 		),
 	],
 );
@@ -1030,7 +1256,10 @@ export const capitalMlRuns = pgTable(
 		activated: boolean("activated").default(false).notNull(),
 		notes: text("notes"),
 	},
-	(table) => [index("capital_ml_runs_created_idx").on(table.createdAt)],
+	(table) => [
+		index("capital_ml_runs_created_idx").on(table.createdAt),
+		index("capital_ml_runs_model_idx").on(table.modelId),
+	],
 );
 
 export type CapitalMlRunRow = typeof capitalMlRuns.$inferSelect;
@@ -1044,7 +1273,9 @@ export const capitalMlHealth = pgTable(
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
 		createdAt,
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		modelId: text("model_id").references(() => capitalMlModels.id, {
 			onDelete: "set null",
 		}),
@@ -1062,6 +1293,11 @@ export const capitalMlHealth = pgTable(
 	},
 	(table) => [
 		index("capital_ml_health_book_created_idx").on(table.book, table.createdAt),
+		index("capital_ml_health_model_idx").on(table.modelId),
+		check(
+			"capital_ml_health_action_check",
+			sql`${table.action} IN ('none', 'disabled')`,
+		),
 	],
 );
 
@@ -1081,7 +1317,9 @@ export const capitalRuleReestimates = pgTable(
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
 		createdAt,
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		/** Newest daily candle the estimate was computed on. */
 		asOf: timestamp("as_of", { withTimezone: true, mode: "date" }).notNull(),
 		/** `applied` | `held` | `insufficient_data`. */
@@ -1103,6 +1341,10 @@ export const capitalRuleReestimates = pgTable(
 			table.book,
 			table.createdAt,
 		),
+		check(
+			"capital_rule_reestimates_decision_check",
+			sql`${table.decision} IN ('applied', 'held', 'insufficient_data')`,
+		),
 	],
 );
 
@@ -1117,7 +1359,9 @@ export const capitalMlPredictions = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		stockId: integer("stock_id").notNull(),
 		modelId: text("model_id").references(() => capitalMlModels.id, {
 			onDelete: "set null",
@@ -1145,6 +1389,7 @@ export const capitalMlPredictions = pgTable(
 			table.createdAt,
 		),
 		index("capital_ml_predictions_pending_idx").on(table.evaluatedAt),
+		index("capital_ml_predictions_model_idx").on(table.modelId),
 	],
 );
 
@@ -1171,11 +1416,10 @@ export const capitalMarketCandles = pgTable(
 		updatedAt,
 	},
 	(table) => [
-		uniqueIndex("capital_candles_stock_interval_bucket_idx").on(
-			table.stockId,
-			table.intervalMinutes,
-			table.bucketStart,
-		),
+		primaryKey({
+			name: "capital_market_candles_pkey",
+			columns: [table.stockId, table.intervalMinutes, table.bucketStart],
+		}),
 		// Every query on this table filters interval_minutes (often with a
 		// bucket_start window and no stock id), so a bucket_start-only index is
 		// redundant once this one exists: with it, loadCandleMap() read every
@@ -1185,6 +1429,10 @@ export const capitalMarketCandles = pgTable(
 			table.intervalMinutes,
 			table.bucketStart,
 		),
+		check(
+			"capital_market_candles_interval_check",
+			sql`${table.intervalMinutes} IN (1, 5, 60, 1440)`,
+		),
 	],
 );
 
@@ -1192,60 +1440,21 @@ export type CapitalMarketCandleRow = typeof capitalMarketCandles.$inferSelect;
 export type NewCapitalMarketCandleRow =
 	typeof capitalMarketCandles.$inferInsert;
 
-export const capitalEngineRuns = pgTable(
-	"capital_engine_runs",
-	{
-		id: text("id")
-			.primaryKey()
-			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
-		trigger: text("trigger").notNull(),
-		status: text("status").default("running").notNull(),
-		startedAt: timestamp("started_at", {
-			withTimezone: true,
-			mode: "date",
-		})
-			.defaultNow()
-			.notNull(),
-		finishedAt: timestamp("finished_at", {
-			withTimezone: true,
-			mode: "date",
-		}),
-		durationMs: integer("duration_ms"),
-		dataAgeSeconds: integer("data_age_seconds"),
-		stocksScored: integer("stocks_scored").default(0).notNull(),
-		recommendations: integer("recommendations").default(0).notNull(),
-		paperFills: integer("paper_fills").default(0).notNull(),
-		errors: jsonb("errors").$type<string[]>().default([]).notNull(),
-		details: jsonb("details")
-			.$type<Record<string, unknown>>()
-			.default({})
-			.notNull(),
-		createdAt,
-	},
-	(table) => [
-		index("capital_engine_runs_book_time_idx").on(table.book, table.startedAt),
-		check(
-			"capital_engine_runs_details_is_object",
-			sql`jsonb_typeof(${table.details}) = 'object'`,
-		),
-	],
-);
-
-export type CapitalEngineRunRow = typeof capitalEngineRuns.$inferSelect;
-export type NewCapitalEngineRunRow = typeof capitalEngineRuns.$inferInsert;
-
 export const capitalReconciliationIssues = pgTable(
 	"capital_reconciliation_issues",
 	{
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		kind: text("kind").notNull(),
 		status: text("status").default("open").notNull(),
 		stockId: integer("stock_id"),
-		investorId: text("investor_id"),
+		investorId: text("investor_id").references(() => capitalInvestors.id, {
+			onDelete: "restrict",
+		}),
 		title: text("title").notNull(),
 		detail: text("detail").default("").notNull(),
 		amount: money("amount"),
@@ -1274,9 +1483,18 @@ export const capitalReconciliationIssues = pgTable(
 		index("capital_issues_book_status_idx").on(table.book, table.status),
 		index("capital_issues_book_kind_idx").on(table.book, table.kind),
 		index("capital_issues_stock_idx").on(table.book, table.stockId),
+		index("capital_issues_investor_idx").on(table.investorId),
 		check(
 			"capital_issues_details_is_object",
 			sql`jsonb_typeof(${table.details}) = 'object'`,
+		),
+		check(
+			"capital_issues_kind_check",
+			sql`${table.kind} IN ('unmatched_buy', 'unmatched_sell', 'share_shortfall', 'cash_overdraft', 'unmatched_deposit', 'unmatched_payout', 'payment_variance', 'withdrawal_liquidity', 'unfunded_payout')`,
+		),
+		check(
+			"capital_issues_status_check",
+			sql`${table.status} IN ('open', 'resolved', 'ignored')`,
 		),
 	],
 );
@@ -1292,11 +1510,15 @@ export const capitalAccess = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		tornId: integer("torn_id"),
 		discordId: text("discord_id"),
 		role: text("role").default("viewer").notNull(),
-		investorId: text("investor_id"),
+		investorId: text("investor_id").references(() => capitalInvestors.id, {
+			onDelete: "restrict",
+		}),
 		note: text("note"),
 		createdBy: text("created_by"),
 		createdAt,
@@ -1309,6 +1531,11 @@ export const capitalAccess = pgTable(
 			.on(table.book, table.discordId)
 			.where(sql`${table.discordId} IS NOT NULL`),
 		index("capital_access_book_role_idx").on(table.book, table.role),
+		index("capital_access_investor_idx").on(table.investorId),
+		check(
+			"capital_access_role_check",
+			sql`${table.role} IN ('admin', 'investor', 'viewer')`,
+		),
 	],
 );
 
@@ -1321,7 +1548,9 @@ export const capitalAuditLog = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		book: text("book").notNull(),
+		book: text("book")
+			.references(() => capitalBooks.book, { onDelete: "restrict" })
+			.notNull(),
 		actorDiscordId: text("actor_discord_id"),
 		action: text("action").notNull(),
 		entityType: text("entity_type").notNull(),

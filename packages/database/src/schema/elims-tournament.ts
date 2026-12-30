@@ -39,31 +39,37 @@ export const elimsTeams = pgTable("elims_teams", {
 		.notNull(),
 });
 
-export const elimsTeamPlayers = pgTable("elims_team_players", {
-	id: integer("id").primaryKey(), // Torn User ID
-	teamId: integer("team_id").notNull(),
-	name: text("name").notNull(),
-	level: integer("level").default(1).notNull(),
-	score: integer("score").default(0).notNull(),
-	attacks: integer("attacks").default(0).notNull(),
-	lastAction: jsonb("last_action").$type<{
-		status: "Online" | "Idle" | "Offline";
-		timestamp: number;
-		relative: string;
-	}>(),
-	status: jsonb("status").$type<{
-		description: string;
-		details: string | null;
-		state: string;
-		color: string;
-		until: number | null;
-		plane_image_type?: string;
-	}>(),
-	isMock: boolean("is_mock").default(false).notNull(),
-	updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
-		.defaultNow()
-		.notNull(),
-});
+export const elimsTeamPlayers = pgTable(
+	"elims_team_players",
+	{
+		id: integer("id").primaryKey(), // Torn User ID
+		teamId: integer("team_id")
+			.references(() => elimsTeams.id, { onDelete: "cascade" })
+			.notNull(),
+		name: text("name").notNull(),
+		level: integer("level").default(1).notNull(),
+		score: integer("score").default(0).notNull(),
+		attacks: integer("attacks").default(0).notNull(),
+		lastAction: jsonb("last_action").$type<{
+			status: "Online" | "Idle" | "Offline";
+			timestamp: number;
+			relative: string;
+		}>(),
+		status: jsonb("status").$type<{
+			description: string;
+			details: string | null;
+			state: string;
+			color: string;
+			until: number | null;
+			plane_image_type?: string;
+		}>(),
+		isMock: boolean("is_mock").default(false).notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [index("elims_team_players_team_idx").on(table.teamId)],
+);
 
 export const elimsTeamSnapshots = pgTable(
 	"elims_team_snapshots",
@@ -71,7 +77,9 @@ export const elimsTeamSnapshots = pgTable(
 		id: text("id")
 			.primaryKey()
 			.$defaultFn(() => crypto.randomUUID()),
-		teamId: integer("team_id").notNull(),
+		teamId: integer("team_id")
+			.references(() => elimsTeams.id, { onDelete: "cascade" })
+			.notNull(),
 		score: integer("score").default(0).notNull(),
 		attacks: integer("attacks").default(0).notNull(),
 		membersCount: integer("members_count").default(0).notNull(),

@@ -57,6 +57,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	for (const id of createdInvestorIds) {
+		await db
+			.delete(capitalPayoutObligations)
+			.where(eq(capitalPayoutObligations.investorId, id));
+		await db
+			.delete(capitalInvestments)
+			.where(eq(capitalInvestments.investorId, id));
 		await db.delete(capitalInvestors).where(eq(capitalInvestors.id, id));
 	}
 	await setCursor(PAPER_PAYOUT_STATE, previousPaperCursor);

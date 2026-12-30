@@ -46,6 +46,9 @@ afterAll(async () => {
 		await db.delete(capitalTransactions).where(eq(capitalTransactions.id, id));
 	}
 	for (const id of createdInvestorIds) {
+		await db
+			.delete(capitalInvestments)
+			.where(eq(capitalInvestments.investorId, id));
 		await db.delete(capitalInvestors).where(eq(capitalInvestors.id, id));
 	}
 	if (previousDigestState) {

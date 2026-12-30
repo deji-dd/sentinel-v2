@@ -869,6 +869,13 @@
 			"when": 1798125062287,
 			"tag": "0123_worthless_madame_web",
 			"breakpoints": true
+		},
+		{
+			"idx": 124,
+			"version": "7",
+			"when": 1798666695516,
+			"tag": "0124_breezy_blizzard",
+			"breakpoints": true
 		}
 	]
 }

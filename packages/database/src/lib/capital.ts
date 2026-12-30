@@ -1306,6 +1306,11 @@ async function wipePaperBook(
 	actor: string | null,
 ): Promise<void> {
 	const now = new Date();
+	// The ledger is deleted first: its links to orders/fills/payouts/
+	// withdrawals are ON DELETE RESTRICT, so children must precede parents.
+	await tx
+		.delete(capitalTransactions)
+		.where(eq(capitalTransactions.book, "paper"));
 	await tx.delete(capitalFills).where(eq(capitalFills.book, "paper"));
 	await tx.delete(capitalOrders).where(eq(capitalOrders.book, "paper"));
 	await tx
@@ -1323,9 +1328,7 @@ async function wipePaperBook(
 	await tx
 		.delete(capitalReconciliationIssues)
 		.where(eq(capitalReconciliationIssues.book, "paper"));
-	await tx
-		.delete(capitalTransactions)
-		.where(eq(capitalTransactions.book, "paper"));
+	await tx.delete(capitalAccess).where(eq(capitalAccess.book, "paper"));
 	await tx.delete(capitalPositions).where(eq(capitalPositions.book, "paper"));
 	await tx
 		.delete(capitalInvestments)
@@ -1334,7 +1337,6 @@ async function wipePaperBook(
 	await tx
 		.delete(capitalNavSnapshots)
 		.where(eq(capitalNavSnapshots.book, "paper"));
-	await tx.delete(capitalAccess).where(eq(capitalAccess.book, "paper"));
 	await tx
 		.delete(capitalMlPredictions)
 		.where(eq(capitalMlPredictions.book, "paper"));

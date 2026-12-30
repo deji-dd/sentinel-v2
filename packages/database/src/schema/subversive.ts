@@ -144,7 +144,9 @@ export const subversiveRecruitmentCandidates = pgTable(
 		playerLevel: integer("player_level").default(1).notNull(),
 		factionId: integer("faction_id").notNull(),
 		factionName: text("faction_name").notNull(),
-		warId: integer("war_id").notNull(),
+		warId: integer("war_id")
+			.references(() => subversiveRankedWars.id, { onDelete: "cascade" })
+			.notNull(),
 		attacks: integer("attacks").default(0).notNull(),
 		factionTotalAttacks: integer("faction_total_attacks").default(0).notNull(),
 		attackPercentage: doublePrecision("attack_percentage").default(0).notNull(),

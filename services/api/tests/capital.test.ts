@@ -26,6 +26,7 @@ import {
 	capitalPayoutObligations,
 	capitalPositions,
 	capitalTransactions,
+	capitalWithdrawalQuotes,
 	db,
 	eq,
 	getCapitalAlertPreferences,
@@ -285,6 +286,9 @@ describe("capital API", () => {
 			}
 		} finally {
 			if (lotId) {
+				await db
+					.delete(capitalWithdrawalQuotes)
+					.where(eq(capitalWithdrawalQuotes.investmentId, lotId));
 				await db
 					.delete(capitalInvestments)
 					.where(eq(capitalInvestments.id, lotId));
@@ -637,6 +641,9 @@ describe("capital API", () => {
 		} finally {
 			if (lotId) {
 				await db
+					.delete(capitalWithdrawalQuotes)
+					.where(eq(capitalWithdrawalQuotes.investmentId, lotId));
+				await db
 					.delete(capitalInvestments)
 					.where(eq(capitalInvestments.id, lotId));
 			}
@@ -789,10 +796,16 @@ describe("capital API", () => {
 		} finally {
 			if (personalLotId) {
 				await db
+					.delete(capitalWithdrawalQuotes)
+					.where(eq(capitalWithdrawalQuotes.investmentId, personalLotId));
+				await db
 					.delete(capitalInvestments)
 					.where(eq(capitalInvestments.id, personalLotId));
 			}
 			if (factionLotId) {
+				await db
+					.delete(capitalWithdrawalQuotes)
+					.where(eq(capitalWithdrawalQuotes.investmentId, factionLotId));
 				await db
 					.delete(capitalInvestments)
 					.where(eq(capitalInvestments.id, factionLotId));
