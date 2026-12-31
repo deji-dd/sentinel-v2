@@ -1280,7 +1280,7 @@ function DeskBook({ book }: { book: Book }) {
 			<div className="mt-4">
 				<SectionCard
 					title="Open positions"
-					description="The z-score thesis exit adapts with the rolling 20-day mean and volatility. Select a position to see its unrealized P/L and current z-exit level."
+					description="Select a position for its unrealized P/L since entry, with the frozen hard stop and the adaptive z-score exit (rolling 20-day mean and volatility). Minute, hourly and daily views all cover the full holding period; Details adds trend, drawdown and exit-distance metrics."
 				>
 					{data?.positions.length ? (
 						<>

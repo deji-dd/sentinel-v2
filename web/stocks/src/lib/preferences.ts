@@ -8,6 +8,8 @@ import type { CapitalPerformanceGranularity } from "@sentinel/schemas";
  */
 const GRANULARITY_KEY = "sentinel-stocks-chart-granularity";
 const DETAILS_KEY = "sentinel-stocks-chart-details";
+const POSITION_GRANULARITY_KEY = "sentinel-stocks-position-chart-granularity";
+const POSITION_DETAILS_KEY = "sentinel-stocks-position-chart-details";
 
 const GRANULARITIES: readonly CapitalPerformanceGranularity[] = [
 	"minute",
@@ -52,4 +54,30 @@ export function loadChartDetails(): boolean {
 
 export function saveChartDetails(value: boolean): void {
 	write(DETAILS_KEY, value ? "true" : "false");
+}
+
+/**
+ * Open-position charts keep their own granularity and details preference so
+ * changing one chart does not silently change the other. Minutes are the
+ * default because that is the finest record the desk can inspect.
+ */
+export function loadPositionChartGranularity(): CapitalPerformanceGranularity {
+	const stored = read(POSITION_GRANULARITY_KEY);
+	return GRANULARITIES.includes(stored as CapitalPerformanceGranularity)
+		? (stored as CapitalPerformanceGranularity)
+		: "minute";
+}
+
+export function savePositionChartGranularity(
+	value: CapitalPerformanceGranularity,
+): void {
+	write(POSITION_GRANULARITY_KEY, value);
+}
+
+export function loadPositionChartDetails(): boolean {
+	return read(POSITION_DETAILS_KEY) === "true";
+}
+
+export function savePositionChartDetails(value: boolean): void {
+	write(POSITION_DETAILS_KEY, value ? "true" : "false");
 }

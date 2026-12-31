@@ -2426,4 +2426,117 @@ describe("capital API", () => {
 			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
 		}
 	});
+
+	test("position P/L history buckets by granularity over the whole term", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const session = sessionId;
+		const stockId = 9_000_305;
+		const minute = 60_000;
+		const day = 86_400_000;
+		const base = Math.floor((Date.now() - 3 * day) / day) * day;
+		const at = (offsetMinutes: number, extraMs = 0) =>
+			new Date(base + offsetMinutes * minute + extraMs);
+		try {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
+			await db.insert(capitalFills).values({
+				book: "paper",
+				stockId,
+				side: "buy",
+				shares: 100,
+				price: "10.000000",
+				notional: "1000.000000",
+				fees: "1.000000",
+				source: "manual",
+				occurredAt: at(0, 30_000),
+			});
+			const candle = (offsetMinutes: number, close: string) => ({
+				stockId,
+				intervalMinutes: 1,
+				bucketStart: at(offsetMinutes),
+				open: close,
+				high: close,
+				low: close,
+				close,
+				shares: 1000,
+				investors: 10,
+			});
+			await db
+				.insert(capitalMarketCandles)
+				.values([
+					candle(0, "10.500000"),
+					candle(1, "11.000000"),
+					candle(60, "12.000000"),
+					candle(61, "13.000000"),
+					candle(1_440, "14.000000"),
+					candle(1_441, "15.000000"),
+				]);
+
+			const historyAt = async (granularity?: string) => {
+				const suffix = granularity ? `?granularity=${granularity}` : "";
+				const response = await app.handle(
+					new Request(
+						`http://localhost/v2/capital/admin/paper/positions/${stockId}/pnl-history${suffix}`,
+						{ headers: cookieFor(session) },
+					),
+				);
+				expect(response.status).toBe(200);
+				return (await response.json()) as {
+					success: boolean;
+					granularity: string;
+					points: Array<{
+						capturedAtIso: string;
+						price: string;
+						unrealizedPnlPct: number | null;
+					}>;
+				};
+			};
+
+			const minuteHistory = await historyAt();
+			expect(minuteHistory.success).toBe(true);
+			expect(minuteHistory.granularity).toBe("minute");
+			// The default minute view keeps the whole term (three days here), not
+			// just a trailing 24-hour window.
+			expect(minuteHistory.points).toHaveLength(6);
+			expect(minuteHistory.points.map((point) => Number(point.price))).toEqual([
+				10.5, 11, 12, 13, 14, 15,
+			]);
+
+			const hourlyHistory = await historyAt("hourly");
+			expect(hourlyHistory.granularity).toBe("hourly");
+			// Each hour keeps its last minute mark: minute 1, minute 61 and
+			// minute 1441. The point remains a real mark (not an average).
+			expect(hourlyHistory.points.map((point) => Number(point.price))).toEqual([
+				11, 13, 15,
+			]);
+			expect(hourlyHistory.points.map((point) => point.capturedAtIso)).toEqual([
+				at(1).toISOString(),
+				at(61).toISOString(),
+				at(1_441).toISOString(),
+			]);
+
+			const dailyHistory = await historyAt("daily");
+			expect(dailyHistory.granularity).toBe("daily");
+			expect(dailyHistory.points.map((point) => Number(point.price))).toEqual([
+				13, 15,
+			]);
+			expect(dailyHistory.points.map((point) => point.capturedAtIso)).toEqual([
+				at(61).toISOString(),
+				at(1_441).toISOString(),
+			]);
+		} finally {
+			await db
+				.delete(capitalMarketCandles)
+				.where(eq(capitalMarketCandles.stockId, stockId));
+			await db
+				.delete(capitalPositions)
+				.where(eq(capitalPositions.stockId, stockId));
+			await db.delete(capitalFills).where(eq(capitalFills.stockId, stockId));
+		}
+	});
 });

@@ -160,6 +160,13 @@ function publicBook(value: string | undefined): CapitalBook {
 		: "live";
 }
 
+/** Position P/L defaults to the full minute record when no granularity is sent. */
+function positionPnlGranularity(
+	value: string | undefined,
+): "minute" | "hourly" | "daily" {
+	return value === "hourly" || value === "daily" ? value : "minute";
+}
+
 function asDate(value: unknown): Date {
 	if (value instanceof Date && Number.isFinite(value.getTime())) return value;
 	if (typeof value === "string" || typeof value === "number") {
@@ -315,11 +322,19 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 			getCapitalPublicPositionPnlHistory(
 				publicBook(query.book),
 				params.stockId,
+				positionPnlGranularity(query.granularity),
 			),
 		{
 			params: t.Object({ stockId: t.Numeric() }),
 			query: t.Object({
 				book: t.Optional(t.String()),
+				granularity: t.Optional(
+					t.Union([
+						t.Literal("minute"),
+						t.Literal("hourly"),
+						t.Literal("daily"),
+					]),
+				),
 			}),
 		},
 	)
@@ -587,16 +602,31 @@ export const capitalRoutes = new Elysia({ prefix: "/capital" })
 	)
 	.get(
 		"/admin/:book/positions/:stockId/pnl-history",
-		async ({ params, user, set }) => {
+		async ({ params, query, user, set }) => {
 			if (!isOwner(user)) {
 				set.status = 403;
 				return { success: false, error: "Admin access required." };
 			}
 			const book = parseBook(params.book, set);
 			if (!book) return { success: false, error: "Invalid book." };
-			return getCapitalAdminPositionPnlHistory(book, params.stockId);
+			return getCapitalAdminPositionPnlHistory(
+				book,
+				params.stockId,
+				positionPnlGranularity(query.granularity),
+			);
 		},
-		{ params: t.Object({ book: t.String(), stockId: t.Numeric() }) },
+		{
+			params: t.Object({ book: t.String(), stockId: t.Numeric() }),
+			query: t.Object({
+				granularity: t.Optional(
+					t.Union([
+						t.Literal("minute"),
+						t.Literal("hourly"),
+						t.Literal("daily"),
+					]),
+				),
+			}),
+		},
 	)
 	.get("/admin/:book/settings", async ({ params, user, set }) => {
 		if (!isOwner(user)) {

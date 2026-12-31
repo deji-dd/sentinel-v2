@@ -342,7 +342,7 @@ export interface CapitalPublicOverview {
 	warnings: string[];
 }
 
-/** One minute mark for an open position's unrealized profit/loss. */
+/** One mark for an open position's unrealized profit/loss. */
 export interface CapitalPositionPnlPoint {
 	capturedAtIso: string;
 	price: CapitalDecimal;
@@ -354,7 +354,9 @@ export interface CapitalPositionPnlPoint {
 /**
  * Unrealized P/L history for one open fund position, marked to market each
  * minute from the stock's 1-minute closes (see the API service for how fills
- * shape the held shares/cost basis over time).
+ * shape the held shares/cost basis over time). Hourly and daily views use the
+ * last mark in each bucket, so the returned point is always a real mark rather
+ * than a bucket average.
  */
 export interface CapitalPositionPnlHistory {
 	success: boolean;
@@ -362,6 +364,8 @@ export interface CapitalPositionPnlHistory {
 	stockId: number;
 	stockName: string;
 	acronym: string;
+	/** Resolution of the returned marks; every granularity spans the full term. */
+	granularity: CapitalPerformanceGranularity;
 	openedAtIso: string | null;
 	/** First buy fill price for the term; not the average cost after top-ups. */
 	entryPrice: CapitalDecimal | null;

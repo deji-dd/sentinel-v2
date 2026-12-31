@@ -1031,6 +1031,33 @@ function toCapitalFillView(
  * positions are sampled evenly down to this many minute marks. */
 const POSITION_PNL_MAX_POINTS = 1440;
 
+const POSITION_PNL_BUCKET_MS: Record<CapitalPerformanceGranularity, number> = {
+	minute: 60_000,
+	hourly: 3_600_000,
+	daily: 86_400_000,
+};
+
+/**
+ * Collapse a minute mark series to hourly or daily buckets by keeping the last
+ * mark in each bucket. Taking the last minute (rather than averaging) keeps the
+ * point a real close with the share count and cost basis that applied at that
+ * instant, so P/L never reflects a cost basis that did not exist yet.
+ */
+function bucketPositionPnlPoints(
+	points: CapitalPositionPnlPoint[],
+	granularity: CapitalPerformanceGranularity,
+): CapitalPositionPnlPoint[] {
+	if (granularity === "minute") return points;
+	const bucketMs = POSITION_PNL_BUCKET_MS[granularity];
+	const buckets = new Map<number, CapitalPositionPnlPoint>();
+	for (const point of points) {
+		const ts = new Date(point.capturedAtIso).getTime();
+		if (!Number.isFinite(ts)) continue;
+		buckets.set(Math.floor(ts / bucketMs), point);
+	}
+	return [...buckets.values()];
+}
+
 /** One position term for a stock, replayed from its fills. */
 interface StockTerm {
 	openedAt: Date;
@@ -1079,6 +1106,7 @@ async function buildPositionPnlHistory(
 	book: CapitalBook,
 	stockId: number,
 	mode: "public" | "admin",
+	granularity: CapitalPerformanceGranularity = "minute",
 ): Promise<CapitalPositionPnlHistory> {
 	const stockMap = await loadStockNameMap();
 	const stock = stockMap.get(stockId);
@@ -1091,6 +1119,7 @@ async function buildPositionPnlHistory(
 	const deny = (warning: string): CapitalPositionPnlHistory => ({
 		...identity,
 		success: false,
+		granularity,
 		openedAtIso: null,
 		entryPrice: null,
 		averageCost: null,
@@ -1208,12 +1237,15 @@ async function buildPositionPnlHistory(
 		});
 	}
 
-	const sampled = points.length > POSITION_PNL_MAX_POINTS;
-	let displayPoints = points;
+	// Every granularity covers the whole term — there is no 24-hour/30-day
+	// window here because an open position is typically only days old.
+	const bucketed = bucketPositionPnlPoints(points, granularity);
+	const sampled = bucketed.length > POSITION_PNL_MAX_POINTS;
+	let displayPoints = bucketed;
 	if (sampled) {
-		const stride = Math.ceil(points.length / POSITION_PNL_MAX_POINTS);
-		displayPoints = points.filter((_, index) => index % stride === 0);
-		const lastPoint = points[points.length - 1];
+		const stride = Math.ceil(bucketed.length / POSITION_PNL_MAX_POINTS);
+		displayPoints = bucketed.filter((_, index) => index % stride === 0);
+		const lastPoint = bucketed[bucketed.length - 1];
 		if (lastPoint && displayPoints[displayPoints.length - 1] !== lastPoint) {
 			displayPoints.push(lastPoint);
 		}
@@ -1296,6 +1328,7 @@ async function buildPositionPnlHistory(
 	return {
 		...identity,
 		success: true,
+		granularity,
 		openedAtIso: openedAt.toISOString(),
 		entryPrice,
 		averageCost,
@@ -1311,15 +1344,17 @@ async function buildPositionPnlHistory(
 export function getCapitalPublicPositionPnlHistory(
 	book: CapitalBook,
 	stockId: number,
+	granularity: CapitalPerformanceGranularity = "minute",
 ): Promise<CapitalPositionPnlHistory> {
-	return buildPositionPnlHistory(book, stockId, "public");
+	return buildPositionPnlHistory(book, stockId, "public", granularity);
 }
 
 export function getCapitalAdminPositionPnlHistory(
 	book: CapitalBook,
 	stockId: number,
+	granularity: CapitalPerformanceGranularity = "minute",
 ): Promise<CapitalPositionPnlHistory> {
-	return buildPositionPnlHistory(book, stockId, "admin");
+	return buildPositionPnlHistory(book, stockId, "admin", granularity);
 }
 
 /** NAV-per-unit series for the desk chart, at one granularity. */
