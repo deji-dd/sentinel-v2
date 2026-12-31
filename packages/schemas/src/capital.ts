@@ -573,6 +573,12 @@ export interface CapitalPositionView {
 	/** Current adaptive z-score thesis-exit price and threshold. */
 	zExitPrice: CapitalDecimal | null;
 	zExitSigma: number | null;
+	/**
+	 * Percent price move from the current price to the z-exit price, using the
+	 * same signed definition as the chart's "To z-exit" metric. Negative when
+	 * the price has already moved through the exit; null when no level exists.
+	 */
+	zExitDistancePct: number | null;
 	openedAtIso: string | null;
 	/** Whole days since the position opened; null when the open time is unknown. */
 	holdingDays: number | null;

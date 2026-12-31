@@ -175,8 +175,6 @@ export interface PnlChartLevels {
 	zExitSigma?: number | null;
 	/** Frozen entry hard stop. */
 	stopPrice?: string | null;
-	/** Frozen +2R take-profit. */
-	targetPrice?: string | null;
 	/** High-water mark since entry. */
 	peakPrice?: string | null;
 }
@@ -353,14 +351,6 @@ export function PositionPnlChart({
 			color: "var(--warning)",
 			position: "insideTopRight" as const,
 			detailOnly: false,
-		},
-		{
-			key: "target",
-			label: "Target",
-			price: levels?.targetPrice ?? null,
-			color: "var(--info)",
-			position: "insideTopLeft" as const,
-			detailOnly: true,
 		},
 	];
 	const levelLines = levelDefs.flatMap((def) => {
@@ -697,12 +687,6 @@ export function PositionPnlChart({
 							To z-exit{" "}
 							<span className="tabular text-warning">
 								{signedPct(distanceTo(levels?.zExitPrice))}
-							</span>
-						</span>
-						<span title="Percent move from the last price to the frozen target.">
-							To target{" "}
-							<span className="tabular text-info">
-								{signedPct(distanceTo(levels?.targetPrice))}
 							</span>
 						</span>
 						<span title="High-water mark since entry.">

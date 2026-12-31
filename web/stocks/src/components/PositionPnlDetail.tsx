@@ -191,7 +191,6 @@ export function PositionPnlDetail({
 							zExitPrice: history.zExitPrice,
 							zExitSigma: history.zExitSigma,
 							stopPrice: position.stopPrice,
-							targetPrice: position.targetPrice,
 							peakPrice: position.peakPrice,
 						}}
 					/>

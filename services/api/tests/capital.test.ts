@@ -20,6 +20,7 @@ import {
 	capitalInvestorContacts,
 	capitalInvestors,
 	capitalMarketCandles,
+	capitalMarketLatest,
 	capitalNavSnapshots,
 	capitalOrders,
 	capitalPaymentIntents,
@@ -1051,6 +1052,119 @@ describe("capital API", () => {
 			await db
 				.delete(capitalPositions)
 				.where(eq(capitalPositions.stockId, stockId));
+		}
+	});
+
+	test("admin overview sorts open positions closest to the z-exit first", async () => {
+		if (!sessionId) throw new Error("No session fixture.");
+		const closerId = 9_000_410;
+		const fartherId = 9_000_411;
+		const day = 86_400_000;
+		const base = Math.floor(Date.now() / day) * day;
+		const closes = Array.from({ length: 20 }, (_, i) =>
+			i % 2 === 0 ? "10.000000" : "11.000000",
+		);
+		const rows = (stockId: number) => [
+			...closes.map((close, i) => ({
+				stockId,
+				intervalMinutes: 1_440,
+				bucketStart: new Date(base - (20 - i) * day),
+				open: close,
+				high: close,
+				low: close,
+				close,
+				shares: 1000,
+				investors: 10,
+			})),
+		];
+		try {
+			for (const stockId of [closerId, fartherId]) {
+				await db
+					.delete(capitalMarketCandles)
+					.where(eq(capitalMarketCandles.stockId, stockId));
+				await db
+					.delete(capitalMarketLatest)
+					.where(eq(capitalMarketLatest.stockId, stockId));
+				await db
+					.delete(capitalPositions)
+					.where(eq(capitalPositions.stockId, stockId));
+			}
+			// 20 alternating closes give an identical z-exit price for both
+			// stocks, so the closer position is the one trading nearer to it.
+			await db
+				.insert(capitalMarketCandles)
+				.values([...rows(closerId), ...rows(fartherId)]);
+			await db.insert(capitalMarketLatest).values([
+				{ stockId: closerId, price: "10.500000" },
+				{ stockId: fartherId, price: "10.000000" },
+			]);
+			await db.insert(capitalPositions).values([
+				{
+					book: "paper",
+					stockId: closerId,
+					shares: 10,
+					costBasis: "100.000000",
+					entryPrice: "10.000000",
+					openedAt: new Date(),
+				},
+				{
+					book: "paper",
+					stockId: fartherId,
+					shares: 10,
+					costBasis: "100.000000",
+					entryPrice: "10.000000",
+					openedAt: new Date(),
+				},
+			]);
+
+			const response = await app.handle(
+				new Request("http://localhost/v2/capital/admin/paper/overview", {
+					headers: cookieFor(sessionId),
+				}),
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				positions: Array<{
+					stockId: number;
+					zExitPrice: string | null;
+					zExitDistancePct: number | null;
+				}>;
+			};
+			const closer = body.positions.find((row) => row.stockId === closerId);
+			const farther = body.positions.find((row) => row.stockId === fartherId);
+			expect(closer?.zExitPrice).toBeTruthy();
+			expect(farther?.zExitPrice).toBeTruthy();
+			expect(closer?.zExitDistancePct).toBeCloseTo(
+				(Number(closer?.zExitPrice) / 10.5 - 1) * 100,
+				6,
+			);
+			expect(closer?.zExitDistancePct ?? Infinity).toBeLessThan(
+				farther?.zExitDistancePct ?? Infinity,
+			);
+			const closerIndex = body.positions.findIndex(
+				(row) => row.stockId === closerId,
+			);
+			const fartherIndex = body.positions.findIndex(
+				(row) => row.stockId === fartherId,
+			);
+			expect(closerIndex).toBeLessThan(fartherIndex);
+			// Positions without a computed z-exit sort after every priced level.
+			const nullIndex = body.positions.findIndex(
+				(row) => row.zExitDistancePct === null,
+			);
+			if (nullIndex !== -1) expect(nullIndex).toBeGreaterThan(fartherIndex);
+		} finally {
+			for (const stockId of [closerId, fartherId]) {
+				await db
+					.delete(capitalMarketCandles)
+					.where(eq(capitalMarketCandles.stockId, stockId));
+				await db
+					.delete(capitalMarketLatest)
+					.where(eq(capitalMarketLatest.stockId, stockId));
+				await db
+					.delete(capitalPositions)
+					.where(eq(capitalPositions.stockId, stockId));
+			}
 		}
 	});
 

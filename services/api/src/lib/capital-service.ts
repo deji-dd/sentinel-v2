@@ -758,13 +758,35 @@ async function loadPositions(
 	return mapped
 		.map((position) => {
 			const zExit = zExits.get(position.stockId);
+			const price = Number(position.price);
+			const zExitPrice = zExit?.price ?? null;
+			const zExitDistancePct =
+				zExitPrice !== null && price > 0
+					? (Number(zExitPrice) / price - 1) * 100
+					: null;
 			return {
 				...position,
-				zExitPrice: zExit?.price ?? null,
+				zExitPrice,
 				zExitSigma: zExit?.sigma ?? null,
+				zExitDistancePct:
+					zExitDistancePct !== null && Number.isFinite(zExitDistancePct)
+						? zExitDistancePct
+						: null,
 			};
 		})
 		.sort((a, b) => {
+			// Closest to the adaptive z-exit first. A negative distance means the
+			// price has already moved through the exit, so those sit at the top;
+			// positions without a z-exit level go last.
+			if (a.zExitDistancePct !== null && b.zExitDistancePct !== null) {
+				if (a.zExitDistancePct !== b.zExitDistancePct) {
+					return a.zExitDistancePct - b.zExitDistancePct;
+				}
+			} else if (a.zExitDistancePct !== null) {
+				return -1;
+			} else if (b.zExitDistancePct !== null) {
+				return 1;
+			}
 			const aPct = a.unrealizedPnlPct ?? Number.NEGATIVE_INFINITY;
 			const bPct = b.unrealizedPnlPct ?? Number.NEGATIVE_INFINITY;
 			if (aPct !== bPct) return bPct - aPct;

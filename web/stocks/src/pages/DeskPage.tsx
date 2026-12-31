@@ -126,6 +126,12 @@ const PAYOUT_MODES: Array<{ value: PayoutMode; label: string }> = [
 	{ value: "reinvest", label: "Reinvest" },
 ];
 
+/** Signed percent move from the current price to the adaptive z-exit. */
+function zExitDistanceLabel(distance: number | null): string {
+	if (distance === null || !Number.isFinite(distance)) return "—";
+	return `${distance > 0 ? "+" : ""}${pct(distance)} to exit`;
+}
+
 interface ContactDraft {
 	tornId: string;
 }
@@ -1280,7 +1286,7 @@ function DeskBook({ book }: { book: Book }) {
 			<div className="mt-4">
 				<SectionCard
 					title="Open positions"
-					description="Select a position for its unrealized P/L since entry, with the frozen hard stop and the adaptive z-score exit (rolling 20-day mean and volatility). Minute, hourly and daily views all cover the full holding period; Details adds trend, drawdown and exit-distance metrics."
+					description="Sorted by closest to the adaptive z-score exit (percent move from the current price) first. Select a position for its unrealized P/L since entry, with the frozen hard stop and the adaptive z-score exit (rolling 20-day mean and volatility). Minute, hourly and daily views all cover the full holding period; Details adds trend, drawdown and exit-distance metrics."
 				>
 					{data?.positions.length ? (
 						<>
@@ -1335,6 +1341,15 @@ function DeskBook({ book }: { book: Book }) {
 															: ""}
 													</span>
 												</div>
+												{position.zExitPrice &&
+												position.zExitDistancePct !== null ? (
+													<div className="tabular flex items-center justify-between gap-3 text-xs text-muted-foreground">
+														<span>Z-exit {money(position.zExitPrice)}</span>
+														<span className="text-warning">
+															{zExitDistanceLabel(position.zExitDistancePct)}
+														</span>
+													</div>
+												) : null}
 											</button>
 											{expanded ? (
 												<div className="border-t border-border/40 px-2 pb-3">
@@ -1360,7 +1375,9 @@ function DeskBook({ book }: { book: Book }) {
 											<TableHead>Value</TableHead>
 											<TableHead>Unrealized</TableHead>
 											<TableHead>Weight</TableHead>
-											<TableHead>Z-exit</TableHead>
+											<TableHead title="Sorted closest to the adaptive z-score exit first.">
+												Z-exit
+											</TableHead>
 										</TableRow>
 									</TableHeader>
 									<TableBody>
@@ -1425,9 +1442,25 @@ function DeskBook({ book }: { book: Book }) {
 															{pct(position.weightPct, 1)}
 														</TableCell>
 														<TableCell className="tabular text-xs">
-															{position.zExitPrice
-																? money(position.zExitPrice)
-																: "—"}
+															{position.zExitPrice ? (
+																<>
+																	<span className="block">
+																		{money(position.zExitPrice)}
+																	</span>
+																	{position.zExitDistancePct !== null ? (
+																		<span
+																			className="block text-xs text-warning"
+																			title="Percent move from the current price to the adaptive z-score exit; closest first."
+																		>
+																			{zExitDistanceLabel(
+																				position.zExitDistancePct,
+																			)}
+																		</span>
+																	) : null}
+																</>
+															) : (
+																"—"
+															)}
 														</TableCell>
 													</TableRow>
 													{expanded ? (
