@@ -81,4 +81,28 @@ describe("buildLiveTornMap", () => {
 			}).labels,
 		).toEqual([]);
 	});
+
+	it("uses the faction's real Torn colour when the map SVG is available", () => {
+		const map = buildLiveTornMap(
+			{
+				factions: [
+					{ id: 101, name: "Alpha", territoryIds: ["AAA", "AAB", "AAC"] },
+					{ id: 102, name: "Bravo", territoryIds: ["BBC"] },
+				],
+			},
+			undefined,
+			{ AAA: "#e74c3c", AAB: "#e74c3c", AAC: "#0492c2", BBC: "#0492c2" },
+		);
+
+		expect(map.labels[0]?.color).toBe("#e74c3c");
+		expect(map.labels[1]?.color).toBe("#0492c2");
+	});
+
+	it("falls back to a palette colour when no Torn colour is known", () => {
+		const map = buildLiveTornMap({
+			factions: [{ id: 101, name: "Alpha", territoryIds: ["AAA"] }],
+		});
+
+		expect(map.labels[0]?.color).toBe("#e74c3c");
+	});
 });

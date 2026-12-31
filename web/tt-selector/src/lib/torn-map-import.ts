@@ -3,6 +3,7 @@ import type {
 	UserMap,
 } from "../components/painter/TacticalMapCanvas";
 import { MAP_COLOR_PALETTE } from "./map-palette";
+import type { TornTerritoryColors } from "./torn-territory-colors";
 
 export interface LiveOwnershipFaction {
 	/** Torn faction id: the stable key even when names collide. */
@@ -27,6 +28,7 @@ export const LIVE_MAP_NAME = "Torn Map (Live)";
 export function buildLiveTornMap(
 	ownership: LiveOwnershipResponse,
 	name: string = LIVE_MAP_NAME,
+	tornTerritoryColors: TornTerritoryColors = {},
 ): UserMap {
 	const rawFactions = Array.isArray(ownership.factions)
 		? ownership.factions
@@ -84,9 +86,12 @@ export function buildLiveTornMap(
 		labels.push({
 			id,
 			text: faction.name,
-			color:
+			color: pickTornFactionColor(
+				faction.territories,
+				tornTerritoryColors,
 				MAP_COLOR_PALETTE[index % MAP_COLOR_PALETTE.length]?.value ??
-				MAP_COLOR_PALETTE[0].value,
+					MAP_COLOR_PALETTE[0].value,
+			),
 			enabled: true,
 			territories: faction.territories,
 			respect: 0,
@@ -98,4 +103,37 @@ export function buildLiveTornMap(
 	}
 
 	return { name, labels, assignments };
+}
+
+/**
+ * Torn paints every territory owned by a faction in that faction's colour, so
+ * the most common fill among its territories is its real map colour. Fall
+ * back to the palette when the bundled SVG has no usable colour for a
+ * faction (for example, a faction that only appeared after the SVG refresh).
+ */
+export function pickTornFactionColor(
+	territoryIds: readonly string[],
+	territoryColors: TornTerritoryColors,
+	fallback: string,
+): string {
+	const counts = new Map<string, number>();
+	for (const territoryId of territoryIds) {
+		const color = territoryColors[territoryId];
+		if (!color) continue;
+		counts.set(color, (counts.get(color) ?? 0) + 1);
+	}
+
+	let best: string | undefined;
+	let bestCount = 0;
+	for (const [color, count] of counts) {
+		if (
+			count > bestCount ||
+			(count === bestCount && best !== undefined && color < best)
+		) {
+			best = color;
+			bestCount = count;
+		}
+	}
+
+	return best ?? fallback;
 }

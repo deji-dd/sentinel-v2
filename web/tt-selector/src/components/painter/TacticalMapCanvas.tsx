@@ -1,17 +1,9 @@
 import * as L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import {
-	Layers,
-	LocateFixed,
-	Minus,
-	MousePointer2,
-	Palette,
-	Plus,
-} from "lucide-react";
+import { Layers, LocateFixed, Minus, MousePointer2, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 
 import cityMapTextureUrl from "../../assets/torn-citymap.webp";
-import racketLegendIconUrl from "../../assets/torn-racket-icons/protection_racket_level_1.png";
 import territoryMapUrl from "../../assets/torn-territory-map.svg";
 import { getMapColor } from "../../lib/map-palette";
 import { getRacketIconFile } from "../../lib/racket-icon";
@@ -45,6 +37,7 @@ export interface TerritoryMetadataResponse {
 		{
 			sector: number;
 			respect: number;
+			neighbors?: string[];
 			size?: number;
 			density?: number;
 			slots?: number;
@@ -72,11 +65,9 @@ interface TacticalMapCanvasProps {
 	metadata: TerritoryMetadataResponse | null;
 	labels: MapLabel[];
 	assignments: Record<string, string>;
-	mutedColors: boolean;
 	activeLabelId?: string | null;
 	selectedTerritoryId?: string | null;
 	onMapReady?: () => void;
-	onToggleMutedColors: () => void;
 	onTerritoryClick: (territoryId: string) => void;
 	onHoverChange: (
 		data: {
@@ -105,8 +96,7 @@ const TERRITORY_DEFAULT_FILL = "#999999";
 const TERRITORY_DEFAULT_FILL_OPACITY = "0.2";
 const TERRITORY_DEFAULT_STROKE = "#536273";
 const TERRITORY_DEFAULT_STROKE_WIDTH = "0.65";
-const TERRITORY_MUTED_FILL_OPACITY = "0.82";
-const TERRITORY_TORN_FILL_OPACITY = "0.2";
+const TERRITORY_ASSIGNED_FILL_OPACITY = "0.2";
 const TERRITORY_ASSIGNED_STROKE_WIDTH = "0";
 const PAINT_SUPPRESS_AFTER_DRAG_MS = 150;
 const LABEL_HEIGHT = 28;
@@ -126,11 +116,9 @@ export function TacticalMapCanvas({
 	metadata,
 	labels,
 	assignments,
-	mutedColors,
 	activeLabelId,
 	selectedTerritoryId,
 	onMapReady,
-	onToggleMutedColors,
 	onTerritoryClick,
 	onHoverChange,
 }: TacticalMapCanvasProps) {
@@ -237,8 +225,12 @@ export function TacticalMapCanvas({
 			maxBoundsViscosity: 0.95,
 			zoomSnap: 0,
 			zoomDelta: 0.25,
+			// A non-zero debounce waits for trackpad scrolling to pause before
+			// applying the accumulated zoom, which feels like a jump. Apply
+			// each wheel event immediately so the animated zoom follows the
+			// gesture continuously.
 			wheelPxPerZoomLevel: 120,
-			wheelDebounceTime: 30,
+			wheelDebounceTime: 0,
 			zoomAnimation: true,
 			zoomAnimationThreshold: 8,
 			attributionControl: false,
@@ -266,9 +258,20 @@ export function TacticalMapCanvas({
 			isDraggingRef.current = false;
 			suppressPaintUntilRef.current = Date.now() + PAINT_SUPPRESS_AFTER_DRAG_MS;
 		});
-		map.on("moveend", () => {
-			syncLabelsRef.current();
-		});
+		// Label work is already local (no data fetch); coalesce it to one
+		// animation frame so a burst of zoom/pan events renders only the final
+		// viewport instead of rebuilding markers after every event.
+		let labelFrame = 0;
+		const scheduleLabelSync = () => {
+			if (labelFrame) return;
+			labelFrame = requestAnimationFrame(() => {
+				labelFrame = 0;
+				syncLabelsRef.current();
+			});
+		};
+		map.on("moveend", scheduleLabelSync);
+		map.on("resize", scheduleLabelSync);
+		map.on("zoomend", scheduleLabelSync);
 
 		// Center view on central Torn City district with tactical initial frame
 		map.setView(INITIAL_VIEW.center, INITIAL_VIEW.zoom);
@@ -454,6 +457,7 @@ export function TacticalMapCanvas({
 
 		return () => {
 			isCancelled = true;
+			if (labelFrame) cancelAnimationFrame(labelFrame);
 			pathRefs.current = {};
 			centersRef.current = {};
 			labelsLayerRef.current = null;
@@ -567,15 +571,11 @@ export function TacticalMapCanvas({
 			const label = labelId ? labels.find((l) => l.id === labelId) : null;
 			const isAssigned = Boolean(label?.enabled);
 			const displayColor =
-				isAssigned && label
-					? getMapColor(label.color, mutedColors)
-					: TERRITORY_DEFAULT_FILL;
+				isAssigned && label ? getMapColor(label.color) : TERRITORY_DEFAULT_FILL;
 
 			const fill = isAssigned ? displayColor : TERRITORY_DEFAULT_FILL;
 			const fillOpacity = isAssigned
-				? mutedColors
-					? TERRITORY_MUTED_FILL_OPACITY
-					: TERRITORY_TORN_FILL_OPACITY
+				? TERRITORY_ASSIGNED_FILL_OPACITY
 				: TERRITORY_DEFAULT_FILL_OPACITY;
 			const stroke = isAssigned ? displayColor : TERRITORY_DEFAULT_STROKE;
 			const strokeWidth = isAssigned
@@ -596,7 +596,7 @@ export function TacticalMapCanvas({
 			path.style.strokeWidth = strokeWidth;
 			path.classList.toggle("territory-selected", tid === selectedTerritoryId);
 		});
-	}, [assignments, labels, mutedColors, selectedTerritoryId]);
+	}, [assignments, labels, selectedTerritoryId]);
 
 	// Render collision-aware faction labels so scattered territories stay legible
 	const syncLabels = useCallback(() => {
@@ -634,17 +634,30 @@ export function TacticalMapCanvas({
 			anchor: { lat: number; lng: number };
 			isActive: boolean;
 		}> = [];
+		const mapSize = map.getSize();
 
 		Object.entries(groups).forEach(([lid, tids]) => {
 			const config = labels.find((l) => l.id === lid);
 			if (!config?.enabled || tids.length === 0) return;
 
-			const ownedCenters = tids
+			// Only a faction with a territory physically inside the current
+			// viewport gets a label. Without this, zooming in leaves labels for
+			// every far-off faction clamped to the screen edge.
+			const visibleCenters = tids
 				.map((tid) => getCenter(tid))
-				.filter((c): c is { lat: number; lng: number } => !!c);
+				.filter((c): c is { lat: number; lng: number } => {
+					if (!c) return false;
+					const point = map.latLngToContainerPoint([c.lat, c.lng]);
+					return (
+						point.x >= 0 &&
+						point.x <= mapSize.x &&
+						point.y >= 0 &&
+						point.y <= mapSize.y
+					);
+				});
 
-			if (ownedCenters.length > 0) {
-				const centroid = ownedCenters.reduce(
+			if (visibleCenters.length > 0) {
+				const centroid = visibleCenters.reduce(
 					(acc, center) => {
 						acc.lat += center.lat;
 						acc.lng += center.lng;
@@ -652,13 +665,13 @@ export function TacticalMapCanvas({
 					},
 					{ lat: 0, lng: 0 },
 				);
-				centroid.lat /= ownedCenters.length;
-				centroid.lng /= ownedCenters.length;
+				centroid.lat /= visibleCenters.length;
+				centroid.lng /= visibleCenters.length;
 
-				// Snap to nearest owned TT center
-				let anchor = ownedCenters[0] ?? centroid;
+				// Snap to nearest visible owned TT center
+				let anchor = visibleCenters[0] ?? centroid;
 				let bestDistance = Number.POSITIVE_INFINITY;
-				ownedCenters.forEach((center) => {
+				visibleCenters.forEach((center) => {
 					const dLat = center.lat - centroid.lat;
 					const dLng = center.lng - centroid.lng;
 					const distSq = dLat * dLat + dLng * dLng;
@@ -690,7 +703,8 @@ export function TacticalMapCanvas({
 			top: number;
 			bottom: number;
 		}> = [];
-		const mapWidth = map.getSize().x;
+		const mapWidth = mapSize.x;
+		const mapHeight = mapSize.y;
 
 		for (const candidate of candidates) {
 			const width = Math.min(
@@ -713,11 +727,15 @@ export function TacticalMapCanvas({
 				Math.max(point.x, halfWidth + 10),
 				Math.max(halfWidth + 10, mapWidth - halfWidth - 10),
 			);
+			const labelY = Math.min(
+				Math.max(point.y, LABEL_HEIGHT / 2 + 10),
+				Math.max(LABEL_HEIGHT / 2 + 10, mapHeight - LABEL_HEIGHT / 2 - 10),
+			);
 			const rect = {
 				left: labelX - halfWidth - LABEL_GAP,
 				right: labelX + halfWidth + LABEL_GAP,
-				top: point.y - LABEL_HEIGHT / 2 - LABEL_GAP,
-				bottom: point.y + LABEL_HEIGHT / 2 + LABEL_GAP,
+				top: labelY - LABEL_HEIGHT / 2 - LABEL_GAP,
+				bottom: labelY + LABEL_HEIGHT / 2 + LABEL_GAP,
 			};
 			const collides = occupied.some(
 				(other) =>
@@ -729,7 +747,7 @@ export function TacticalMapCanvas({
 			if (collides) continue;
 			occupied.push(rect);
 
-			const color = getMapColor(candidate.config.color, mutedColors);
+			const color = getMapColor(candidate.config.color);
 			const badge = document.createElement("div");
 			badge.className = `map-factions-label-badge${candidate.isActive ? " is-active" : ""}`;
 			badge.style.setProperty("--faction-color", color);
@@ -748,7 +766,10 @@ export function TacticalMapCanvas({
 				className: "map-factions-label",
 				html: badge,
 				iconSize: [width, LABEL_HEIGHT],
-				iconAnchor: [width / 2 + (point.x - labelX), LABEL_HEIGHT / 2],
+				iconAnchor: [
+					width / 2 + (point.x - labelX),
+					LABEL_HEIGHT / 2 + (point.y - labelY),
+				],
 			});
 			const centerPos: L.LatLngExpression = [
 				candidate.anchor.lat,
@@ -761,7 +782,7 @@ export function TacticalMapCanvas({
 				zIndexOffset: candidate.isActive ? 1000 : 0,
 			}).addTo(labelsLayer);
 		}
-	}, [activeLabelId, assignments, labels, mutedColors]);
+	}, [activeLabelId, assignments, labels]);
 
 	useEffect(() => {
 		syncVisualsRef.current = syncVisuals;
@@ -782,9 +803,7 @@ export function TacticalMapCanvas({
 	const activeLabel = activeLabelId
 		? labels.find((label) => label.id === activeLabelId)
 		: undefined;
-	const activeColor = activeLabel
-		? getMapColor(activeLabel.color, mutedColors)
-		: null;
+	const activeColor = activeLabel ? getMapColor(activeLabel.color) : null;
 
 	return (
 		<div
@@ -872,40 +891,7 @@ export function TacticalMapCanvas({
 					</div>
 				</div>
 
-				<div className="flex flex-wrap items-end justify-between gap-2">
-					<div className="pointer-events-auto flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-white/10 bg-[#090d15]/90 px-2.5 py-2 font-mono text-[10px] text-zinc-400 shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md">
-						<span className="flex items-center gap-1.5">
-							<span className="size-2.5 rounded-[3px] border border-[#8a949e] bg-[#7f8994]" />
-							Unclaimed
-						</span>
-						<span className="h-3 w-px bg-white/10" />
-						<span className="flex items-center gap-1.5">
-							<img
-								src={racketLegendIconUrl}
-								alt=""
-								aria-hidden="true"
-								className="-my-0.5 size-4"
-							/>
-							Racket
-						</span>
-						<span className="h-3 w-px bg-white/10" />
-						<button
-							type="button"
-							onClick={onToggleMutedColors}
-							aria-pressed={mutedColors}
-							title="Switch between Torn's palette and muted planning colours"
-							className="-my-0.5 flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-zinc-300 transition-colors hover:bg-white/5 hover:text-zinc-100"
-						>
-							<Palette className="size-3 text-amber-400/80" />
-							{mutedColors ? "Muted colours" : "Torn colours"}
-						</button>
-						<span className="h-3 w-px bg-white/10" />
-						<span className="flex items-center gap-1.5 text-zinc-500">
-							<span className="size-2 rounded-[2px] border border-zinc-500/60 bg-[linear-gradient(135deg,rgba(255,255,255,0.38)_0_28%,rgba(255,255,255,0.08)_28%_56%,rgba(0,0,0,0.28)_56%_84%,rgba(255,255,255,0.18)_84%)]" />
-							City atlas
-						</span>
-					</div>
-
+				<div className="flex items-end justify-end gap-2">
 					<div className="hidden items-center gap-1.5 px-1.5 py-1 font-mono text-[10px] text-zinc-500 xl:flex">
 						<MousePointer2 className="size-3" />
 						Scroll to zoom · drag to pan

@@ -22,10 +22,15 @@ import {
 	upgradeLegacyPaletteColor,
 } from "../lib/map-palette";
 import type { RewardInfo } from "../lib/racket-utils";
+import { canClaimTerritory } from "../lib/territory-neighbors";
 import {
 	buildLiveTornMap,
 	type LiveOwnershipResponse,
 } from "../lib/torn-map-import";
+import {
+	loadTornTerritoryColors,
+	type TornTerritoryColors,
+} from "../lib/torn-territory-colors";
 
 const DEFAULT_LABELS: MapLabel[] = [
 	{
@@ -86,33 +91,8 @@ export function DashboardPage() {
 	const [selectedTerritoryId, setSelectedTerritoryId] = useState<string | null>(
 		null,
 	);
-	const [mutedColors, setMutedColors] = useState<boolean>(() => {
-		if (typeof window === "undefined") return false;
-		try {
-			// A fresh key resets everyone to Torn's own vivid palette; the
-			// optional muted planning view is a deliberate opt-in.
-			return window.localStorage.getItem("tt-selector:colour-mode") === "muted";
-		} catch {
-			return false;
-		}
-	});
-
 	const isPageReady = Boolean(metadata) && isCanvasReady;
 	const handleMapReady = useCallback(() => setIsCanvasReady(true), []);
-	const handleToggleMutedColors = useCallback(() => {
-		setMutedColors((previous) => {
-			const next = !previous;
-			try {
-				window.localStorage.setItem(
-					"tt-selector:colour-mode",
-					next ? "muted" : "torn",
-				);
-			} catch {
-				// Storage can be unavailable in privacy modes; the toggle still works.
-			}
-			return next;
-		});
-	}, []);
 
 	// Conflict dialog state
 	const [conflictData, setConflictData] = useState<{
@@ -253,7 +233,23 @@ export function DashboardPage() {
 				return;
 			}
 
-			// 2. Check if territory is already claimed by another faction
+			// 2. Torn only allows a claim that borders one of this layer's
+			// existing territories. The very first claim can start anywhere.
+			if (
+				!canClaimTerritory(
+					territoryId,
+					activeLabel.territories,
+					metadata?.territories,
+				)
+			) {
+				toast(
+					`${territoryId} does not border ${activeLabel.text}. Claim a neighbouring territory first.`,
+					"warning",
+				);
+				return;
+			}
+
+			// 3. Check if territory is already claimed by another faction
 			const existingOwner = currentMap.labels.find(
 				(l) =>
 					l.enabled &&
@@ -270,7 +266,7 @@ export function DashboardPage() {
 				return;
 			}
 
-			// 3. Paint cleanly into active label, dropping any stale ownership
+			// 4. Paint cleanly into active label, dropping any stale ownership
 			// from disabled layers so re-enabling them cannot double-assign it.
 			setCurrentMap((prev) => ({
 				...prev,
@@ -288,7 +284,7 @@ export function DashboardPage() {
 				}),
 			}));
 		},
-		[selectedLabelId, currentMap.labels, toast],
+		[selectedLabelId, currentMap.labels, toast, metadata],
 	);
 
 	// Confirm reassignment across factions
@@ -524,7 +520,13 @@ export function DashboardPage() {
 				return;
 			}
 
-			const imported = buildLiveTornMap(ownership);
+			let territoryColors: TornTerritoryColors = {};
+			try {
+				territoryColors = await loadTornTerritoryColors();
+			} catch {
+				// The SVG colour lookup is an enhancement; the palette still works.
+			}
+			const imported = buildLiveTornMap(ownership, undefined, territoryColors);
 			if (imported.labels.length === 0) {
 				toast("No live territory ownership is available yet.", "warning");
 				return;
@@ -554,7 +556,7 @@ export function DashboardPage() {
 		? currentMap.labels.find((label) => label.id === selectedLabelId)
 		: undefined;
 	const activeLabelColor = activeLabel
-		? getMapColor(activeLabel.color, mutedColors)
+		? getMapColor(activeLabel.color)
 		: "#f59e0b";
 
 	return (
@@ -670,7 +672,6 @@ export function DashboardPage() {
 					currentMap={currentMap}
 					metadata={metadata}
 					selectedLabelId={selectedLabelId}
-					mutedColors={mutedColors}
 					isSaving={isSaving}
 					isDirty={isDirty}
 					onSelectLabel={(id) => setSelectedLabelId(id)}
@@ -688,10 +689,8 @@ export function DashboardPage() {
 						metadata={metadata}
 						labels={currentMap.labels}
 						assignments={assignments}
-						mutedColors={mutedColors}
 						activeLabelId={selectedLabelId}
 						selectedTerritoryId={selectedTerritoryId}
-						onToggleMutedColors={handleToggleMutedColors}
 						onMapReady={handleMapReady}
 						onTerritoryClick={handleTerritoryClick}
 						onHoverChange={(data, mousePos) =>
@@ -713,7 +712,6 @@ export function DashboardPage() {
 							slots={hoveredData.data.slots}
 							racket={hoveredData.data.racket}
 							assignedLabel={hoveredData.data.assignedLabel}
-							mutedColors={mutedColors}
 						/>
 					)}
 				</main>

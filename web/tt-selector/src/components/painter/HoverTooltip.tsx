@@ -21,7 +21,6 @@ interface HoverTooltipProps {
 		text: string;
 		color: string;
 	};
-	mutedColors: boolean;
 }
 
 export function HoverTooltip({
@@ -36,12 +35,11 @@ export function HoverTooltip({
 	slots,
 	racket,
 	assignedLabel,
-	mutedColors,
 }: HoverTooltipProps) {
 	if (!visible) return null;
 
 	const assignedColor = assignedLabel
-		? getMapColor(assignedLabel.color, mutedColors)
+		? getMapColor(assignedLabel.color)
 		: undefined;
 	// Keep the floating card inside the viewport, flipping above/left of the
 	// pointer when it gets close to the right or bottom edge.

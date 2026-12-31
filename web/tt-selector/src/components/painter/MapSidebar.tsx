@@ -36,7 +36,6 @@ interface MapSidebarProps {
 	currentMap: UserMap;
 	metadata: TerritoryMetadataResponse | null;
 	selectedLabelId: string | null;
-	mutedColors: boolean;
 	isSaving: boolean;
 	isDirty: boolean;
 	onSelectLabel: (labelId: string) => void;
@@ -55,7 +54,6 @@ export function MapSidebar({
 	currentMap,
 	metadata,
 	selectedLabelId,
-	mutedColors,
 	isSaving,
 	isDirty,
 	onSelectLabel,
@@ -271,7 +269,7 @@ export function MapSidebar({
 						const isSelected = selectedLabelId === label.id;
 						const isExpanded = expandedLabelId === label.id;
 						const stats = labelStats[label.id];
-						const displayColor = getMapColor(label.color, mutedColors);
+						const displayColor = getMapColor(label.color);
 
 						return (
 							<div
@@ -393,18 +391,10 @@ export function MapSidebar({
 												<span className="text-[10px] text-zinc-400 font-mono">
 													Colour palette
 												</span>
-												{mutedColors && (
-													<span className="text-[9px] text-zinc-500 font-mono uppercase tracking-wider">
-														Muted preview
-													</span>
-												)}
 											</div>
 											<div className="flex flex-wrap gap-1.5 items-center">
 												{MAP_COLOR_PALETTE.map((paletteColor) => {
-													const swatchColor = getMapColor(
-														paletteColor.value,
-														mutedColors,
-													);
+													const swatchColor = getMapColor(paletteColor.value);
 													const isCurrent =
 														label.color.toLowerCase() ===
 														paletteColor.value.toLowerCase();
@@ -508,10 +498,15 @@ export function MapSidebar({
 													</button>
 												)}
 											</div>
+											<p className="mb-1.5 text-[10px] font-mono text-zinc-500">
+												{label.territories.length === 0
+													? "Click any territory on the map to start this layer."
+													: "Torn rule: new claims must border one of these territories."}
+											</p>
 
 											{label.territories.length === 0 ? (
 												<div className="p-3 rounded-lg bg-zinc-900/50 border border-dashed border-border/80 text-center text-[10px] text-zinc-500 font-mono">
-													Click any territory on the map to paint.
+													No territories claimed yet.
 												</div>
 											) : (
 												<div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto p-1.5 rounded-lg bg-zinc-950/80 border border-border/60">

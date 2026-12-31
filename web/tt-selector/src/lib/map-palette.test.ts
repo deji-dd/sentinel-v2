@@ -4,49 +4,37 @@ import {
 	getMapColor,
 	getSwatchTextColor,
 	MAP_COLOR_PALETTE,
-	muteMapColor,
 	pickNextPaletteColor,
 	upgradeLegacyPaletteColor,
 } from "./map-palette";
 
 describe("map palette", () => {
-	it("mirrors Torn's 13-colour faction palette", () => {
+	it("uses Torn's real city-map territory colours", () => {
 		const values = MAP_COLOR_PALETTE.map((entry) => entry.value);
 		expect(values).toEqual([
-			"#0049ff",
-			"#f472b6",
-			"#00b32a",
-			"#ffff00",
-			"#00bfbf",
-			"#ff00d0",
-			"#8000c9",
-			"#88ff00",
-			"#bd7400",
-			"#0084ff",
-			"#4f46e5",
-			"#e66429",
-			"#ef4444",
+			"#e74c3c",
+			"#e48c1b",
+			"#0492c2",
+			"#f699cd",
+			"#34912d",
+			"#99cc00",
+			"#33cccc",
+			"#333333",
+			"#808080",
+			"#999999",
 		]);
 	});
 
-	it("can still mute loud colours for the optional planning mode", () => {
-		expect(muteMapColor("#ef4444")).toBe("#c46f6f");
-		expect(muteMapColor("#3B82F6")).toBe("#6d8ec4");
-		expect(muteMapColor(MAP_COLOR_PALETTE[0].value)).toBe("#4a69b5");
-		expect(muteMapColor("#7f9fc4")).toBe("#7f9fc4");
-		expect(muteMapColor("not-a-colour")).toBe("not-a-colour");
+	it("renders the Torn colour with no muted variant", () => {
+		expect(getMapColor("#ef4444")).toBe("#e74c3c");
+		expect(getMapColor("#e74c3c")).toBe("#e74c3c");
 	});
 
-	it("can show the original colour or the muted rendering", () => {
-		expect(getMapColor("#ef4444", false)).toBe("#ef4444");
-		expect(getMapColor("#ef4444", true)).toBe("#c46f6f");
-	});
-
-	it("upgrades legacy palette entries to their nearest Torn hue", () => {
-		expect(upgradeLegacyPaletteColor("#7f9fc4")).toBe("#0084ff");
-		expect(upgradeLegacyPaletteColor("#b4aa9a")).toBe("#bd7400");
+	it("upgrades legacy palette entries to their nearest Torn colour", () => {
+		expect(upgradeLegacyPaletteColor("#7f9fc4")).toBe("#0492c2");
+		expect(upgradeLegacyPaletteColor("#b4aa9a")).toBe("#e48c1b");
+		expect(upgradeLegacyPaletteColor("#0049ff")).toBe("#0492c2");
 		expect(upgradeLegacyPaletteColor("#123456")).toBe("#123456");
-		expect(getMapColor("#7f9fc4", false)).toBe("#0084ff");
 	});
 
 	it("chooses readable swatch ink", () => {
