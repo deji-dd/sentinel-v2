@@ -2,7 +2,6 @@ import {
 	and,
 	capitalBookConfigs,
 	capitalInvestments,
-	capitalInvestorContacts,
 	capitalInvestors,
 	capitalMarketLatest,
 	capitalNavSnapshots,
@@ -39,6 +38,7 @@ import {
 	floorToUtcBucket,
 	formatMoney,
 	formatUnits,
+	formatUsdWithCommas,
 	Logger,
 	makeReferenceCode,
 	moneyToNumber,
@@ -52,6 +52,71 @@ import {
 import { evaluateCapitalOrderOutcomes } from "./outcomes";
 
 const logger = new Logger("Worker", "StockAccounting");
+const PORTFOLIO_URL = "https://stocks.blasted-labs.tech/portfolio";
+
+/** Discord renders `<t:...:f>` as a localized, human-readable date and time. */
+function discordDateTime(at: Date): string {
+	return `<t:${Math.floor(at.getTime() / 1000)}:f>`;
+}
+
+export interface DeskPayoutAlertInput {
+	book: CapitalBook;
+	investorId: string | null;
+	investorName: string;
+	status: string;
+	mode: "cash" | "reinvest";
+	dueAt: Date;
+	gross: bigint;
+	fee: bigint;
+	rounding: bigint;
+	net: bigint;
+	totalNet: bigint;
+	lotCount: number;
+}
+
+/** One lot's owner-facing payout alert, including the run's combined total. */
+export function buildDeskPayoutAlert(
+	input: DeskPayoutAlertInput,
+): CapitalAlertPayload {
+	const reinvested = input.mode === "reinvest";
+	const title = reinvested
+		? "Payout reinvested"
+		: `Payout ${input.status === "unfunded" ? "unfunded" : "due"}`;
+	const body = reinvested
+		? `${input.investorName}'s payout was reinvested into their portfolio.`
+		: input.status === "unfunded"
+			? `${input.investorName}'s payout is due, but the fund is short of cash.`
+			: `${input.investorName}'s payout is due.`;
+	const totalLabel = `${formatUsdWithCommas(input.totalNet)} net across ${input.lotCount} ${
+		input.lotCount === 1 ? "lot" : "lots"
+	}`;
+
+	return {
+		kind: "payout_due",
+		book: input.book,
+		title,
+		body,
+		fields: [
+			{
+				name: "Gross",
+				value: formatUsdWithCommas(input.gross),
+				inline: true,
+			},
+			{ name: "Fee", value: formatUsdWithCommas(input.fee), inline: true },
+			{
+				name: "Rounding carried",
+				value: formatUsdWithCommas(input.rounding),
+				inline: true,
+			},
+			{ name: "Net", value: formatUsdWithCommas(input.net), inline: true },
+			{ name: "Due", value: discordDateTime(input.dueAt), inline: true },
+			{ name: "Total", value: totalLabel, inline: true },
+		],
+		link: input.investorId
+			? `${PORTFOLIO_URL}?investorId=${encodeURIComponent(input.investorId)}`
+			: PORTFOLIO_URL,
+	};
+}
 
 function feeBpsFor(
 	config: typeof capitalBookConfigs.$inferSelect,
@@ -427,14 +492,12 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 		string,
 		{
 			investor: typeof capitalInvestors.$inferSelect | undefined;
-			contacts: string;
 			lotCount: number;
 			net: bigint;
 			rows: Array<{
-				investmentId: string;
-				cadence: string;
 				status: string;
 				mode: "cash" | "reinvest";
+				dueAt: Date;
 				gross: bigint;
 				fee: bigint;
 				rounding: bigint;
@@ -526,23 +589,11 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 					: nextFrequency,
 			});
 			if (reinvested && book !== "paper") {
-				const contacts = await db
-					.select()
-					.from(capitalInvestorContacts)
-					.where(eq(capitalInvestorContacts.investorId, lot.investorId));
 				const key = `${lot.investorId}:reinvest`;
 				let alert = dueAlerts.get(key);
 				if (!alert) {
 					alert = {
 						investor,
-						contacts:
-							contacts
-								.map(
-									(contact) =>
-										contact.name ?? contact.discordId ?? contact.tornId,
-								)
-								.filter(Boolean)
-								.join(", ") || "—",
 						lotCount: 0,
 						net: 0n,
 						rows: [],
@@ -552,10 +603,9 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 				alert.lotCount += 1;
 				alert.net += payout.net;
 				alert.rows.push({
-					investmentId: lot.id,
-					cadence: lot.frequency,
 					status: "reinvested",
 					mode: "reinvest",
+					dueAt: now,
 					gross: payout.available,
 					fee: payout.fee,
 					rounding: 0n,
@@ -640,10 +690,6 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 		if (book === "paper") {
 			if (obligation) await payPaperObligation(obligation.id, null);
 		} else {
-			const contacts = await db
-				.select()
-				.from(capitalInvestorContacts)
-				.where(eq(capitalInvestorContacts.investorId, lot.investorId));
 			if (obligation && investor?.tornId) {
 				await db
 					.insert(capitalPaymentIntents)
@@ -667,14 +713,6 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 			if (!alert) {
 				alert = {
 					investor,
-					contacts:
-						contacts
-							.map(
-								(contact) =>
-									contact.name ?? contact.discordId ?? contact.tornId,
-							)
-							.filter(Boolean)
-							.join(", ") || "—",
 					lotCount: 0,
 					net: 0n,
 					rows: [],
@@ -684,10 +722,9 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 			alert.lotCount += 1;
 			alert.net += netWhole;
 			alert.rows.push({
-				investmentId: lot.id,
-				cadence: lot.frequency,
 				status,
 				mode: "cash",
+				dueAt: obligation?.dueAt ?? now,
 				gross: grossWithCarry,
 				fee: payout.fee,
 				rounding,
@@ -698,34 +735,25 @@ async function generatePayouts(book: CapitalBook): Promise<number> {
 
 	// Keep the desk alerts separated by lot, but give every lot in the same
 	// investor/mode batch the same combined total so the batch is still clear.
-	const alertedAt = new Date();
 	for (const alert of dueAlerts.values()) {
-		const totalLabel = `${formatMoney(alert.net)} net across ${alert.lotCount} ${
-			alert.lotCount === 1 ? "lot" : "lots"
-		}`;
+		const investorName = alert.investor?.displayName ?? "Investor";
 		for (const row of alert.rows) {
-			const reinvested = row.mode === "reinvest";
-			const title = reinvested
-				? `Reinvested: ${alert.investor?.displayName ?? "Investor"}`
-				: `Payout ${row.status === "unfunded" ? "unfunded" : "due"}: ${alert.investor?.displayName ?? "Investor"}`;
-			broadcastAlert({
-				kind: "payout_due",
-				book,
-				title,
-				body: `Gross ${formatMoney(row.gross)} · fee ${formatMoney(row.fee)} · rounding carried ${formatMoney(row.rounding)} · net ${formatMoney(row.net)}.`,
-				fields: [
-					{ name: "Cadence", value: row.cadence, inline: true },
-					{
-						name: "Lot",
-						value: row.investmentId.slice(0, 8),
-						inline: true,
-					},
-					{ name: "Due", value: alertedAt.toISOString(), inline: true },
-					{ name: "Total", value: totalLabel, inline: true },
-					{ name: "Contacts", value: alert.contacts },
-				],
-				link: "https://stocks.blasted-labs.tech/desk",
-			});
+			broadcastAlert(
+				buildDeskPayoutAlert({
+					book,
+					investorId: alert.investor?.id ?? null,
+					investorName,
+					status: row.status,
+					mode: row.mode,
+					dueAt: row.dueAt,
+					gross: row.gross,
+					fee: row.fee,
+					rounding: row.rounding,
+					net: row.net,
+					totalNet: alert.net,
+					lotCount: alert.lotCount,
+				}),
+			);
 		}
 	}
 

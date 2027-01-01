@@ -18,8 +18,10 @@ import type {
 	CapitalAlertPayload,
 	CapitalPersonalAlertPayload,
 } from "@sentinel/schemas";
+import { ButtonStyle } from "discord.js";
 
 import {
+	capitalAlertLinkLabel,
 	handleCapitalAlert,
 	handleCapitalAlertReplace,
 } from "../src/lib/capital-alert-distributor";
@@ -313,6 +315,88 @@ describe("capital personal alert delivery", () => {
 			} else {
 				process.env.DISCORD_USER_ID = previous;
 			}
+		}
+	});
+});
+
+describe("capital owner alert links", () => {
+	test("uses an Open desk button instead of hyperlinking the title", async () => {
+		const previous = process.env.DISCORD_USER_ID;
+		process.env.DISCORD_USER_ID = OWNER;
+		try {
+			const fake = fakeClient(async () => ({ id: "owner-link-message" }));
+			await handleCapitalAlert(fake.client, {
+				kind: "insight",
+				book: "paper",
+				title: "TEST Daily book digest",
+				body: "Daily snapshot of the paper fund.",
+				fields: [{ name: "Capital", value: "$1,234.56", inline: true }],
+				link: "https://stocks.blasted-labs.tech/desk/paper",
+			});
+			const message = fake.sent[0] as {
+				embeds: Array<{ toJSON: () => { url?: string } }>;
+				components: Array<{
+					toJSON: () => {
+						components: Array<{ label?: string; style?: number; url?: string }>;
+					};
+				}>;
+			};
+			expect(message.embeds[0]?.toJSON().url).toBeUndefined();
+			const buttons = message.components.flatMap(
+				(row) => row.toJSON().components,
+			);
+			expect(buttons).toHaveLength(1);
+			expect(buttons[0]).toMatchObject({
+				label: "Open desk",
+				style: ButtonStyle.Link,
+				url: "https://stocks.blasted-labs.tech/desk/paper",
+			});
+		} finally {
+			if (previous === undefined) delete process.env.DISCORD_USER_ID;
+			else process.env.DISCORD_USER_ID = previous;
+		}
+	});
+
+	test("labels an investor portfolio link Open portfolio and resolves relative links", () => {
+		expect(
+			capitalAlertLinkLabel(
+				"https://stocks.blasted-labs.tech/portfolio?investorId=abc",
+			),
+		).toBe("Open portfolio");
+		expect(capitalAlertLinkLabel("/desk")).toBe("Open desk");
+	});
+
+	test("keeps the payment decision buttons and adds one desk link button", async () => {
+		const previous = process.env.DISCORD_USER_ID;
+		process.env.DISCORD_USER_ID = OWNER;
+		try {
+			const fake = fakeClient(async () => ({ id: "owner-payment-message" }));
+			await handleCapitalAlert(fake.client, {
+				kind: "payment",
+				book: "paper",
+				title: "Unmatched outgoing payment",
+				body: "Sent $500 to an unknown counterparty.",
+				link: "https://stocks.blasted-labs.tech/desk",
+				decision: {
+					type: "payment",
+					id: "payment-issue-1",
+					actions: ["assign", "ignore"],
+				},
+			});
+			const message = fake.sent[0] as {
+				components: Array<{
+					toJSON: () => {
+						components: Array<{ label?: string }>;
+					};
+				}>;
+			};
+			const labels = message.components.flatMap((row) =>
+				row.toJSON().components.map((button) => button.label),
+			);
+			expect(labels).toEqual(["Ignore", "Open desk"]);
+		} finally {
+			if (previous === undefined) delete process.env.DISCORD_USER_ID;
+			else process.env.DISCORD_USER_ID = previous;
 		}
 	});
 });

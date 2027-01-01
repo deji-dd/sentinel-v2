@@ -41,7 +41,20 @@ import { isDmClosedError } from "./dm-errors";
 import { createBaseEmbed } from "./embeds";
 import { logger } from "./logger";
 
-const DESK_URL = "https://stocks.blasted-labs.tech/desk";
+const STOCKS_URL = "https://stocks.blasted-labs.tech";
+
+/** Resolves alert links (some producers pass a relative path) for Discord. */
+export function capitalAlertLink(link: string): string {
+	return new URL(link, STOCKS_URL).toString();
+}
+
+/** A link button replaces the old hyperlinked embed title. */
+export function capitalAlertLinkLabel(link: string): string {
+	const path = new URL(link, STOCKS_URL).pathname;
+	return path === "/portfolio" || path.startsWith("/portfolio/")
+		? "Open portfolio"
+		: "Open desk";
+}
 
 function alertColor(payload: CapitalAlertPayload): number {
 	if (payload.book === "paper") return CAPITAL_EMBED_COLORS.warning;
@@ -114,10 +127,6 @@ function buildDecisionRow(
 			.setCustomId(`capital_payment:${payload.decision.id}:ignore`)
 			.setLabel("Ignore")
 			.setStyle(ButtonStyle.Secondary),
-		new ButtonBuilder()
-			.setLabel("Open desk")
-			.setStyle(ButtonStyle.Link)
-			.setURL(DESK_URL),
 	);
 	return row;
 }
@@ -186,12 +195,19 @@ async function deliverCapitalAlert(
 			inline: field.inline,
 		});
 	}
-	if (payload.link) {
-		embed.setURL(payload.link);
-	}
 	const components: ActionRowBuilder<ButtonBuilder>[] = [];
 	const decisionRow = buildDecisionRow(payload);
 	if (decisionRow) components.push(decisionRow);
+	if (payload.link) {
+		components.push(
+			new ActionRowBuilder<ButtonBuilder>().addComponents(
+				new ButtonBuilder()
+					.setLabel(capitalAlertLinkLabel(payload.link))
+					.setStyle(ButtonStyle.Link)
+					.setURL(capitalAlertLink(payload.link)),
+			),
+		);
+	}
 	if (payload.stockId) {
 		components.push(
 			new ActionRowBuilder<ButtonBuilder>().addComponents(
