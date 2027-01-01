@@ -308,15 +308,19 @@ describe("Torn calendar source", () => {
 describe("Torn calendar snapshot cache", () => {
 	let savedRows: Array<typeof tornCalendarActivities.$inferSelect> = [];
 
+	// Anchored to the running year: the query under test filters by YEAR, so a
+	// hard-coded date would silently fall out of scope every January.
+	const lateSyncStart = Date.UTC(YEAR, 0, 19, 0, 0, 0) / 1000;
+	const lateSyncEnd = lateSyncStart + 7 * 24 * 60 * 60 - 1;
 	const lateSync = {
-		id: "event:1768780800:[test] late sync",
+		id: `event:${lateSyncStart}:[test] late sync`,
 		title: "[test] late sync",
 		description: "lands after the API already cached an empty table",
 		type: "event",
-		start: 1768780800,
-		end: 1769385599,
-		startTime: new Date(1768780800 * 1000),
-		endTime: new Date(1769385599 * 1000),
+		start: lateSyncStart,
+		end: lateSyncEnd,
+		startTime: new Date(lateSyncStart * 1000),
+		endTime: new Date(lateSyncEnd * 1000),
 	};
 
 	beforeAll(async () => {
