@@ -5,6 +5,7 @@ import {
 	getWorkerState,
 	gte,
 	inArray,
+	type NewSubversiveRecruitmentCandidate,
 	SUBVERSIVE_RECRUITMENT_CONFIG_ID,
 	subversiveRankedWars,
 	subversiveRecruitmentCandidates,
@@ -18,6 +19,7 @@ import type {
 	FactionRankedWarDetails,
 	FactionRankedWarReportResponse,
 	FactionWarfareRankedResponse,
+	SubversiveRecruitmentAlertPayload,
 } from "@sentinel/schemas";
 import {
 	getNextSubversiveUserKey,
@@ -448,10 +450,9 @@ async function runRecruitmentCycleInner(options?: {
 	const alreadyStoredWarIds = new Set(existingWarRows.map((row) => row.id));
 
 	for (const war of allWarsToEvaluate) {
-		evaluatedWarIds.add(war.id);
-
 		// Double-check the snapshot in case of multiple replicas
 		if (alreadyStoredWarIds.has(war.id)) {
+			evaluatedWarIds.add(war.id);
 			continue;
 		}
 
@@ -490,6 +491,7 @@ async function runRecruitmentCycleInner(options?: {
 					evaluatedAt: new Date(),
 				})
 				.onConflictDoNothing();
+			evaluatedWarIds.add(war.id);
 			continue;
 		}
 
@@ -514,6 +516,7 @@ async function runRecruitmentCycleInner(options?: {
 					evaluatedAt: new Date(),
 				})
 				.onConflictDoNothing();
+			evaluatedWarIds.add(war.id);
 			continue;
 		}
 
@@ -557,10 +560,17 @@ async function runRecruitmentCycleInner(options?: {
 					evaluatedAt: new Date(),
 				})
 				.onConflictDoNothing();
+			evaluatedWarIds.add(war.id);
 			continue;
 		}
 
 		// 5. War is competitive! Screen members for recruitment
+		// Candidate rows reference the war row with a foreign key, so the war row
+		// must be written before them. Buffer both kinds of write and apply them
+		// together after all screening (and external stats/roster calls) is done.
+		const pendingCandidateInserts: NewSubversiveRecruitmentCandidate[] = [];
+		const pendingAlerts: SubversiveRecruitmentAlertPayload[] = [];
+
 		type ProspectiveCandidate = {
 			playerId: number;
 			playerName: string;
@@ -701,45 +711,42 @@ async function runRecruitmentCycleInner(options?: {
 						config.notificationsEnabled && config.notificationChannelId,
 					) && !isLeader;
 
-				await db
-					.insert(subversiveRecruitmentCandidates)
-					.values({
-						id: candidateUuid,
-						playerId: candidate.playerId,
-						playerName: candidate.playerName,
-						playerLevel: candidate.playerLevel,
-						factionId: candidate.factionId,
-						factionName: candidate.factionName,
-						warId: war.id,
-						attacks: candidate.attacks,
-						factionTotalAttacks: candidate.factionTotalAttacks,
-						attackPercentage: candidate.attackPercentage,
-						score: candidate.score,
-						estimatedStats: statData
-							? {
-									bsEstimate: statData.bs_estimate,
-									fairFight: statData.fair_fight,
-									source: statData.source,
-									humanEstimate: statData.bs_estimate_human,
-									lastUpdated: statData.last_updated,
-									distribution: statData.distribution
-										? (statData.distribution as unknown as Record<
-												string,
-												unknown
-											>)
-										: null,
-								}
-							: null,
-						status: "new",
-						notified: shouldAlert,
-						notifiedAt: shouldAlert ? new Date() : null,
-						createdAt: new Date(),
-						updatedAt: new Date(),
-					})
-					.onConflictDoNothing();
+				pendingCandidateInserts.push({
+					id: candidateUuid,
+					playerId: candidate.playerId,
+					playerName: candidate.playerName,
+					playerLevel: candidate.playerLevel,
+					factionId: candidate.factionId,
+					factionName: candidate.factionName,
+					warId: war.id,
+					attacks: candidate.attacks,
+					factionTotalAttacks: candidate.factionTotalAttacks,
+					attackPercentage: candidate.attackPercentage,
+					score: candidate.score,
+					estimatedStats: statData
+						? {
+								bsEstimate: statData.bs_estimate,
+								fairFight: statData.fair_fight,
+								source: statData.source,
+								humanEstimate: statData.bs_estimate_human,
+								lastUpdated: statData.last_updated,
+								distribution: statData.distribution
+									? (statData.distribution as unknown as Record<
+											string,
+											unknown
+										>)
+									: null,
+							}
+						: null,
+					status: "new",
+					notified: shouldAlert,
+					notifiedAt: shouldAlert ? new Date() : null,
+					createdAt: new Date(),
+					updatedAt: new Date(),
+				});
 
 				if (shouldAlert && config.notificationChannelId) {
-					void enqueueBotEvent("subversive_recruitment_alert", {
+					pendingAlerts.push({
 						candidateId: candidateUuid,
 						playerId: candidate.playerId,
 						playerName: candidate.playerName,
@@ -756,29 +763,52 @@ async function runRecruitmentCycleInner(options?: {
 						daysInFaction,
 						factionRole,
 						notificationChannelId: config.notificationChannelId,
-					}).catch((err) =>
-						logger.warn("Could not enqueue recruitment alert:", err),
-					);
+					});
 				}
 			}
 		}
 
-		// Save processed war record
-		await db
-			.insert(subversiveRankedWars)
-			.values({
-				id: war.id,
-				start: warReport.start ? new Date(warReport.start * 1000) : null,
-				end: warReport.end ? new Date(warReport.end * 1000) : null,
-				target: war.target ?? 0,
-				winnerFactionId: warReport.winner ?? null,
-				forfeit: false,
-				isTermed: false,
-				status: "processed",
-				candidateCount: qualifiedCandidatesCount,
-				evaluatedAt: new Date(),
-			})
-			.onConflictDoNothing();
+		// Save the processed war record and its candidates atomically. The war
+		// row MUST be inserted first: subversive_recruitment_candidates.war_id
+		// has a foreign key to subversive_ranked_wars, and an FK violation is
+		// not suppressed by ON CONFLICT DO NOTHING. Inserting candidates before
+		// the parent row failed every competitive war once that FK landed.
+		await db.transaction(async (tx) => {
+			await tx
+				.insert(subversiveRankedWars)
+				.values({
+					id: war.id,
+					start: warReport.start ? new Date(warReport.start * 1000) : null,
+					end: warReport.end ? new Date(warReport.end * 1000) : null,
+					target: war.target ?? 0,
+					winnerFactionId: warReport.winner ?? null,
+					forfeit: false,
+					isTermed: false,
+					status: "processed",
+					candidateCount: qualifiedCandidatesCount,
+					evaluatedAt: new Date(),
+				})
+				.onConflictDoNothing();
+
+			for (const candidateRow of pendingCandidateInserts) {
+				await tx
+					.insert(subversiveRecruitmentCandidates)
+					.values(candidateRow)
+					.onConflictDoNothing();
+			}
+		});
+		// Only mark the war evaluated after both the war and its candidates
+		// committed. Marking it before a failed write let the in-memory cache
+		// skip the war for the rest of the process lifetime while the state
+		// cursor eventually moved past it, losing the war's candidates.
+		evaluatedWarIds.add(war.id);
+
+		// Alerts only after the rows they reference are committed.
+		for (const alert of pendingAlerts) {
+			void enqueueBotEvent("subversive_recruitment_alert", alert).catch((err) =>
+				logger.warn("Could not enqueue recruitment alert:", err),
+			);
+		}
 	}
 
 	// Update state. `init: true` is written explicitly, because it is what stops

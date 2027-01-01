@@ -84,10 +84,12 @@ describe("Subversive Recruitment Worker", () => {
 	let getPlayerStatsSpy: ReturnType<typeof spyOn>;
 	let dbSelectSpy: ReturnType<typeof spyOn>;
 	let dbInsertSpy: ReturnType<typeof spyOn>;
+	let dbTransactionSpy: ReturnType<typeof spyOn>;
 	let consumeForceRunSpy: ReturnType<typeof spyOn>;
 
 	let mockRankedWarsRows: Array<{ id: number }> = [];
 	let mockCandidatesRows: Array<{ warId: number; playerId: number }> = [];
+	let mockInsertOrder: string[] = [];
 	let mockConfig: Record<string, unknown> = {
 		minStats: 50_000_000,
 		minAttacks: 10,
@@ -105,6 +107,7 @@ describe("Subversive Recruitment Worker", () => {
 		resetRecruitmentCache();
 		mockRankedWarsRows = [];
 		mockCandidatesRows = [];
+		mockInsertOrder = [];
 		mockState = null;
 		mockForceRunFlag = false;
 		mockConfig = {
@@ -179,11 +182,13 @@ describe("Subversive Recruitment Worker", () => {
 					const rec = val as Record<string, unknown>;
 					if (table === databaseModule.subversiveRankedWars) {
 						mockRankedWarsRows.push({ id: Number(rec.id) });
+						mockInsertOrder.push(`war:${String(rec.id)}`);
 					} else if (table === databaseModule.subversiveRecruitmentCandidates) {
 						mockCandidatesRows.push({
 							warId: Number(rec.warId),
 							playerId: Number(rec.playerId),
 						});
+						mockInsertOrder.push(`candidate:${String(rec.warId)}`);
 					} else if (table === databaseModule.workerState) {
 						mockState = {
 							init: Boolean(rec.init),
@@ -196,6 +201,19 @@ describe("Subversive Recruitment Worker", () => {
 					return [val];
 				}),
 		})) as unknown as typeof databaseModule.db.insert);
+
+		// The handler writes the war and its candidates in a transaction. The
+		// test double runs the callback against the same mocked db so the
+		// insert spy above records both writes in order.
+		dbTransactionSpy = spyOn(
+			databaseModule.db,
+			"transaction",
+		).mockImplementation(
+			(async (callback: (tx: unknown) => unknown) =>
+				await callback(
+					databaseModule.db,
+				)) as unknown as typeof databaseModule.db.transaction,
+		);
 
 		// Mock the Redis force-run flag (consume-and-clear semantics)
 		consumeForceRunSpy = spyOn(
@@ -226,6 +244,7 @@ describe("Subversive Recruitment Worker", () => {
 		getPlayerStatsSpy?.mockRestore();
 		dbSelectSpy?.mockRestore();
 		dbInsertSpy?.mockRestore();
+		dbTransactionSpy?.mockRestore();
 		consumeForceRunSpy?.mockRestore();
 	});
 
@@ -389,6 +408,14 @@ describe("Subversive Recruitment Worker", () => {
 		const candidate = mockCandidatesRows.find((c) => c.warId === 99901);
 		expect(candidate).toBeDefined();
 		expect(candidate?.playerId).toBe(5501);
+
+		// The candidate row references the war row via a foreign key, so the
+		// war insert must come first (regression: migration 0124 added the FK
+		// after the handler was written to insert candidates first).
+		const warInsertIndex = mockInsertOrder.indexOf("war:99901");
+		const candidateInsertIndex = mockInsertOrder.indexOf("candidate:99901");
+		expect(warInsertIndex).toBeGreaterThanOrEqual(0);
+		expect(candidateInsertIndex).toBeGreaterThan(warInsertIndex);
 	});
 
 	it("Niche Case 2: continues paginating when page 1 contains already-evaluated wars, discovering new finishes on page 2", async () => {
