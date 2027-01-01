@@ -1,9 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 
 import { sql } from "drizzle-orm";
 
 import { parseMoney } from "../../utils/src/capital-money";
-import { capitalAuditLog, capitalTransactions, db, eq } from "../index";
+import {
+	capitalAuditLog,
+	capitalTransactions,
+	db,
+	ensureCapitalBooks,
+	eq,
+} from "../index";
 
 /** Drizzle wraps the Postgres error; the trigger message is on its cause. */
 function errorText(error: unknown): string {
@@ -26,6 +32,10 @@ const liveTransaction = {
 };
 
 describe("capital ledger immutability", () => {
+	beforeAll(async () => {
+		await ensureCapitalBooks();
+	});
+
 	test("blocks UPDATE of a live capital transaction", async () => {
 		let error: unknown;
 		try {
